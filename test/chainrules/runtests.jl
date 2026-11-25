@@ -6,7 +6,7 @@ using Test, LinearAlgebra, KronFreeCircuits, ChainRulesCore, Zygote
 include("../helpers.jl")                     # it loads JSON3 and Random at top level, hence the two entries in the Project
 
 @test Base.get_extension(KronFreeCircuits, :KronFreeCircuitsChainRulesCoreExt) !== nothing
-key = [(:varphi_1, nport()), (:varphi_1, expiphi(1.0))]
+key = [(:phi_1, nport()), (:phi_1, expiphi(1.0))]
 loss(y) = (y.energies[2] - y.energies[1] - 5.0)^2 + 0.3 * y.energies[4] + abs2(y.ports[1][1, 2]) + real(y.ports[2][2, 3]) - 2 * imag(y.ports[2][1, 3])
 
 @testset "rrule and frule of spectrum against finite differences" for periodic in (false, true)

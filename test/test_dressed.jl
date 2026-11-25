@@ -3,8 +3,8 @@ using KronFreeCircuits: materialized, Node, Dense, lowest, nport, ChargeBasis, l
 
 @testset "dressed/bare" begin
     spec = load_spec(fixture("two_transmons.json"))
-    mk(i) = Node([Symbol("varphi_$i") => ChargeBasis(30)]; keep=lowest(8))
-    top = Node([mk(1), mk(2)]; solver=Dense(), keep=lowest(20), ports=[(:varphi_1, nport())])
+    mk(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))
+    top = Node([mk(1), mk(2)]; solver=Dense(), keep=lowest(20), ports=[(:phi_1, nport())])
     sys0 = materialize(top, spec, two_transmons_params(g=0.0))
     @test length(bare_labels(sys0, top)) == 64 && bare_labels(sys0, top)[2] == (2, 1)
     @test all(maximum(bare_overlaps(sys0, top); dims=2) .≈ 1)           # uncoupled: exact product states
@@ -45,8 +45,8 @@ end
 @testset "dressed_state_string" begin
     using KronFreeCircuits: dressed_state_string, GivenSystem, Term, Factor, Coefficient, Port
     spec = load_spec(fixture("two_transmons.json"))
-    mk(i) = Node([Symbol("varphi_$i") => ChargeBasis(30)]; keep=lowest(8))
-    top = Node([mk(1), mk(2)]; solver=Dense(), keep=lowest(20), ports=[(:varphi_1, nport())])
+    mk(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))
+    top = Node([mk(1), mk(2)]; solver=Dense(), keep=lowest(20), ports=[(:phi_1, nport())])
     sys = materialize(top, spec, two_transmons_params(g=0.3))
     # physics indices: dressed state n is decompose's n + 1, and every bare label is decompose's minus one
     for n in (0, 4)

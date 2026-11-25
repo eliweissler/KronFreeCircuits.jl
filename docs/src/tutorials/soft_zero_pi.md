@@ -41,7 +41,14 @@ Z = sym.Matrix([[1, 1, s, 1], [-1, -1, s, 1], [-1, 1, -s, 1], [1, -1, -s, 1]]) /
 res = quantize(circuit, loops, Z, ("c", "e", "h", "cy"))
 cq.save_spec(res, "soft_zero_pi.json", mode_names=["theta", "phi", "zeta"],
              subs={sym.Symbol("n_g1", real=True): sym.Symbol("n_g", real=True)})
+
+# Draw the circuit, with node 4 inside the triangle of nodes 1, 2, 3.
+cq.draw_circuit_diagram(circuit, "soft_zero_pi.svg", layout={1: (0, 0), 2: (1, 1.7), 3: (2, 0), 4: (1, 0.7)}, scale=3)
 ```
+
+The drawing it makes (`draw_circuit_diagram` needs circuit-quantization's optional drawing dependencies):
+
+![The soft zero-pi circuit: junctions J1, J2, superinductors L1, L2 and capacitors C1, C2 on nodes 1 to 4](../assets/circuits/soft_zero_pi.svg)
 
 The script writes the spec that this page loads (it is `test/fixtures/generated/soft_zero_pi.json` in the repository); [Building circuits](../manual/circuits.md) shows how to do the same from a Julia session through PythonCall instead.
 This is the file, with each matrix row on one line:

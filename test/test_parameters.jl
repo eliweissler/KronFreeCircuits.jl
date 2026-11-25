@@ -106,7 +106,7 @@ end
 
     # Rebuilding the coefficients per point (the spec path) costs about as much as the term list built once (about 2x);
     # with a per-build recompile it costs over 10x.
-    leaf = Node([:varphi_1 => ChargeBasis(6)]; keep=lowest(2))
+    leaf = Node([:phi_1 => ChargeBasis(6)]; keep=lowest(2))
     spec, θ = load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3)
     terms, c = KronFreeCircuits.circuit_terms(spec), KronFreeCircuits.constant_term(spec)
     modetypes = Dict{Symbol,Symbol}(m.name => m.type for m in spec.modes)

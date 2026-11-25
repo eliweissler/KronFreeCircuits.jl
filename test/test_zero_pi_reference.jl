@@ -349,7 +349,7 @@ end
 end
 
 @testset "PeriodicGrid (slow): convergence in N at order 8 against the charge basis" begin
-    cases = [("transmon", load_spec(fixture("transmon.json")), :varphi_1, (E_J=20.0, E_C=1.0, n_g=0.3), 6),
+    cases = [("transmon", load_spec(fixture("transmon.json")), :phi_1, (E_J=20.0, E_C=1.0, n_g=0.3), 6),
              ("cos 2φ", load_spec(fixture("cos2phi.json")), :phi, (E_C=1.0, n_g=0.2, E_1=0.0, E_2=15.0), 8)]
     for (name, spec, m, θ, k) in cases
         ref = energies(materialize(Node([m => ChargeBasis(30)]; solver=Dense(), keep=lowest(k)), spec, θ))

@@ -252,7 +252,7 @@ end
 A spec of one compact mode and the parameter `E_J` (no cosines) whose `constant` is the expression string `constant`.
 """
 minimal_spec_json(; constant::AbstractString) =
-    """{"format": "kronfree-spec", "version": 1, "parameters": ["E_J"], "modes": [{"name": "varphi_1", "type": "c"}],
+    """{"format": "kronfree-spec", "version": 1, "parameters": ["E_J"], "modes": [{"name": "phi_1", "type": "c"}],
         "E_C": [["1"]], "E_L": [["0"]], "flux_linear": ["0"], "n_g": ["0"], "cosines": [],
         "constant": $(JSON3.write(constant))}"""
 
@@ -478,7 +478,7 @@ end
 const chain3_json = """
 {"format": "kronfree-spec", "version": 1, "units": "GHz",
  "parameters": ["E_J1", "E_J2", "E_J3", "g12", "g23", "n_g2"],
- "modes": [{"name": "varphi_1", "type": "c"}, {"name": "varphi_2", "type": "c"}, {"name": "varphi_3", "type": "c"}],
+ "modes": [{"name": "phi_1", "type": "c"}, {"name": "phi_2", "type": "c"}, {"name": "phi_3", "type": "c"}],
  "E_C": [["1.2", "g12/8", "0"], ["g12/8", "1.0", "g23/8"], ["0", "g23/8", "0.8"]],
  "E_L": [["0", "0", "0"], ["0", "0", "0"], ["0", "0", "0"]],
  "flux_linear": ["0", "0", "0"], "n_g": ["0.21", "n_g2", "0.1"],
@@ -505,13 +505,13 @@ const oscillator_json = """
 function dc_transmon(; periodic::Bool=false, keep=lowest(4), compute::Int=0, solver=Dense(), retain::Symbol=:auto,
                      θ=(E_J=20.0, E_C=1.0, n_g=0.2))
     b = periodic ? PeriodicGrid(64; order=8) : ChargeBasis(30)
-    root = Node([:varphi_1 => b]; solver, compute, keep, retain, ports=[(:varphi_1, nport()), (:varphi_1, expiphi(1.0))])
+    root = Node([:phi_1 => b]; solver, compute, keep, retain, ports=[(:phi_1, nport()), (:phi_1, expiphi(1.0))])
     return (; root, spec=load_spec(fixture("transmon.json")), θ)
 end
 # One fluxonium leaf (real), 601 grid points, off its sweet spots.
 function dc_fluxonium(; varphi_ext::Real=2.0, E_J::Real=8.9, solver=Dense(), compute::Int=8, keep=lowest(5), retain::Symbol=:auto)
-    root = Node([:varphi_1 => PhaseGrid(-10π, 10π, 601; order=8)]; solver, compute, keep, retain,
-                ports=[(:varphi_1, phiport()), (:varphi_1, nport())])
+    root = Node([:phi_1 => PhaseGrid(-10π, 10π, 601; order=8)]; solver, compute, keep, retain,
+                ports=[(:phi_1, phiport()), (:phi_1, nport())])
     return (; root, spec=load_spec(fixture("fluxonium.json")), θ=(E_J=E_J, E_C=2.5, E_L=0.5, varphi_ext=varphi_ext))
 end
 # One harmonic oscillator on a Fock basis matched to θ: H is diagonal there, so closed forms hold to round-off.
@@ -527,17 +527,17 @@ end
 function dc_two_transmons(; periodic::Bool=false, solver=Dense(), compute::Int=0, keep=lowest(6), leafkeep::Int=4, g::Real=0.3,
                           retain::Symbol=:auto)
     b() = periodic ? PeriodicGrid(64; order=8) : ChargeBasis(30)
-    leaves = [Node([Symbol("varphi_$i") => b()]; solver=Dense(), keep=lowest(leafkeep)) for i in 1:2]
-    root = Node(leaves; solver, compute, keep, retain, ports=[(:varphi_1, nport()), (:varphi_1, expiphi(1.0))])
+    leaves = [Node([Symbol("phi_$i") => b()]; solver=Dense(), keep=lowest(leafkeep)) for i in 1:2]
+    root = Node(leaves; solver, compute, keep, retain, ports=[(:phi_1, nport()), (:phi_1, expiphi(1.0))])
     θ = (E_J1=30.0, E_C1=1.2, n_g1=0.21, E_J2=25.0, E_C2=1.0, n_g2=0.09, g=g)
     return (; root, leaves, spec=load_spec(fixture("two_transmons.json")), θ)
 end
 # Three transmons in a chain, a three-level tree (real): `inner` holds modes 1 and 2, and `g23` couples it to the third.
 function dc_chain3()
-    leaves = [Node([Symbol("varphi_$i") => ChargeBasis(30)]; solver=Dense(), keep=lowest(4)) for i in 1:2]
+    leaves = [Node([Symbol("phi_$i") => ChargeBasis(30)]; solver=Dense(), keep=lowest(4)) for i in 1:2]
     inner = Node(leaves; solver=Dense(), keep=lowest(10))
-    third = Node([:varphi_3 => ChargeBasis(10)]; solver=Dense(), keep=lowest(4))
-    root = Node([inner, third]; solver=Dense(), keep=lowest(6), ports=[(:varphi_1, nport())])
+    third = Node([:phi_3 => ChargeBasis(10)]; solver=Dense(), keep=lowest(4))
+    root = Node([inner, third]; solver=Dense(), keep=lowest(6), ports=[(:phi_1, nport())])
     θ = (E_J1=30.0, E_J2=25.0, E_J3=20.0, g12=0.3, g23=0.2, n_g2=0.09)
     return (; root, inner, third, leaves, spec=KronFreeCircuits.parse_spec(chain3_json), θ)
 end

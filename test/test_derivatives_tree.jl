@@ -72,9 +72,9 @@ end
     # a subtree with no dependence on the parameter reads as zeros of the right shape
     m3 = materialized(sys, c.third)
     @test all(iszero, energies(d, :g12, c.third)) && size(eigenvectors(d, :g12, c.third)) == size(m3.vectors)
-    @test all(iszero, port(d, :g12, :varphi_3, nport(), c.third)) && d.first[:g12].children[2] === nothing
+    @test all(iszero, port(d, :g12, :phi_3, nport(), c.third)) && d.first[:g12].children[2] === nothing
     @test_throws ArgumentError energies(d, :g23)                                 # not in `wrt`
-    @test_throws ArgumentError port(d, :g12, :varphi_2, n2port())                # not formed
+    @test_throws ArgumentError port(d, :g12, :phi_2, n2port())                   # not formed
     @test_throws ArgumentError derivatives(sys; wrt=:nope)
     @test_throws ArgumentError derivatives(sys; wrt=:g12, scale=(E_J1=0.1,))
     @test_throws ArgumentError derivatives(sys; wrt=:g12, scale=(g12=-1.0,))
@@ -82,13 +82,13 @@ end
     @test_throws "`degenerate_tol` must be nonnegative" derivatives(sys; wrt=:g12, degenerate_tol=-1e-9)
     @test_throws "`lintol` must be positive" derivatives(sys; wrt=:g12, lintol=0.0)
     @test_throws "`linmaxiter` must be positive" derivatives(sys; wrt=:g12, linmaxiter=0)
-    @test_throws "node on modes [:varphi_9]" energies(d, :g12, Node([:varphi_9 => ChargeBasis(2)]; solver=Dense()))
+    @test_throws "node on modes [:phi_9]" energies(d, :g12, Node([:phi_9 => ChargeBasis(2)]; solver=Dense()))
     # the spec-form spelling of a port, at first and second order, as `port(sys, kind, mode, node; k)`
-    @test port(d, :g12, :n, :varphi_1) == port(d, :g12, :varphi_1, nport())
-    @test port(d, :g12, :n, :varphi_1, c.inner) == port(d, :g12, :varphi_1, nport(), c.inner)
+    @test port(d, :g12, :n, :phi_1) == port(d, :g12, :phi_1, nport())
+    @test port(d, :g12, :n, :phi_1, c.inner) == port(d, :g12, :phi_1, nport(), c.inner)
     d2 = derivatives(sys; wrt=(:g12, :E_J1), order=2, mixed=((:g12, :E_J1),))
-    @test port(d2, :g12, :E_J1, :n, :varphi_1) == port(d2, :g12, :E_J1, :varphi_1, nport())
-    @test port(d2, :E_J1, :E_J1, :n, :varphi_1, c.inner) == port(d2, :E_J1, :E_J1, :varphi_1, nport(), c.inner)
+    @test port(d2, :g12, :E_J1, :n, :phi_1) == port(d2, :g12, :E_J1, :phi_1, nport())
+    @test port(d2, :E_J1, :E_J1, :n, :phi_1, c.inner) == port(d2, :E_J1, :E_J1, :phi_1, nport(), c.inner)
     @test isempty(Test.detect_ambiguities(KronFreeCircuits))
     # a parameter that nothing depends on: an error when the spec does not declare it (a θ key the spec never named, or a
     # parameter `substitute` replaced by a number), else zeros with one warning
@@ -106,7 +106,7 @@ end
     @test_logs (:warn, r"depends on :spare") derivatives(sterms; wrt=:spare)
     # a node whose phases followed a previous solution cannot be differentiated; the same node solved fresh can
     spec = load_spec(fixture("transmon.json")); θ(ng) = (E_J=30.0, E_C=1.2, n_g=ng)
-    leaf = Node([:varphi_1 => ChargeBasis(30)]; solver=Dense(), keep=lowest(3), phase=:follow)
+    leaf = Node([:phi_1 => ChargeBasis(30)]; solver=Dense(), keep=lowest(3), phase=:follow)
     s0 = materialize(leaf, spec, θ(0.20))
     @test_throws "previous" derivatives(materialize(leaf, spec, θ(0.21); previous=s0); wrt=:n_g)
     @test all(isfinite, energies(derivatives(s0; wrt=:n_g), :n_g))

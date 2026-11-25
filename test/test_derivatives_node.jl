@@ -49,7 +49,7 @@ end
     # node.  On a complex node the rule adds i a_i |f_i⟩, the phase-convention term the paper's formula sets to zero.
     spec = load_spec(fixture("transmon.json")); θ = (E_J=20.0, E_C=1.0, n_g=0.2)
     for (basis, x, iscomplex) in ((ChargeBasis(8), :E_J, false), (PeriodicGrid(16; order=8), :n_g, true))
-        leaf = Node([:varphi_1 => basis]; solver=Dense())                     # every state kept
+        leaf = Node([:phi_1 => basis]; solver=Dense())                        # every state kept
         sys = quiet(() -> materialize(leaf, spec, θ)); d = node_first_order(sys, x)
         E, V = energies(sys), eigenvectors(sys)
         H1 = Matrix(_derivative_operator(sys.root, route(leaf, sys.terms)[leaf], θ, x, Any[nothing]; constant=sys.constant))

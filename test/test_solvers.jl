@@ -29,7 +29,7 @@ end
     @test !_dense_too_large(Lanczos(), 10^6)
     # Dense with compute > 0 hands the selection rule only the lowest `compute` pairs
     spec = load_spec(fixture("transmon.json")); θ = (E_J=30.0, E_C=1.2, n_g=0.25)
-    sys = materialize(Node([:varphi_1 => ChargeBasis(10)]; compute=4, keep=lowest(0)), spec, θ)
+    sys = materialize(Node([:phi_1 => ChargeBasis(10)]; compute=4, keep=lowest(0)), spec, θ)
     @test length(KronFreeCircuits.energies(sys)) == 4
 end
 
@@ -79,8 +79,8 @@ end
     # 10 seeds (fluxonium, 2000 states, ‖H‖ ≈ 1.8e5) and on 2 of 10 (transmon, 2001 states, ‖H‖ ≈ 4.0e6).
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())    # the fluxonium grid warns on edge support
     flux = (load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π),
-            [:varphi_1 => PhaseGrid(-6π, 6π, 2000; order=8)], 6)
-    trans = (load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3), [:varphi_1 => ChargeBasis(1000)], 20)
+            [:phi_1 => PhaseGrid(-6π, 6π, 2000; order=8)], 6)
+    trans = (load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3), [:phi_1 => ChargeBasis(1000)], 20)
     for (spec, θ, ch, m) in (flux, trans)
         sd = quiet(() -> materialize(Node(ch; solver=Dense(), keep=lowest(m)), spec, θ))
         H = KronFreeCircuits.operator(sd)
@@ -390,7 +390,7 @@ end
     # could lock below tol/2; it locks below half the floor instead and is accepted at the floor (debug message).
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
     spec, θ = load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
-    sd = quiet(() -> materialize(Node([:varphi_1 => PhaseGrid(-6π, 6π, 1000; order=8)]; solver=Dense(), keep=lowest(6)), spec, θ))
+    sd = quiet(() -> materialize(Node([:phi_1 => PhaseGrid(-6π, 6π, 1000; order=8)]; solver=Dense(), keep=lowest(6)), spec, θ))
     H = KronFreeCircuits.operator(sd)
     floor = KronFreeCircuits._residual_floor(gershgorin_bound(H), energies(sd)[1])
     @test 1e-11 < floor < 1e-9
@@ -501,7 +501,7 @@ end
     # the two-transmon charge-basis leaf with identical transmons: every excited level is 2-fold
     spec = KronFreeCircuits.load_spec(fixture("two_transmons.json"))
     θt = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=30.0, E_C2=1.2, n_g2=0.25, g=0.0)
-    tt = KronFreeCircuits.materialize(KronFreeCircuits.Node([:varphi_1 => KronFreeCircuits.ChargeBasis(8), :varphi_2 => KronFreeCircuits.ChargeBasis(8)];
+    tt = KronFreeCircuits.materialize(KronFreeCircuits.Node([:phi_1 => KronFreeCircuits.ChargeBasis(8), :phi_2 => KronFreeCircuits.ChargeBasis(8)];
                                                             solver=Dense(), keep=KronFreeCircuits.lowest(4)), spec, θt)
     cases = [("two transmons, ChargeBasis(8), m = 1", KronFreeCircuits.operator(tt), 1, 2),
              ("two transmons, ChargeBasis(8), m = 3", KronFreeCircuits.operator(tt), 3, 2),
@@ -663,7 +663,7 @@ end
     # A 2001-state transmon charge basis: λ_cut ≈ θ_46 lies far below the Gershgorin bound ≈ 4e6, so at degree 25 the
     # log-gain at θ_6 is ≈ 1.13 (the 7999-state leaf's at degree 100), 1.7 per iteration (50 iterations do not suffice).
     spec, θ = load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3)
-    transmon(n) = KronFreeCircuits.operator(materialize(Node([:varphi_1 => ChargeBasis(n)]; solver=Dense(), keep=lowest(4)), spec, θ))
+    transmon(n) = KronFreeCircuits.operator(materialize(Node([:phi_1 => ChargeBasis(n)]; solver=Dense(), keep=lowest(4)), spec, θ))
     H = transmon(1000)
     err = try solve(ChebyshevFilter(degree=25, maxiter=10), H, 6); nothing catch e; e end
     @test err isa ErrorException && occursin("maxiter = 10", err.msg) && occursin("filter is weak", err.msg)
@@ -1217,7 +1217,7 @@ end
 @testset "LOBPCG product-state seed cuts the cold start" begin
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
     work = Dict{Symbol,Int}()
-    tree(seed) = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))];
+    tree(seed) = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))];
                       solver=LOBPCG(tol=1e-10, seed=seed, callback=info -> (work[seed] = info.n_matvec; nothing)), compute=6, keep=lowest(6))
     Random.seed!(5)
     sp = materialize(tree(:product), spec, θ); sr = materialize(tree(:random), spec, θ)

@@ -28,13 +28,13 @@ This page's examples are not run when the documentation is built, since QuantumT
 using KronFreeCircuits, QuantumToolbox
 
 spec = load_spec("two_transmons.json")
-leaf(i) = Node([Symbol("varphi_$i") => ChargeBasis(15)]; keep=lowest(6), ports=[(Symbol("varphi_$i"), nport())])
-root = Node([leaf(1), leaf(2)]; solver=Dense(), keep=lowest(36), ports=[(:varphi_1, nport())])
+leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(15)]; keep=lowest(6), ports=[(Symbol("phi_$i"), nport())])
+root = Node([leaf(1), leaf(2)]; solver=Dense(), keep=lowest(36), ports=[(:phi_1, nport())])
 sys = materialize(root, spec, (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.3))
 
 E = energies(sys)
 f(p, t) = 0.05 * cos(2π * (E[2] - E[1]) * t)                       # GHz
-H, frame = drive_hamiltonian(sys, [(:varphi_1, nport()) => f]; basis=:free, frame=:interaction, batch=true)
+H, frame = drive_hamiltonian(sys, [(:phi_1, nport()) => f]; basis=:free, frame=:interaction, batch=true)
 ψ0 = qt_ket(sys, [(1, 1), (2, 1), (1, 2)]; basis=:free)              # three bare product states, one block
 sol = sesolve(H, ψ0, range(0, 20; length=21); progress_bar=Val(false))
 U = to_dressed(sys, to_lab(frame, sol.states[end], 20.0))            # dressed amplitudes at t = 20 ns, one column each

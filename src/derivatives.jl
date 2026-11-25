@@ -746,7 +746,7 @@ end
 """
     port(d::Derivatives, x, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
 
-The spec-form spelling `port(d, :E_J, :n, :varphi_1)` of the first derivative along `x` of a port, as
+The spec-form spelling `port(d, :E_J, :n, :phi_1)` of the first derivative along `x` of a port, as
 `port(sys, kind, mode, node; k)`: `kind` is one of `:n, :n2, :phi, :phi2, :expiphi, :exp2pin`, and `k` the exponent
 coefficient of the exponential ports.
 """
@@ -810,7 +810,7 @@ end
 """
     port(d::Derivatives, x, λ, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
 
-The spec-form spelling `port(d, :E_J, :E_J, :n, :varphi_1)` of the second derivative along `(x, λ)` of a port, as
+The spec-form spelling `port(d, :E_J, :E_J, :n, :phi_1)` of the second derivative along `(x, λ)` of a port, as
 `port(sys, kind, mode, node; k)`.
 """
 port(d::Derivatives, x::Symbol, λ::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=0.0) =

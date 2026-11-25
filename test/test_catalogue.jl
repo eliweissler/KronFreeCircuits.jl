@@ -25,25 +25,25 @@ KronFreeCircuits.ports_needed(r::_PermutedSelection) = Tuple{Symbol,Port}[r.port
     src = """
     {"format": "kronfree-spec", "version": 1, "units": "GHz",
      "parameters": ["E_C", "E_2", "n_g"],
-     "modes": [{"name": "varphi_1", "type": "c"}],
+     "modes": [{"name": "phi_1", "type": "c"}],
      "E_C": [["E_C"]], "E_L": [["0"]], "flux_linear": ["0"], "n_g": ["n_g"],
      "cosines": [{"energy": "E_2", "omega": [2], "offset": "0"}]}
     """
     terms = circuit_terms(KronFreeCircuits.parse_spec(src))
     ncut = 20; nv = collect(-ncut:ncut); ev = iseven.(nv); b = ChargeBasis(ncut)
-    sel = connected([1], (:varphi_1, expiphi(2)), 0.05)
+    sel = connected([1], (:phi_1, expiphi(2)), 0.05)
     Π = Diagonal(ifelse.(ev, 1.0, -1.0))                          # charge parity
     for ng in (0.2, 0.5)
         θ = (E_C=1.2, E_2=3.0, n_g=ng)
-        A = Matrix(primitive_hamiltonian(terms, θ, [:varphi_1 => b]))
+        A = Matrix(primitive_hamiltonian(terms, θ, [:phi_1 => b]))
         @test norm(A[ev, .!ev]) == 0                             # the sectors are invariant
         Esec = sort([eigvals(Hermitian(A[ev, ev])); eigvals(Hermitian(A[.!ev, .!ev]))])
-        sys = materialize(Node([:varphi_1 => b]; compute=12, keep=sel), terms, θ)
+        sys = materialize(Node([:phi_1 => b]; compute=12, keep=sel), terms, θ)
         V, E = eigenvectors(sys), energies(sys)
         @test length(E) > 1 && norm(V' * V - I) < 1e-10
         @test E[1] ≈ Esec[1] atol=1e-10
         @test maximum(_residuals(A, E, V)) < 1e-9
-        P = port(sys, :varphi_1, expiphi(2))
+        P = port(sys, :phi_1, expiphi(2))
         @test P ≈ V' * dense(localop(b, expiphi(2))) * V atol=1e-12
         w = [sum(abs2, V[ev, j]) for j in axes(V, 2)]
         if ng == 0.2
@@ -89,11 +89,11 @@ end
     θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=30.0, E_C2=1.2, n_g2=0.25, g=0.05)   # identical, symmetric coupling
     nc = 8; d = 2nc + 1; k = 6; m = 5
     b = ChargeBasis(nc)
-    Hp = primitive_hamiltonian(terms, θ, [:varphi_1 => b, :varphi_2 => b]; constant=c(θ))
+    Hp = primitive_hamiltonian(terms, θ, [:phi_1 => b, :phi_2 => b]; constant=c(θ))
     S = spzeros(d^2, d^2); for i in 1:d, j in 1:d; S[i+d*(j-1), j+d*(i-1)] = 1; end   # exchange (n1, n2) -> (n2, n1)
     @test norm(S * Hp * S - Hp) < 1e-12                          # the fixture is exchange symmetric
     Fp = eigen(Hermitian(Matrix(Hp)))
-    leaves() = [Node([:varphi_1 => b]; keep=lowest(k)), Node([:varphi_2 => b]; keep=lowest(k))]
+    leaves() = [Node([:phi_1 => b]; keep=lowest(k)), Node([:phi_2 => b]; keep=lowest(k))]
     Random.seed!(71)
     top = Node(leaves(); solver=LOBPCG(tol=1e-10), compute=m, keep=lowest(m))
     sys = @test_logs min_level=Base.CoreLogging.Warn materialize(top, terms, θ; constant=c)
@@ -203,9 +203,9 @@ end
     spec = load_spec(fixture("two_transmons.json")); terms, c = circuit_terms(spec), constant_term(spec)
     θ = (two_transmons_params(; g=4.0)..., n_g2=0.4)               # strong coupling
     b = ChargeBasis(8); d = 17; m = 4
-    Hp = primitive_hamiltonian(terms, θ, [:varphi_1 => b, :varphi_2 => b]; constant=c(θ))
+    Hp = primitive_hamiltonian(terms, θ, [:phi_1 => b, :phi_2 => b]; constant=c(θ))
     Ep = eigvals(Hermitian(Matrix(Hp)))[1:m]
-    leaves(k) = [Node([:varphi_1 => b]; keep=lowest(k)), Node([:varphi_2 => b]; keep=lowest(k))]
+    leaves(k) = [Node([:phi_1 => b]; keep=lowest(k)), Node([:phi_2 => b]; keep=lowest(k))]
     Random.seed!(78)
     cutoffs = (3, 5, 8, 12, d)
     Eproj = Vector{Vector{Float64}}()
@@ -239,12 +239,12 @@ end
     spec = load_spec(fixture("fluxonium.json")); terms, c = circuit_terms(spec), constant_term(spec)
     θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π); k = 4; ref = reference("fluxonium").energies[1:k]
     function grid_run(grid)
-        logs, sys = Test.collect_test_logs(() -> materialize(Node([:varphi_1 => grid]; compute=k, keep=lowest(k)), terms, θ; constant=c))
+        logs, sys = Test.collect_test_logs(() -> materialize(Node([:phi_1 => grid]; compute=k, keep=lowest(k)), terms, θ; constant=c))
         V = eigenvectors(sys); h = grid.order ÷ 2
         s = [norm(V[[1:h; grid.N-h+1:grid.N], j]) for j in 1:k]           # edge support, recomputed
         @test any(l -> occursin("too small", string(l.message)), logs) == (maximum(s) > KronFreeCircuits._EDGE_TOL)
         @test all(l -> occursin("too small", string(l.message)), logs)       # no other diagnostics
-        Hp = primitive_hamiltonian(terms, θ, [:varphi_1 => grid]; constant=c(θ))
+        Hp = primitive_hamiltonian(terms, θ, [:phi_1 => grid]; constant=c(θ))
         @test maximum(_residuals(Hp, energies(sys), V)) < 1e-9              # tiny solver residual, at every size
         return maximum(abs.(energies(sys) .- ref)), maximum(s)
     end
@@ -262,7 +262,7 @@ end
 @testset "P1: projected square versus square of the projection (Fock)" begin
     spec = load_spec(fixture("fluxonium.json")); terms, c = circuit_terms(spec), constant_term(spec)
     θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π); z = (2θ.E_C / θ.E_L)^(1 / 4)
-    allports = [(:varphi_1, p) for p in (nport(), n2port(), phiport(), phi2port())]
+    allports = [(:phi_1, p) for p in (nport(), n2port(), phiport(), phi2port())]
     # The declared Fock operators, from a = Σ √m |m-1⟩⟨m| on the window (not from localop): n² and φ² are
     # the closed-form band of the infinite-space squares, not squares of the truncated generators.
     function declared(N, z)
@@ -274,14 +274,14 @@ end
         @test dense(localop(fb, n2port())) ≈ O.n2 && dense(localop(fb, phi2port())) ≈ O.φ2
         @test dense(localop(fb, nport())) ≈ O.n && dense(localop(fb, phiport())) ≈ O.φ
         @test abs(O.n2[N, N] - (O.n^2)[N, N]) ≈ N / (4z^2)       # the truncated square differs on the last level
-        sys = materialize(Node([:varphi_1 => fb]; keep=lowest(k), ports=allports), terms, θ; constant=c)
+        sys = materialize(Node([:phi_1 => fb]; keep=lowest(k), ports=allports), terms, θ; constant=c)
         V = eigenvectors(sys)
         for (p, O2, O1) in ((n2port(), O.n2, O.n), (phi2port(), O.φ2, O.φ))
-            P = port(sys, :varphi_1, p)
+            P = port(sys, :phi_1, p)
             @test P ≈ V' * O2 * V atol=1e-12                     # projection of the declared square
             @test P ≈ P'
-            @test opnorm(P - port(sys, :varphi_1, p.kind === :n2 ? nport() : phiport())^2) > 1e-2   # ≠ (V'OV)²
-            @test port(sys, :varphi_1, p.kind === :n2 ? nport() : phiport()) ≈ V' * O1 * V atol=1e-12
+            @test opnorm(P - port(sys, :phi_1, p.kind === :n2 ? nport() : phiport())^2) > 1e-2      # ≠ (V'OV)²
+            @test port(sys, :phi_1, p.kind === :n2 ? nport() : phiport()) ≈ V' * O1 * V atol=1e-12
             # with appreciable weight on the last level, the square of the truncated generator is a second truncation
             N == 6 && @test opnorm(P - V' * O1^2 * V) > 1e-3
         end
@@ -291,7 +291,7 @@ end
     src = """
     {"format": "kronfree-spec", "version": 1, "units": "GHz",
      "parameters": ["E_J", "E_C1", "n_g", "E_C2", "E_L", "g"],
-     "modes": [{"name": "varphi_1", "type": "c"}, {"name": "x", "type": "h"}],
+     "modes": [{"name": "phi_1", "type": "c"}, {"name": "x", "type": "h"}],
      "E_C": [["E_C1", "g/8"], ["g/8", "E_C2"]], "E_L": [["0", "0"], ["0", "E_L"]],
      "flux_linear": ["0", "0"], "n_g": ["n_g", "0"],
      "cosines": [{"energy": "E_J", "omega": [1, 0], "offset": "0"}]}
@@ -299,7 +299,7 @@ end
     θb = (E_J=20.0, E_C1=1.0, n_g=0.2, E_C2=0.5, E_L=2.0, g=1.0)
     zx = 1.3 * (2θb.E_C2 / θb.E_L)^(1 / 4)                         # mismatched scale: the oscillator leaf mixes Fock states
     Nx = 10; fx = FockBasis(Nx; phi_zpf=zx); qb = ChargeBasis(8)
-    top = Node([Node([:varphi_1 => qb]; keep=lowest(4)), Node([:x => fx]; keep=lowest(3))]; keep=lowest(4),
+    top = Node([Node([:phi_1 => qb]; keep=lowest(4)), Node([:x => fx]; keep=lowest(3))]; keep=lowest(4),
                ports=[(:x, p) for p in (nport(), n2port(), phiport(), phi2port())])
     sys = materialize(top, circuit_terms(KronFreeCircuits.parse_spec(src)), θb)
     Ψ = _primitive(sys.root); O = declared(Nx, zx)
@@ -316,10 +316,10 @@ end
     spec = load_spec(fixture("fluxonium.json")); terms, c = circuit_terms(spec), constant_term(spec)
     θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=0.8π)
     grid = PhaseGrid(-10π, 10π, 201); k = 5
-    sel = (:varphi_1, nport())                                    # formed on all computed vectors, before slicing
-    req = [(:varphi_1, p) for p in (phiport(), n2port(), expiphi(0.5), expiphi(-0.5))]   # formed after slicing
+    sel = (:phi_1, nport())                                       # formed on all computed vectors, before slicing
+    req = [(:phi_1, p) for p in (phiport(), n2port(), expiphi(0.5), expiphi(-0.5))]      # formed after slicing
     keys_ = vcat([sel], req)
-    leaf(perm; kw...) = Node([:varphi_1 => grid]; compute=12, keep=_PermutedSelection(perm, sel), ports=req, kw...)
+    leaf(perm; kw...) = Node([:phi_1 => grid]; compute=12, keep=_PermutedSelection(perm, sel), ports=req, kw...)
     function checkports(sys)
         V = eigenvectors(sys)
         for (mode, p) in keys_
@@ -327,7 +327,7 @@ end
             @test P ≈ V' * dense(localop(grid, p)) * V atol=1e-12  # the declared operator on the kept vectors
             p.kind === :expiphi || @test P ≈ P'                   # Hermitian observables stay Hermitian
         end
-        @test port(sys, :varphi_1, expiphi(0.5)) ≈ port(sys, :varphi_1, expiphi(-0.5))' atol=1e-12   # conjugate ports
+        @test port(sys, :phi_1, expiphi(0.5)) ≈ port(sys, :phi_1, expiphi(-0.5))' atol=1e-12         # conjugate ports
     end
     Random.seed!(82)
     perm = [3, 1, 5, 2, 4]; ph = cis.(2π .* rand(k))
@@ -358,10 +358,10 @@ end
         end
     end
     # at a branch: ports formed from the children's ports, a selection port at the root, ancestor ports
-    # (expiphi(±1) on varphi_1) required from the leaf after its slicing
+    # (expiphi(±1) on phi_1) required from the leaf after its slicing
     terms2 = circuit_terms(load_spec(fixture("two_transmons.json"))); θ2 = two_transmons_params(; g=0.3)
-    sel2 = (:varphi_1, nport()); req2 = [(:varphi_1, expiphi(1)), (:varphi_1, expiphi(-1)), (:varphi_2, nport())]
-    top(perm; kw...) = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(5)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(5))];
+    sel2 = (:phi_1, nport()); req2 = [(:phi_1, expiphi(1)), (:phi_1, expiphi(-1)), (:phi_2, nport())]
+    top(perm; kw...) = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(5)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(5))];
                             keep=_PermutedSelection(perm, sel2), ports=req2, kw...)
     # the two-transmon branch is real by structure and its phases are signs: complex phases on a branch forced complex
     # (over the real leaves), signs on the real one
@@ -386,8 +386,8 @@ end
         for key in vcat([sel2], req2)
             @test port(t1, key...) ≈ U' * T0[key] * U atol=1e-10
         end
-        @test port(t1, :varphi_1, expiphi(1)) ≈ port(t1, :varphi_1, expiphi(-1))' atol=1e-12
-        @test port(t1, :varphi_2, nport()) ≈ port(t1, :varphi_2, nport())' atol=1e-12
+        @test port(t1, :phi_1, expiphi(1)) ≈ port(t1, :phi_1, expiphi(-1))' atol=1e-12
+        @test port(t1, :phi_2, nport()) ≈ port(t1, :phi_2, nport())' atol=1e-12
     end
 end
 

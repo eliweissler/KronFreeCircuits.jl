@@ -10,7 +10,7 @@ end
     spec = load_spec(fixture("transmon.json"))
     σ1, σ2 = periodic_symbols(8)
     for ng in (0.0, 0.3, 0.5), N in (32, 64)
-        sys = materialize(Node([:varphi_1 => PeriodicGrid(N; order=8)]; solver=Dense(), keep=lowest(6)), spec, (E_J=0.0, E_C=1.0, n_g=ng))
+        sys = materialize(Node([:phi_1 => PeriodicGrid(N; order=8)]; solver=Dense(), keep=lowest(6)), spec, (E_J=0.0, E_C=1.0, n_g=ng))
         exact = sort([4 * (n - ng)^2 for n in -8:8])[1:6]
         # the order-8 stencil's own error on the sixth level (|n - n_g| = 3 at n_g = 0) is 1.53e-4 at N = 32
         @test energies(sys) ≈ exact atol=(N == 32 ? 2e-4 : 1e-6)
@@ -28,7 +28,7 @@ end
     spec = load_spec(fixture("transmon.json")); σ1, σ2 = periodic_symbols(8)
     split = Float64[]; predicted = Float64[]
     for N in (32, 64, 128)
-        E = energies(materialize(Node([:varphi_1 => PeriodicGrid(N; order=8)]; solver=Dense(), keep=lowest(4)), spec, (E_J=0.0, E_C=1.0, n_g=0.5)))
+        E = energies(materialize(Node([:phi_1 => PeriodicGrid(N; order=8)]; solver=Dense(), keep=lowest(4)), spec, (E_J=0.0, E_C=1.0, n_g=0.5)))
         Δ = 2π / N
         pred(k) = 4 * (σ2(k, Δ) - σ2(1 - k, Δ) - σ1(k, Δ) + σ1(1 - k, Δ))     # E(k) - E(1-k) of the pair (k, 1-k)
         if N < 128      # at N = 128 the predicted 9.1e-14 is below the dense solver's roundoff (eigenvalues up to 4 (N/2)² ≈ 1.6e4)
@@ -44,32 +44,32 @@ end
 
 @testset "transmon: periodic grid vs charge basis; charge port; literals 0 and 0.5" begin
     spec = load_spec(fixture("transmon.json")); θ = (E_J=20.0, E_C=1.0, n_g=0.3)
-    sc = materialize(Node([:varphi_1 => ChargeBasis(20)]; solver=Dense(), keep=lowest(6), ports=[(:varphi_1, nport())]), spec, θ)
-    sp = materialize(Node([:varphi_1 => PeriodicGrid(128; order=8)]; solver=Dense(), keep=lowest(6)), spec, θ)
+    sc = materialize(Node([:phi_1 => ChargeBasis(20)]; solver=Dense(), keep=lowest(6), ports=[(:phi_1, nport())]), spec, θ)
+    sp = materialize(Node([:phi_1 => PeriodicGrid(128; order=8)]; solver=Dense(), keep=lowest(6)), spec, θ)
     @test energies(sp) ≈ energies(sc) atol=1e-7
-    @test abs.(KronFreeCircuits.charge_port(sp, :varphi_1)) ≈ abs.(port(sc, :varphi_1, nport())) atol=1e-6
+    @test abs.(KronFreeCircuits.charge_port(sp, :phi_1)) ≈ abs.(port(sc, :phi_1, nport())) atol=1e-6
     # the diagonal ⟨k|n|k⟩ is gauge invariant
-    @test real(diag(KronFreeCircuits.charge_port(sp, :varphi_1))) ≈ real(diag(port(sc, :varphi_1, nport()))) atol=1e-6
+    @test real(diag(KronFreeCircuits.charge_port(sp, :phi_1))) ≈ real(diag(port(sc, :phi_1, nport()))) atol=1e-6
     # on a charge-basis mode the on-demand charge port is the formed port
-    @test KronFreeCircuits.charge_port(sc, :varphi_1) ≈ port(sc, :varphi_1, nport()) atol=1e-12
+    @test KronFreeCircuits.charge_port(sc, :phi_1) ≈ port(sc, :phi_1, nport()) atol=1e-12
     # the cyclic BandedOps in the sparse assembly used by ShiftInvert
     @test sparse(KronFreeCircuits.operator(sp)) ≈ Matrix(KronFreeCircuits.operator(sp))
     @test_throws ArgumentError KronFreeCircuits.charge_port(sp, :nope)
     # structure decides: a parameter n_g is complex; the literal "0" is real; the literal "0.5" is complex
-    leaf(b; kw...) = Node([:varphi_1 => b]; solver=Dense(), keep=lowest(6), kw...)
+    leaf(b; kw...) = Node([:phi_1 => b]; solver=Dense(), keep=lowest(6), kw...)
     lit(v) = parse_spec(replace(read(fixture("transmon.json"), String), "\"n_g\": [\"n_g\"]" => "\"n_g\": [\"$v\"]"))
-    s0 = materialize(leaf(PeriodicGrid(128); ports=[(:varphi_1, nport())]), lit("0"), (E_J=20.0, E_C=1.0))
+    s0 = materialize(leaf(PeriodicGrid(128); ports=[(:phi_1, nport())]), lit("0"), (E_J=20.0, E_C=1.0))
     @test arithmetic(s0) === :real && s0.root isa KronFreeCircuits.MaterializedNode{Float64}
     @test eltype(KronFreeCircuits.operator(s0)) === Float64
-    @test port(s0, :varphi_1, nport()) isa Matrix{ComplexF64}                 # an imaginary port of a real node
-    @test KronFreeCircuits.charge_port(s0, :varphi_1) ≈ port(s0, :varphi_1, nport()) atol=1e-12
+    @test port(s0, :phi_1, nport()) isa Matrix{ComplexF64}                    # an imaginary port of a real node
+    @test KronFreeCircuits.charge_port(s0, :phi_1) ≈ port(s0, :phi_1, nport()) atol=1e-12
     @test energies(s0) ≈ energies(materialize(leaf(ChargeBasis(20)), lit("0"), (E_J=20.0, E_C=1.0))) atol=1e-7
-    sh = materialize(leaf(PeriodicGrid(128); ports=[(:varphi_1, nport())]), lit("0.5"), (E_J=20.0, E_C=1.0))
+    sh = materialize(leaf(PeriodicGrid(128); ports=[(:phi_1, nport())]), lit("0.5"), (E_J=20.0, E_C=1.0))
     @test arithmetic(sh) === :complex
     @test maximum(abs, imag(Matrix(KronFreeCircuits.operator(sh)))) > 0
-    shc = materialize(leaf(ChargeBasis(20); ports=[(:varphi_1, nport())]), lit("0.5"), (E_J=20.0, E_C=1.0))
+    shc = materialize(leaf(ChargeBasis(20); ports=[(:phi_1, nport())]), lit("0.5"), (E_J=20.0, E_C=1.0))
     @test energies(sh) ≈ energies(shc) atol=1e-7
-    @test abs.(port(sh, :varphi_1, nport())) ≈ abs.(port(shc, :varphi_1, nport())) atol=1e-6
+    @test abs.(port(sh, :phi_1, nport())) ≈ abs.(port(shc, :phi_1, nport())) atol=1e-6
     @test arithmetic(materialize(leaf(PeriodicGrid(64)), spec, θ)) === :complex
 end
 
@@ -108,50 +108,50 @@ end
 
 @testset "every expiphi harmonic on a PeriodicGrid is checked: extra_terms and the term-list form" begin
     spec = load_spec(fixture("transmon.json")); θ = (E_J=0.0, E_C=1.0, n_g=0.2)
-    cos2 = [Term(Coefficient(-7.5), [Factor(:varphi_1, expiphi(s))]) for s in (2, -2)]     # −15 cos 2φ, not in the spec
-    leaf(N) = Node([:varphi_1 => PeriodicGrid(N; order=8)]; solver=Dense(), keep=lowest(6))
+    cos2 = [Term(Coefficient(-7.5), [Factor(:phi_1, expiphi(s))]) for s in (2, -2)]        # −15 cos 2φ, not in the spec
+    leaf(N) = Node([:phi_1 => PeriodicGrid(N; order=8)]; solver=Dense(), keep=lowest(6))
     err = try materialize(leaf(63), spec, θ; extra_terms=cos2); nothing catch e; e end
     @test err isa ArgumentError && occursin("divisible", err.msg) && occursin("ω = 2", err.msg)
     sp = materialize(leaf(64), spec, θ; extra_terms=cos2)
-    sc = materialize(Node([:varphi_1 => ChargeBasis(20)]; solver=Dense(), keep=lowest(6)), spec, θ; extra_terms=cos2)
+    sc = materialize(Node([:phi_1 => ChargeBasis(20)]; solver=Dense(), keep=lowest(6)), spec, θ; extra_terms=cos2)
     @test energies(sp) ≈ energies(sc) atol=1e-4                       # N = 64, order 8: the stencil error, not the check
     # the term-list form checks too
     terms = vcat(circuit_terms(spec), cos2)
-    @test_throws ArgumentError materialize(leaf(63), terms, θ; modetypes=Dict(:varphi_1 => :c))
+    @test_throws ArgumentError materialize(leaf(63), terms, θ; modetypes=Dict(:phi_1 => :c))
     @test_throws ArgumentError materialize(leaf(63), terms, θ)                              # with no mode types at all
     # a non-integer harmonic on a periodic grid is refused before assembly, naming the mode and k
-    half = [Term(Coefficient(-1.0), [Factor(:varphi_1, expiphi(s))]) for s in (0.5, -0.5)]
+    half = [Term(Coefficient(-1.0), [Factor(:phi_1, expiphi(s))]) for s in (0.5, -0.5)]
     err = try materialize(leaf(64), spec, θ; extra_terms=half); nothing catch e; e end
-    @test err isa ArgumentError && occursin(":varphi_1", err.msg) && occursin("0.5", err.msg)
+    @test err isa ArgumentError && occursin(":phi_1", err.msg) && occursin("0.5", err.msg)
 end
 
 @testset "the term-list form: n2port() and nport() on a PeriodicGrid mode need no spec" begin
     spec = load_spec(fixture("transmon.json")); θ = (E_J=20.0, E_C=1.0, n_g=0.3)
-    leaf(b; kw...) = Node([:varphi_1 => b]; solver=Dense(), keep=lowest(6), kw...)
+    leaf(b; kw...) = Node([:phi_1 => b]; solver=Dense(), keep=lowest(6), kw...)
     terms = circuit_terms(spec)
     @test any(t -> any(f -> f.port == n2port(), t.factors), terms) && any(t -> any(f -> f.port == nport(), t.factors), terms)
     @test all(f.port.kind in (:n, :n2, :expiphi) for t in terms for f in t.factors)
-    sp = materialize(leaf(PeriodicGrid(128); ports=[(:varphi_1, nport()), (:varphi_1, n2port())]), terms, θ; constant=constant_term(spec), modetypes=Dict(:varphi_1 => :c))
-    sc = materialize(leaf(ChargeBasis(20); ports=[(:varphi_1, nport()), (:varphi_1, n2port())]), spec, θ)
+    sp = materialize(leaf(PeriodicGrid(128); ports=[(:phi_1, nport()), (:phi_1, n2port())]), terms, θ; constant=constant_term(spec), modetypes=Dict(:phi_1 => :c))
+    sc = materialize(leaf(ChargeBasis(20); ports=[(:phi_1, nport()), (:phi_1, n2port())]), spec, θ)
     @test energies(sp) ≈ energies(sc) atol=1e-7
-    @test abs.(port(sp, :varphi_1, nport())) ≈ abs.(port(sc, :varphi_1, nport())) atol=1e-6
-    @test port(sp, :varphi_1, n2port()) isa Matrix{ComplexF64}      # a real port of a complex node
-    @test abs.(port(sp, :varphi_1, n2port())) ≈ abs.(port(sc, :varphi_1, n2port())) atol=1e-6
+    @test abs.(port(sp, :phi_1, nport())) ≈ abs.(port(sc, :phi_1, nport())) atol=1e-6
+    @test port(sp, :phi_1, n2port()) isa Matrix{ComplexF64}         # a real port of a complex node
+    @test abs.(port(sp, :phi_1, n2port())) ≈ abs.(port(sc, :phi_1, n2port())) atol=1e-6
     # a selection rule on the charge selects the charge basis's states (closure from the ground state at 0.5: states 1-6)
-    rule = connected([1], (:varphi_1, nport()), 0.5)
-    skp = materialize(Node([:varphi_1 => PeriodicGrid(128)]; solver=Dense(), compute=10, keep=rule), spec, θ)
-    skc = materialize(Node([:varphi_1 => ChargeBasis(20)]; solver=Dense(), compute=10, keep=rule), spec, θ)
+    rule = connected([1], (:phi_1, nport()), 0.5)
+    skp = materialize(Node([:phi_1 => PeriodicGrid(128)]; solver=Dense(), compute=10, keep=rule), spec, θ)
+    skc = materialize(Node([:phi_1 => ChargeBasis(20)]; solver=Dense(), compute=10, keep=rule), spec, θ)
     @test skp.root.kept == skc.root.kept == 1:6
     @test energies(skp) ≈ energies(skc) atol=1e-7
     # a linear charge term c n (a static gate drive)
-    lin = [Term(Coefficient(0.7), [Factor(:varphi_1, nport())])]
+    lin = [Term(Coefficient(0.7), [Factor(:phi_1, nport())])]
     @test energies(materialize(leaf(PeriodicGrid(128)), spec, θ; extra_terms=lin)) ≈ energies(materialize(leaf(ChargeBasis(20)), spec, θ; extra_terms=lin)) atol=1e-7
 end
 
 @testset "two transmons: a PeriodicGrid mode coupled through its charge; n_g only in coefficients" begin
     spec = load_spec(fixture("two_transmons.json")); θ = two_transmons_params(; g=0.1)
-    tc = Node([Node([:varphi_1 => ChargeBasis(10)]; solver=Dense(), keep=lowest(8)), Node([:varphi_2 => ChargeBasis(10)]; solver=Dense(), keep=lowest(8))]; solver=Dense(), keep=lowest(10))
-    tp = Node([Node([:varphi_1 => PeriodicGrid(96; order=8)]; solver=Dense(), keep=lowest(8)), Node([:varphi_2 => ChargeBasis(10)]; solver=Dense(), keep=lowest(8))]; solver=Dense(), keep=lowest(10))
+    tc = Node([Node([:phi_1 => ChargeBasis(10)]; solver=Dense(), keep=lowest(8)), Node([:phi_2 => ChargeBasis(10)]; solver=Dense(), keep=lowest(8))]; solver=Dense(), keep=lowest(10))
+    tp = Node([Node([:phi_1 => PeriodicGrid(96; order=8)]; solver=Dense(), keep=lowest(8)), Node([:phi_2 => ChargeBasis(10)]; solver=Dense(), keep=lowest(8))]; solver=Dense(), keep=lowest(10))
     @test energies(materialize(tp, spec, θ)) ≈ energies(materialize(tc, spec, θ)) atol=1e-6
     # the offset charge is a coefficient of the linear charge terms and the constant only; no operator data depends on it
     terms = circuit_terms(spec)
@@ -162,28 +162,28 @@ end
 
 @testset "nport() on a PeriodicGrid mode above its leaf: ancestor ports, selection rules, coupling terms" begin
     spec = load_spec(fixture("two_transmons.json")); θ = two_transmons_params(; g=0.1)
-    leaves(b1, b2=ChargeBasis(10)) = [Node([:varphi_1 => b1]; solver=Dense(), keep=lowest(8)), Node([:varphi_2 => b2]; solver=Dense(), keep=lowest(8))]
+    leaves(b1, b2=ChargeBasis(10)) = [Node([:phi_1 => b1]; solver=Dense(), keep=lowest(8)), Node([:phi_2 => b2]; solver=Dense(), keep=lowest(8))]
     top(b1, b2=ChargeBasis(10); kw...) = Node(leaves(b1, b2); solver=Dense(), keep=lowest(10), kw...)
     # the root's nport() on the grid mode is an ordinary routed port
-    sp = materialize(top(PeriodicGrid(96); ports=[(:varphi_1, nport())]), spec, θ)
-    sc = materialize(top(ChargeBasis(10); ports=[(:varphi_1, nport())]), spec, θ)
-    @test abs.(port(sp, :varphi_1, nport())) ≈ abs.(port(sc, :varphi_1, nport())) atol=1e-5
+    sp = materialize(top(PeriodicGrid(96); ports=[(:phi_1, nport())]), spec, θ)
+    sc = materialize(top(ChargeBasis(10); ports=[(:phi_1, nport())]), spec, θ)
+    @test abs.(port(sp, :phi_1, nport())) ≈ abs.(port(sc, :phi_1, nport())) atol=1e-5
     # a selection rule on the charge at the root: at 0.7 the closure from the ground state is states 1, 3, 6, 10, 13
     # of the lowest 20 (every modulus from them is at least 0.029 from the threshold)
-    rule = connected([1], (:varphi_1, nport()), 0.7)
+    rule = connected([1], (:phi_1, nport()), 0.7)
     rp = materialize(top(PeriodicGrid(96); compute=20, keep=rule), spec, θ)
     rc = materialize(top(ChargeBasis(10); compute=20, keep=rule), spec, θ)
     @test rp.root.kept == rc.root.kept == [1, 3, 6, 10, 13]
     @test energies(rp) ≈ energies(rc) atol=1e-5
     # a coupling 0.05 n_1 n_2 written with nport(), one or both modes on the grid
-    plain = [Term(Coefficient(0.05), [Factor(:varphi_1, nport()), Factor(:varphi_2, nport())])]
+    plain = [Term(Coefficient(0.05), [Factor(:phi_1, nport()), Factor(:phi_2, nport())])]
     Ep = energies(materialize(top(PeriodicGrid(96)), spec, θ; extra_terms=plain))
     @test Ep ≈ energies(materialize(top(ChargeBasis(10)), spec, θ; extra_terms=plain)) atol=1e-5
     θ2 = (θ..., n_g2=0.15)
     @test energies(materialize(top(PeriodicGrid(48), PeriodicGrid(48)), spec, θ2; extra_terms=plain)) ≈
           energies(materialize(top(ChargeBasis(10), ChargeBasis(10)), spec, θ2; extra_terms=plain)) atol=1e-5
     # the term-list form at the root needs no spec: the same terms and constant give the same energies
-    Et = energies(materialize(top(PeriodicGrid(96); ports=[(:varphi_1, nport())]), vcat(circuit_terms(spec), plain), θ; constant=constant_term(spec)))
+    Et = energies(materialize(top(PeriodicGrid(96); ports=[(:phi_1, nport())]), vcat(circuit_terms(spec), plain), θ; constant=constant_term(spec)))
     @test Et ≈ Ep atol=1e-12
 end
 
@@ -192,7 +192,7 @@ end
     # offset charges are nonzero and the coupling is strong enough to see it
     spec = load_spec(fixture("two_transmons.json")); θ = (two_transmons_params(; g=0.5)..., E_J1=3.0, E_J2=2.5, n_g2=0.15)
     leaf(m, b) = Node([m => b]; solver=Dense(), keep=lowest(8))
-    top(b1, b2) = Node([leaf(:varphi_1, b1), leaf(:varphi_2, b2)]; solver=Dense(), keep=lowest(10))
+    top(b1, b2) = Node([leaf(:phi_1, b1), leaf(:phi_2, b2)]; solver=Dense(), keep=lowest(10))
     Ec = energies(materialize(top(ChargeBasis(12), ChargeBasis(12)), spec, θ))
     Ef = energies(materialize(top(ChargeBasis(12), ChargeBasis(12)), spec, (θ..., n_g2=-0.15)))
     @test maximum(abs, Ec .- Ef) > 1e-3                      # the relative sign of the offset charges is visible
@@ -200,8 +200,8 @@ end
     @test energies(materialize(top(ChargeBasis(12), PeriodicGrid(96; order=8)), spec, θ)) ≈ Ec atol=1e-6
     @test energies(materialize(top(PeriodicGrid(96; order=8), PeriodicGrid(96; order=8)), spec, θ)) ≈ Ec atol=1e-6
     # the same Hamiltonian in one leaf: both factors of the coupling inside one node
-    one = Node([:varphi_1 => PeriodicGrid(48; order=8), :varphi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(10))
-    ref = Node([:varphi_1 => ChargeBasis(12), :varphi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(10))
+    one = Node([:phi_1 => PeriodicGrid(48; order=8), :phi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(10))
+    ref = Node([:phi_1 => ChargeBasis(12), :phi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(10))
     @test energies(materialize(one, spec, θ)) ≈ energies(materialize(ref, spec, θ)) atol=1e-5
     # the constant is the full quadratic form of the offset charges, whatever the bases
     @test constant_term(spec)(θ) ≈ 4 * (θ.E_C1 * θ.n_g1^2 + θ.E_C2 * θ.n_g2^2 + 2 * θ.g / 8 * θ.n_g1 * θ.n_g2)

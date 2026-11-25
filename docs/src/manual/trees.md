@@ -19,8 +19,8 @@ using KronFreeCircuits
 
 spec = load_spec("two_transmons.json")
 θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.3)
-q1 = Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:varphi_1, nport())])
-q2 = Node([:varphi_2 => ChargeBasis(30)]; keep=lowest(6))
+q1 = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:phi_1, nport())])
+q2 = Node([:phi_2 => ChargeBasis(30)]; keep=lowest(6))
 root = Node([q1, q2]; keep=lowest(12))
 sys = materialize(root, spec, θ)
 energies(sys, q1)                       # q1's kept energies
@@ -49,7 +49,7 @@ The spec's scalar constant is added at the root only, so the `energies` of child
 Keeping the states of `q1` within 40 GHz of its ground state:
 
 ```@example trees
-q1w = Node([:varphi_1 => ChargeBasis(30)]; compute=12, keep=within(40.0))
+q1w = Node([:phi_1 => ChargeBasis(30)]; compute=12, keep=within(40.0))
 sysw = materialize(Node([q1w, q2]; keep=lowest(12)), spec, θ)
 energies(sysw, q1w) .- energies(sysw, q1w)[1]
 ```
@@ -57,7 +57,7 @@ energies(sysw, q1w) .- energies(sysw, q1w)[1]
 `connected` keeps the states a drive or a coupling reaches from a core, such as the states that `n` connects to the two lowest with matrix elements above `1e-3`:
 
 ```julia
-Node([:varphi_1 => ChargeBasis(30)]; compute=12, keep=connected([1, 2], (:varphi_1, nport()), 1e-3))
+Node([:phi_1 => ChargeBasis(30)]; compute=12, keep=connected([1, 2], (:phi_1, nport()), 1e-3))
 ```
 
 ## Ports
@@ -67,10 +67,10 @@ A node forms the ports its parent needs to build its Hamiltonian, in its kept ei
 `port(sys, mode, p)` reads one at the root and `port(sys, mode, p, node)` at a node:
 
 ```@example trees
-round.(abs.(port(sys, :varphi_1, nport(), q1)); digits=3)
+round.(abs.(port(sys, :phi_1, nport(), q1)); digits=3)
 ```
 
-A term with several factors inside one child (a phase factor over several modes of a KITE, say) is applied through that child's joint port, formed in the child's product basis before its truncation; `port(sys, [(:varphi_1, expiphi(1)), (:varphi_4, expiphi(-1))], node)` reads one.
+A term with several factors inside one child (a phase factor over several modes of a KITE, say) is applied through that child's joint port, formed in the child's product basis before its truncation; `port(sys, [(:phi_1, expiphi(1)), (:phi_4, expiphi(-1))], node)` reads one.
 `port_operator(sys, key, node)` returns a port as a matrix-free operator on a node's product basis.
 
 ## Phases
@@ -96,13 +96,13 @@ Coupling terms name its mode and a port kind it provides, and `materialize` take
 
 ```@example trees
 using LinearAlgebra
-spec = load_spec("transmon.json")                             # mode varphi_1
+spec = load_spec("transmon.json")                             # mode phi_1
 θ = (E_J=30.0, E_C=1.2, n_g=0.25)
 a = diagm(1 => sqrt.(1.0:4.0))                                # resonator annihilation operator, 5 levels
 res = GivenSystem(:res; energies=6.0 .* (0:4), operators=Dict(:x => a + a'))
-qubit = Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(6))
+qubit = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6))
 top = Node([qubit, res]; keep=lowest(12))
-coupling = [Term(Coefficient(0.05), [Factor(:varphi_1, nport()), Factor(:res, Port(:x, 0))])]   # 0.05 n (a + a†)
+coupling = [Term(Coefficient(0.05), [Factor(:phi_1, nport()), Factor(:res, Port(:x, 0))])]      # 0.05 n (a + a†)
 sys = materialize(top, spec, θ; extra_terms=coupling)
 energies(sys)[1:4] .- energies(sys)[1]
 ```

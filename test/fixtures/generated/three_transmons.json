@@ -16,15 +16,15 @@
   ],
   "modes": [
     {
-      "name": "varphi_1",
+      "name": "phi_1",
       "type": "c"
     },
     {
-      "name": "varphi_2",
+      "name": "phi_2",
       "type": "c"
     },
     {
-      "name": "varphi_3",
+      "name": "phi_3",
       "type": "c"
     }
   ],
@@ -111,7 +111,7 @@
       "J2",
       "J3"
     ],
-    "commit": "58ee6efec7ac0c1fb1465fba68e2a612314ad651",
+    "commit": "95c92c0938e3b687528bc3e3ba855ab31fde39a2",
     "dirty": false,
     "script": "test/fixtures/generate_specs.py"
   },

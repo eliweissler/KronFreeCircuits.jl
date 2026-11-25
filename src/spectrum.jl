@@ -31,7 +31,7 @@ end
 function _check_spectrum_options(ports::AbstractVector, derivative_options::NamedTuple)
     for p in ports
         p isa Tuple{Symbol,Port} ||
-            throw(ArgumentError("`ports` must hold (mode, port) pairs such as (:varphi_1, nport()), got $(repr(p))"))
+            throw(ArgumentError("`ports` must hold (mode, port) pairs such as (:phi_1, nport()), got $(repr(p))"))
     end
     for k in (:wrt, :order, :mixed)
         haskey(derivative_options, k) &&

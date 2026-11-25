@@ -10,8 +10,8 @@ using KronFreeCircuits
 
 spec = load_spec("two_transmons.json")
 θ = (E_J1=30.0, E_C1=1.2, n_g1=0.21, E_J2=25.0, E_C2=1.0, n_g2=0.09, g=0.3)
-q1, q2 = (Node([Symbol("varphi_$i") => ChargeBasis(30)]; solver=Dense(), keep=lowest(4)) for i in 1:2)
-root = Node([q1, q2]; solver=Dense(), keep=lowest(6), ports=[(:varphi_1, nport())])
+q1, q2 = (Node([Symbol("phi_$i") => ChargeBasis(30)]; solver=Dense(), keep=lowest(4)) for i in 1:2)
+root = Node([q1, q2]; solver=Dense(), keep=lowest(6), ports=[(:phi_1, nport())])
 sys = materialize(root, spec, θ)
 
 d = derivatives(sys; wrt=(:E_J1, :g), order=2, mixed=((:E_J1, :g),), scale=(g=0.5,))
@@ -30,7 +30,7 @@ The other results:
 
 ```julia
 eigenvectors(d, :g)                 # ∂ψ/∂g, one column per kept state, in the root's product basis
-port(d, :g, :g, :varphi_1, nport()) # ∂²/∂g² of the root's charge port
+port(d, :g, :g, :phi_1, nport()) # ∂²/∂g² of the root's charge port
 ```
 
 `scale=(g=0.5,)` says that `g` will be moved by about 0.5.
@@ -75,7 +75,7 @@ What `derivatives` refuses or does not do:
 - An augmented child is differentiated with its union basis held fixed: the derivative of the projected problem, not of a re-run of the mean-field loop.
 - No third order, no derivatives with respect to the frame, the bases or the grids, and no reverse sweep: the cost is one pass per parameter and per mixed pair.
 
-`port(d, x, :n, :varphi_1)` and `port(d, x, λ, :n, :varphi_1)` are the spec-form spellings, as `port(sys, :n, :varphi_1)` is for a `System`.
+`port(d, x, :n, :phi_1)` and `port(d, x, λ, :n, :phi_1)` are the spec-form spellings, as `port(sys, :n, :phi_1)` is for a `System`.
 
 
 ## Gradients through ChainRules
@@ -84,7 +84,7 @@ What `derivatives` refuses or does not do:
 
 ```julia
 using Zygote
-L(θ) = (y = spectrum(root, spec, θ; ports=[(:varphi_1, nport())]); y.energies[2] - y.energies[1] + abs2(y.ports[1][1, 2]))
+L(θ) = (y = spectrum(root, spec, θ; ports=[(:phi_1, nport())]); y.energies[2] - y.energies[1] + abs2(y.ports[1][1, 2]))
 Zygote.gradient(L, θ)[1]            # a NamedTuple: ∂L/∂E_J1, …, ∂L/∂g
 ```
 

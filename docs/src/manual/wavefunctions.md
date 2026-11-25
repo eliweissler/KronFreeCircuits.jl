@@ -15,12 +15,12 @@ figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "manual")) #
 spec = load_spec("fluxonium.json")
 θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=2.0)
 
-leaf = Node([:varphi_1 => PhaseGrid(-10π, 10π, 601)]; keep=lowest(5))
+leaf = Node([:phi_1 => PhaseGrid(-10π, 10π, 601)]; keep=lowest(5))
 sys = materialize(leaf, spec, θ)
 φ, ψ = phase_wavefunction(sys)          # ψ[:, i] = ψ_i(φ) on the grid, Δφ Σ|ψ|² = 1
 n, ψn = charge_wavefunction(sys)        # ψn[:, i] = ψ̃_i(n) at n_k = 2πk/(NΔφ), Δn Σ|ψ̃|² = 1
 
-fock = Node([:varphi_1 => FockBasis(200; phi_zpf=(2 * 2.5 / 0.5)^0.25)]; keep=lowest(5))
+fock = Node([:phi_1 => FockBasis(200; phi_zpf=(2 * 2.5 / 0.5)^0.25)]; keep=lowest(5))
 sysF = materialize(fock, spec, θ)
 _, ψF = phase_wavefunction(sysF, φ)     # a Fock basis has no grid: pass the points
 _, ψnF = charge_wavefunction(sysF, n)

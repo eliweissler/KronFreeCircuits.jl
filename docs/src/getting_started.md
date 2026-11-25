@@ -10,6 +10,12 @@ cd(joinpath(pkgdir(KronFreeCircuits), "test", "fixtures", "generated"))
 
 ## One transmon
 
+The transmon is a Josephson junction `J` from node 1 to ground (node 0), with its capacitance `C_J`:
+
+![A transmon: junction J, with capacitance C_J, from node 1 to ground](assets/circuits/transmon.svg)
+
+This figure, like the other circuit figures in this documentation, is drawn by circuit-quantization's `draw_circuit_diagram` from the same circuit the spec was made from, with node positions placed by hand (`docs/draw_circuits.py`).
+
 A spec lists the circuit's modes and parameters:
 
 ```@example start
@@ -19,11 +25,13 @@ spec = load_spec("transmon.json")
 spec.modes, spec.parameters
 ```
 
-The transmon has one compact mode, `varphi_1`.
+The transmon has one compact mode, `phi_1`, the phase across the junction.
+A mode is named for its coordinate, not for the basis it is solved in: the same mode could be put on a phase grid instead of in the charge basis.
 A tree with a single leaf describes how to solve it: the mode's basis, how many states to keep, and which operators (ports) to form in the kept eigenbasis.
+Here the ports are the charge `n` (`nport()`) and `e^{iφ}` (`expiphi(1)`), from which `cos φ` follows:
 
 ```@example start
-leaf = Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:varphi_1, nport())])
+leaf = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:phi_1, nport()), (:phi_1, expiphi(1))])
 θ = (E_J=30.0, E_C=1.2, n_g=0.25)
 sys = materialize(leaf, spec, θ)
 energies(sys)
@@ -34,12 +42,30 @@ energies(sys)
 The kept charge operator is a 6 × 6 matrix:
 
 ```@example start
-n = port(sys, :varphi_1, nport())
+n = port(sys, :phi_1, nport())
 round.(abs.(n); digits=3)
 ```
 
+`cos φ` is the Hermitian part of `e^{iφ}`.
+Its diagonal holds `⟨cos φ⟩` in each kept state, closest to 1 in the ground state, where the phase is most localized at the bottom of the cosine well:
+
+```@example start
+using LinearAlgebra
+E = port(sys, :phi_1, expiphi(1))
+cosφ = (E + E') / 2
+round.(real.(diag(cosφ)); digits=3)
+```
+
+A leaf that is the whole tree needs only the ports you want to read.
+In a larger tree, the ports a parent needs to couple its children are added to the children automatically.
+
 ## Two coupled transmons
 
+Two transmons share a coupling capacitor `Cc` between nodes 1 and 2:
+
+![Two transmons, junctions J1 and J2 to ground, coupled by the capacitor Cc between nodes 1 and 2](assets/circuits/two_transmons.svg)
+
+The spec's `E_C1`, `E_C2` and `g` are entries of the circuit's charging matrix, `[E_C1 g/8; g/8 E_C2]`, so `Cc` couples the transmons through the term `g n_1 n_2`.
 Two transmons coupled through their charges have a tree with one leaf per transmon and a parent that couples them.
 Each leaf keeps its lowest 8 states, and the parent diagonalizes the 64-dimensional product of the kept states:
 
@@ -47,8 +73,8 @@ Each leaf keeps its lowest 8 states, and the parent diagonalizes the 64-dimensio
 spec = load_spec("two_transmons.json")
 θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.3)
 
-transmon(i) = Node([Symbol("varphi_$i") => ChargeBasis(30)]; keep=lowest(8))
-root = Node([transmon(1), transmon(2)]; keep=lowest(20), ports=[(:varphi_1, nport())])
+transmon(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))
+root = Node([transmon(1), transmon(2)]; keep=lowest(20), ports=[(:phi_1, nport())])
 sys = materialize(root, spec, θ)
 energies(sys)[1:6] .- energies(sys)[1]
 ```

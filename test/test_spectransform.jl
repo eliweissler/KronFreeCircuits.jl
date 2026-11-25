@@ -149,6 +149,6 @@ end
     @test_throws ArgumentError promote_mode(zp_spec, :theta; parameter=:phi)                   # a remaining mode
     @test_throws ArgumentError promote_mode(zp_spec, :theta; parameter=:pi)                    # reserved name
     @test_throws ArgumentError promote_mode(zp_spec, :theta; parameter=:cos)
-    @test_throws ArgumentError promote_mode(load_spec(fixture("transmon.json")), :varphi_1)    # nothing left to be fast
+    @test_throws ArgumentError promote_mode(load_spec(fixture("transmon.json")), :phi_1)       # nothing left to be fast
     @test_throws ArgumentError promote_mode(zp_spec, :nonexistent)
 end

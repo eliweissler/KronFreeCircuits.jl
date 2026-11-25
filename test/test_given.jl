@@ -18,23 +18,23 @@ end
 
 @testset "a materialized transmon re-entered as a given system matches the node tree" begin
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
-    leaf1 = Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(5), ports=[(:varphi_1, nport())])
-    leaf2 = Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(5))
+    leaf1 = Node([:phi_1 => ChargeBasis(8)]; keep=lowest(5), ports=[(:phi_1, nport())])
+    leaf2 = Node([:phi_2 => ChargeBasis(8)]; keep=lowest(5))
     full = materialize(Node([leaf1, leaf2]; solver=Dense(), keep=lowest(8)), spec, θ)
     one = materialize(leaf1, load_spec(fixture("transmon.json")), (E_J=θ.E_J1, E_C=θ.E_C1, n_g=θ.n_g1))
     # `energies(one)` include transmon.json's constant 4 E_C n_g^2 (added at its root); the leaf's own
     # eigenvalues exclude it, as in the full tree, where constant_term(spec) carries it instead.
     g = GivenSystem(:q; energies=energies(one) .- real(one.constant(one.θ)),
-                    operators=Dict(:n => port(one, :varphi_1, nport())))
-    # The spec's own terms: those all on varphi_1 are the given system's Hamiltonian (the n_g2 cross term
-    # among them vanishes, n_g2 = 0); in the rest, varphi_1 is renamed to the given mode.
-    rename(t) = Term(t.coeff, [Factor(f.mode == :varphi_1 ? :q : f.mode, f.port) for f in t.factors])
-    terms = [rename(t) for t in circuit_terms(spec) if !all(f.mode == :varphi_1 for f in t.factors)]
+                    operators=Dict(:n => port(one, :phi_1, nport())))
+    # The spec's own terms: those all on phi_1 are the given system's Hamiltonian (the n_g2 cross term
+    # among them vanishes, n_g2 = 0); in the rest, phi_1 is renamed to the given mode.
+    rename(t) = Term(t.coeff, [Factor(f.mode == :phi_1 ? :q : f.mode, f.port) for f in t.factors])
+    terms = [rename(t) for t in circuit_terms(spec) if !all(f.mode == :phi_1 for f in t.factors)]
     sys = materialize(Node([g, leaf2]; solver=Dense(), keep=lowest(8)), terms, θ;
-                      constant=constant_term(spec), modetypes=Dict(:varphi_2 => :c))
+                      constant=constant_term(spec), modetypes=Dict(:phi_2 => :c))
     @test energies(sys) ≈ energies(full) atol=1e-10
     # :phi is not provided (the spec's terms keep leaf2's Hamiltonian, so it materializes cleanly first)
-    bad = [Term(Coefficient(1.0), [Factor(:q, Port(:phi, 0)), Factor(:varphi_2, nport())])]
+    bad = [Term(Coefficient(1.0), [Factor(:q, Port(:phi, 0)), Factor(:phi_2, nport())])]
     @test_throws ArgumentError materialize(Node([g, leaf2]; solver=Dense(), keep=lowest(8)), vcat(terms, bad), θ)
 end
 
@@ -44,9 +44,9 @@ end
     @test_throws ArgumentError GivenSystem(:a; energies=Float64[], operators=Dict{Symbol,Matrix{ComplexF64}}())
     θ = (E_J=30.0, E_C=1.2, n_g=0.25); spec = load_spec(fixture("transmon.json"))
     r = GivenSystem(:r; energies=[0.0, 5.0, 10.0], operators=Dict(:x => ComplexF64[0 1 0; 1 0 √2; 0 √2 0]))
-    tree() = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(4)), r]; solver=Dense(), compute=6, keep=follow())
-    extra = [Term(Coefficient(0.2), [Factor(:varphi_1, nport()), Factor(:r, Port(:x, 0))])]
-    s1 = materialize(Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(4)), r]; solver=Dense(), keep=lowest(6)), spec, θ; extra_terms=extra)
+    tree() = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(4)), r]; solver=Dense(), compute=6, keep=follow())
+    extra = [Term(Coefficient(0.2), [Factor(:phi_1, nport()), Factor(:r, Port(:x, 0))])]
+    s1 = materialize(Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(4)), r]; solver=Dense(), keep=lowest(6)), spec, θ; extra_terms=extra)
     s2 = materialize(tree(), spec, θ; previous=s1, extra_terms=extra)
     @test energies(s2) ≈ energies(s1)
     @test materialized(s2, r).vectors == I

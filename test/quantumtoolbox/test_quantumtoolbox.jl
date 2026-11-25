@@ -4,8 +4,8 @@ using KronFreeCircuits: operator
 # span the same space. Real: charge-basis leaves (n_g only shifts their diagonal). Complex: periodic-grid leaves.
 spec = load_spec(fixture("two_transmons.json"))
 _extra(b) = b isa ChargeBasis ? exp2pin(0.1) : expiphi(1)      # exp2pin is a complex-character port on a real node
-leaf(i, b) = Node([Symbol("varphi_$i") => b]; keep=lowest(6), ports=[(Symbol("varphi_$i"), q) for q in (nport(), _extra(b))])
-top(b) = Node([leaf(1, b), leaf(2, b)]; solver=Dense(), keep=lowest(36), ports=[(:varphi_1, nport()), (:varphi_1, _extra(b))])
+leaf(i, b) = Node([Symbol("phi_$i") => b]; keep=lowest(6), ports=[(Symbol("phi_$i"), q) for q in (nport(), _extra(b))])
+top(b) = Node([leaf(1, b), leaf(2, b)]; solver=Dense(), keep=lowest(36), ports=[(:phi_1, nport()), (:phi_1, _extra(b))])
 const SYSTEMS = [(:real, materialize(top(ChargeBasis(15)), spec, two_transmons_params(g=0.3))),
                  (:complex, materialize(top(PeriodicGrid(32)), spec, two_transmons_params(g=0.3)))]
 @test arithmetic(SYSTEMS[1][2]) === :real && arithmetic(SYSTEMS[2][2]) === :complex
@@ -26,10 +26,10 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
     Y = similar(X); mul!(Y, qt_hamiltonian(sys; basis=:free, batch=true).data, X)
     @test Y ≈ Href * X
 
-    @test qt_operator(sys, (:varphi_1, nport())).data ≈ port(sys, :varphi_1, nport())
-    @test size(qt_operator(sys, (:varphi_1, nport()); n=10)) == (10, 10)
-    Pref = dense_operator(port_operator(sys, (:varphi_1, nport())))
-    mul!(y, qt_operator(sys, (:varphi_1, nport()); basis=:free).data, x)
+    @test qt_operator(sys, (:phi_1, nport())).data ≈ port(sys, :phi_1, nport())
+    @test size(qt_operator(sys, (:phi_1, nport()); n=10)) == (10, 10)
+    Pref = dense_operator(port_operator(sys, (:phi_1, nport())))
+    mul!(y, qt_operator(sys, (:phi_1, nport()); basis=:free).data, x)
     @test y ≈ Pref * x
 
     p11 = LinearIndices((6, 6))[1, 1]
@@ -50,7 +50,7 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
     @test occursin("bogus", errmsg(() -> qt_hamiltonian(sys; basis=:bogus)))
     @test occursin("(7, 1)", errmsg(() -> qt_ket(sys, (7, 1))))
     @test occursin("(7, 1)", errmsg(() -> qt_ket(sys, (7, 1); basis=:free)))
-    @test occursin("37", errmsg(() -> qt_operator(sys, (:varphi_1, nport()); n=37)))
+    @test occursin("37", errmsg(() -> qt_operator(sys, (:phi_1, nport()); n=37)))
     if CUDA.functional()
         @test occursin("CuArray", errmsg(() -> qt_hamiltonian(sys; on=CuArray)))
     end
@@ -66,7 +66,7 @@ const LABELS = [(1, 1), (2, 1), (1, 2)]
 
 @testset "lab drives ($kind)" for (kind, sys) in SYSTEMS
     f = drive_of(sys)
-    drives = [(:varphi_1, nport()) => f]
+    drives = [(:phi_1, nport()) => f]
     Hd, frd = drive_hamiltonian(sys, drives; n=36)
     Hf, frf = drive_hamiltonian(sys, drives; basis=:free)
     @test frd.ω === nothing && frf.ω === nothing
@@ -89,13 +89,13 @@ const LABELS = [(1, 1), (2, 1), (1, 2)]
     end
 
     # the other formed port: complex-character on the real system (exp2pin), expiphi on the complex one
-    drives2 = [(:varphi_1, kind === :real ? exp2pin(0.1) : expiphi(1)) => f]
+    drives2 = [(:phi_1, kind === :real ? exp2pin(0.1) : expiphi(1)) => f]
     ψd2 = evolve(first(drive_hamiltonian(sys, drives2; n=36)), to_dressed(sys, ψf0))
     ψf2 = evolve(first(drive_hamiltonian(sys, drives2; basis=:free)), ψf0)
     @test isapprox(to_dressed(sys, ψf2).data, ψd2.data; atol=1e-7)
 
-    @test errmsg(() -> drive_hamiltonian(sys, [(:varphi_2, n2port()) => f])) isa String
-    @test errmsg(() -> drive_hamiltonian(sys, [(:varphi_2, n2port()) => f]; basis=:free)) isa String
+    @test errmsg(() -> drive_hamiltonian(sys, [(:phi_2, n2port()) => f])) isa String
+    @test errmsg(() -> drive_hamiltonian(sys, [(:phi_2, n2port()) => f]; basis=:free)) isa String
     @test occursin("bogus", errmsg(() -> drive_hamiltonian(sys, drives; frame=:bogus)))
 end
 
@@ -108,7 +108,7 @@ end
 
 @testset "interaction picture ($kind)" for (kind, sys) in SYSTEMS
     f = drive_of(sys)
-    drives = [(:varphi_1, nport()) => f]
+    drives = [(:phi_1, nport()) => f]
     T = TLIST[end]
     for basis in (:dressed, :free)
         kw = basis === :dressed ? (; n=36) : (; basis=:free)
@@ -153,7 +153,7 @@ end
         @test_skip "no functional CUDA device"
     else
         f = drive_of(sys)
-        drives = [(:varphi_1, nport()) => f]
+        drives = [(:phi_1, nport()) => f]
         # 2 ns, not 20: at 36 states the device is kernel-launch bound (20 ns took ~10 min per system)
         tg = [0.0, 1.0, 2.0]
         evolve_g(H, ψ0) = sesolve(H, ψ0, tg; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end]
@@ -178,7 +178,7 @@ end
 end
 
 @testset "dressed interaction picture takes a ket or a block ($kind)" for (kind, sys) in SYSTEMS
-    drives = [(:varphi_1, nport()) => drive_of(sys)]
+    drives = [(:phi_1, nport()) => drive_of(sys)]
     Hi, fr = drive_hamiltonian(sys, drives; frame=:interaction, n=36)              # default batch = false
     Hl, _ = drive_hamiltonian(sys, drives; n=36)
     B0 = qt_ket(sys, LABELS)
@@ -196,7 +196,7 @@ phase(Ω, t, M) = cis.(Ω .* t) .* M .* transpose(cis.(-Ω .* t))           # e^
 
 @testset "drive terms are 2π f(t) O, on n < N kept states ($kind)" for (kind, sys) in SYSTEMS
     E = energies(sys); n = 10; t = 0.7
-    key = (:varphi_1, nport())
+    key = (:phi_1, nport())
     P = port(sys, key...)[1:n, 1:n]
     Hd, fr = drive_hamiltonian(sys, [key => F0]; n)
     @test fr.ω === nothing && size(Hd) == (n, n)
@@ -218,8 +218,8 @@ phase(Ω, t, M) = cis.(Ω .* t) .* M .* transpose(cis.(-Ω .* t))           # e^
 end
 
 @testset "drives on a child node ($kind)" for (kind, sys) in SYSTEMS
-    node = sys.root.node.children[1]                                       # leaf varphi_1: 6 kept of its 31 or 32
-    key = (:varphi_1, nport())
+    node = sys.root.node.children[1]                                       # leaf phi_1: 6 kept of its 31 or 32
+    key = (:phi_1, nport())
     El = energies(sys, node); t = 0.7
     Hd, _ = drive_hamiltonian(sys, [key => F0], node)
     @test size(Hd) == (6, 6)
@@ -238,7 +238,7 @@ end
 end
 
 @testset "complex-character port in the interaction picture ($kind)" for (kind, sys) in SYSTEMS
-    drives = [(:varphi_1, _extra(first(sys.root.node.children[1].children).second)) => drive_of(sys)]
+    drives = [(:phi_1, _extra(first(sys.root.node.children[1].children).second)) => drive_of(sys)]
     for kw in ((; n=36), (; basis=:free))
         ψ0 = haskey(kw, :n) ? qt_ket(sys, (2, 1)) : qt_ket(sys, (2, 1); basis=:free)
         Hi, fr = drive_hamiltonian(sys, drives; frame=:interaction, kw...)
@@ -250,7 +250,7 @@ end
 @testset "joint-port drives ($kind)" for (kind, sys) in SYSTEMS
     # n1 n2 at the root: no node stores it (joint ports are formed for ancestors), so the dressed basis projects the
     # product-basis operator onto the kept states
-    J = [(:varphi_1, nport()), (:varphi_2, nport())]
+    J = [(:phi_1, nport()), (:phi_2, nport())]
     E = energies(sys); V = eigenvectors(sys); t = 0.7
     PJ = V' * dense_operator(port_operator(sys, J)) * V
     Hd, _ = drive_hamiltonian(sys, [J => F0]; n=36)
@@ -270,11 +270,11 @@ end
     @test F.op(xr, xr, P0, 0.0) ≈ Href * xr                                # out of place: a complex result
     Fi = first(drive_hamiltonian(sys, Pair[]; basis=:free, frame=:interaction)).data
     @test Fi.op(xr, xr, P0, 0.0) ≈ (Href - Diagonal(2π * real.(diag(Href / 2π)))) * xr
-    @test qt_operator(sys, (:varphi_1, nport()); basis=:free).data * xr ≈ dense_operator(port_operator(sys, (:varphi_1, nport()))) * xr
+    @test qt_operator(sys, (:phi_1, nport()); basis=:free).data * xr ≈ dense_operator(port_operator(sys, (:phi_1, nport()))) * xr
 end
 
 @testset "matrix-free interaction picture is concretely typed ($kind)" for (kind, sys) in SYSTEMS
-    drives = [(:varphi_1, nport()) => F0, (:varphi_1, _extra(first(sys.root.node.children[1].children).second)) => F0]
+    drives = [(:phi_1, nport()) => F0, (:phi_1, _extra(first(sys.root.node.children[1].children).second)) => F0]
     A = first(drive_hamiltonian(sys, drives; basis=:free, frame=:interaction)).data.op
     @test all(isconcretetype, fieldtypes(typeof(A)))
 end

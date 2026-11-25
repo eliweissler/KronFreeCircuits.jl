@@ -179,7 +179,7 @@ end
     end
 
     @testset "fluxonium on a Fock basis agrees with the grid in both representations" begin
-        fock = Node([:varphi_1 => FockBasis(200; phi_zpf=(2 * 2.5 / 0.5)^0.25)]; solver=Dense(), keep=lowest(5))
+        fock = Node([:phi_1 => FockBasis(200; phi_zpf=(2 * 2.5 / 0.5)^0.25)]; solver=Dense(), keep=lowest(5))
         sysF = materialize(fock, p.spec, p.θ)
         # Measured 2026-11-15: energies agree to 7e-10 and the wavefunctions to 4e-10 in both representations.
         @test energies(sysF) ≈ energies(sys) atol = 1e-8
@@ -214,7 +214,7 @@ end
             @test err isa ArgumentError
             @test occursin("leaf", err.msg)
         end
-        leaf = Node([:varphi_1 => PhaseGrid(-10π, 10π, 601; order=8)]; solver=Dense(), compute=8, keep=lowest(5))
+        leaf = Node([:phi_1 => PhaseGrid(-10π, 10π, 601; order=8)]; solver=Dense(), compute=8, keep=lowest(5))
         parent = Node([leaf]; solver=Dense(), keep=lowest(3))
         s1 = Base.CoreLogging.with_logger(() -> materialize(parent, p.spec, p.θ), Base.CoreLogging.NullLogger())
         for f in (phase_wavefunction, charge_wavefunction)
@@ -344,8 +344,8 @@ end
     @testset "the keywords on a single-mode node" begin
         p = dc_fluxonium()
         s1 = Base.CoreLogging.with_logger(() -> materialize(p.root, p.spec, p.θ), Base.CoreLogging.NullLogger())
-        @test phase_wavefunction(s1; charge=(:varphi_1,)) == charge_wavefunction(s1)
-        @test charge_wavefunction(s1; phase=:varphi_1) == phase_wavefunction(s1)
+        @test phase_wavefunction(s1; charge=(:phi_1,)) == charge_wavefunction(s1)
+        @test charge_wavefunction(s1; phase=:phi_1) == phase_wavefunction(s1)
         φ, ψ = phase_wavefunction(s1)
         @test phase_wavefunction(s1; states=2:3) == (φ, ψ[:, 2:3])
     end

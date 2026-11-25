@@ -10,7 +10,7 @@
         @test energies(dg, x) ≈ energies(dh, x) rtol=1e-8 atol=1e-9
         @test energies(dg, x, x) ≈ energies(dh, x, x) rtol=1e-6 atol=1e-8
         @test norm(eigenvectors(dg, x) - eigenvectors(dh, x), Inf) <= 1e-6 * norm(eigenvectors(dh, x), Inf)
-        @test norm(port(dg, x, :varphi_1, nport()) - port(dh, x, :varphi_1, nport()), Inf) <= 1e-6 * norm(port(dh, x, :varphi_1, nport()), Inf)
+        @test norm(port(dg, x, :phi_1, nport()) - port(dh, x, :phi_1, nport()), Inf) <= 1e-6 * norm(port(dh, x, :phi_1, nport()), Inf)
         @test !isempty(dg.linear_solves) && eigenvectors(dg, x) isa Matrix                      # results are host arrays
     end
 end
@@ -41,7 +41,7 @@ dv_max!(w, k, v) = (w[k] = max(get(w, k, 0.0), v); v)
     sg, sh, rh = dv_pair(periodic=true)                  # periodic grids: complex leaves and a complex root
     @test eltype(eigenvectors(sg)) <: Complex
     keys_ = collect(keys(KronFreeCircuits.materialized(sh, rh).ports))
-    @test (:varphi_1, expiphi(1.0)) in keys_             # a non-Hermitian port among the root's ports
+    @test (:phi_1, expiphi(1.0)) in keys_                # a non-Hermitian port among the root's ports
     w = Dict{Symbol,Float64}(); its, res = 0, 0.0
     for x in (:E_J2, :g, :n_g1)
         dg = derivatives(sg; wrt=x, order=2); dh = derivatives(sh; wrt=x, order=2)
@@ -55,7 +55,7 @@ dv_max!(w, k, v) = (w[k] = max(get(w, k, 0.0), v); v)
             @test dv_max!(w, :P1, dv_rel(port(dg, x, mode, p), port(dh, x, mode, p))) <= 1e-6
         end
         # the off-diagonal elements of the non-Hermitian port alone (the phase-convention term)
-        Pg, Ph = port(dg, x, :varphi_1, expiphi(1.0)), port(dh, x, :varphi_1, expiphi(1.0))
+        Pg, Ph = port(dg, x, :phi_1, expiphi(1.0)), port(dh, x, :phi_1, expiphi(1.0))
         @test dv_max!(w, :P1off, dv_rel(dv_offdiag(Pg), dv_offdiag(Ph))) <= 1e-6
         # second order (x, x): test_derivatives_iterative.jl:65, :66, :68; per column 1e-9 at g = 0.3 (:90)
         @test energies(dg, x, x) ≈ energies(dh, x, x) rtol=1e-6 atol=1e-8
@@ -65,7 +65,7 @@ dv_max!(w, k, v) = (w[k] = max(get(w, k, 0.0), v); v)
         for (mode, p) in keys_
             @test dv_max!(w, :P2, dv_rel(port(dg, x, x, mode, p), port(dh, x, x, mode, p))) <= 1e-5
         end
-        Pg, Ph = port(dg, x, x, :varphi_1, expiphi(1.0)), port(dh, x, x, :varphi_1, expiphi(1.0))
+        Pg, Ph = port(dg, x, x, :phi_1, expiphi(1.0)), port(dh, x, x, :phi_1, expiphi(1.0))
         @test dv_max!(w, :P2off, dv_rel(dv_offdiag(Pg), dv_offdiag(Ph))) <= 1e-5
         @test eigenvectors(dg, x) isa Matrix
     end
@@ -105,7 +105,7 @@ end
         @test dv_rel(eigenvectors(dg, :E_J2), eigenvectors(dh, :E_J2)) <= 1e-6
         @test (w[g] = maximum(percol_relerr(eigenvectors(dg, :E_J2), eigenvectors(dh, :E_J2)))) <= 1e-7
         for p in (nport(), expiphi(1.0))
-            @test dv_rel(port(dg, :E_J2, :varphi_1, p), port(dh, :E_J2, :varphi_1, p)) <= 1e-6
+            @test dv_rel(port(dg, :E_J2, :phi_1, p), port(dh, :E_J2, :phi_1, p)) <= 1e-6
         end
     end
     @info "weak coupling on the device: worst per-column relative disagreement with Dense, by g; largest iteration count and residual" sort(collect(w)) its res

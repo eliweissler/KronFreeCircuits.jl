@@ -17,8 +17,8 @@ end
 @testset "extra terms are written" begin
     θ = (E_J=30.0, E_C=1.2, n_g=0.25); spec = load_spec(fixture("transmon.json"))
     r = GivenSystem(:r; energies=[0.0, 5.0, 10.0], operators=Dict(:x => ComplexF64[0 1 0; 1 0 √2; 0 √2 0]))
-    root = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(4)), r]; solver=Dense(), keep=lowest(6))
-    t = Term(Coefficient(0.2), [Factor(:varphi_1, nport()), Factor(:r, Port(:x, 0))])
+    root = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(4)), r]; solver=Dense(), keep=lowest(6))
+    t = Term(Coefficient(0.2), [Factor(:phi_1, nport()), Factor(:r, Port(:x, 0))])
     sys = materialize(root, spec, θ; extra_terms=[t])
     path = tempname() * ".jld2"
     JLD2.jldopen(f -> _write_system_terms(f, sys), path, "w")

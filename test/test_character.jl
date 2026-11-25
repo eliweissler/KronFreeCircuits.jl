@@ -44,15 +44,15 @@ classified(root, spec, θ) = (r = KronFreeCircuits.route(root, circuit_terms(spe
     fθ = merge(full_zero_pi_params(), (dE_J=0.0, dC_J=0.0, dC=0.0, dE_L=0.0))                # symmetric values, same answer
     cf = classified(ftop, fz, fθ); @test !cf[zpn] && !cf[ftop]
     tr = load_spec(fixture("transmon.json")); θtr = (E_J=20.0, E_C=1.0, n_g=0.3)
-    @test classified(Node([:varphi_1 => ChargeBasis(10)]), tr, θtr) |> d -> all(values(d))
-    pg = Node([:varphi_1 => PeriodicGrid(16; order=4)])
+    @test classified(Node([:phi_1 => ChargeBasis(10)]), tr, θtr) |> d -> all(values(d))
+    pg = Node([:phi_1 => PeriodicGrid(16; order=4)])
     @test !classified(pg, tr, θtr)[pg]
     @test !classified(pg, tr, (θtr..., n_g=0.5))[pg]                                         # Review Focus 1: exact value, still complex
     lit = parse_spec(replace(read(fixture("transmon.json"), String), "\"n_g\": [\"n_g\"]" => "\"n_g\": [\"0.5\"]"))
     @test !classified(pg, lit, (E_J=20.0, E_C=1.0))[pg]   # the literal ½ is complex in the periodic gauge (its linear n term is imaginary)
     lit0 = parse_spec(replace(read(fixture("transmon.json"), String), "\"n_g\": [\"n_g\"]" => "\"n_g\": [\"0\"]"))
     @test classified(pg, lit0, (E_J=20.0, E_C=1.0))[pg]                                      # a spec literal is structure: the linear term is dropped
-    @test classified(Node([:varphi_1 => FockBasis(12; phi_zpf=0.6)]), load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)) |> d -> all(values(d))
+    @test classified(Node([:phi_1 => FockBasis(12; phi_zpf=0.6)]), load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)) |> d -> all(values(d))
 end
 
 @testset "classification: forced complex, descendants, complex θ, :real assertion" begin
@@ -63,9 +63,9 @@ end
     c = classified(top, tz, θtz); @test !c[q1] && c[q2] && !c[top]                         # Review Focus 2
     @test_throws ArgumentError classified(top, tz, (θtz..., g=0.05 + 0im))                  # all parameters are real (spec 20f, Real inputs)
     @test_throws ArgumentError Node([:x => ChargeBasis(2)]; arithmetic=:fast)
-    pg = Node([:varphi_1 => PeriodicGrid(16; order=4)]; arithmetic=:real)
+    pg = Node([:phi_1 => PeriodicGrid(16; order=4)]; arithmetic=:real)
     err = try classified(pg, load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3)); nothing catch e; e end
-    @test err isa ArgumentError && occursin(":varphi_1", err.msg) && occursin("purely imaginary", err.msg)
+    @test err isa ArgumentError && occursin(":phi_1", err.msg) && occursin("purely imaginary", err.msg)
     # a SQUID-like cosine with a flux offset on a charge mode: complex even at zero flux (Review Focus 1)
     sq = parse_spec("""{"format":"kronfree-spec","version":1,"units":"GHz","parameters":["E_J","E_C","x"],
         "modes":[{"name":"q","type":"c"}],"E_C":[["E_C"]],"E_L":[["0"]],"flux_linear":["0"],"n_g":["0"],
@@ -101,14 +101,14 @@ end
 
 @testset "materialize classifies; arithmetic accessor" begin
     tr = load_spec(fixture("transmon.json")); θtr = (E_J=20.0, E_C=1.0, n_g=0.3)
-    @test_throws ArgumentError materialize(Node([:varphi_1 => PeriodicGrid(16; order=4)]; solver=Dense(), arithmetic=:real), tr, θtr)
-    n = Node([:varphi_1 => ChargeBasis(6)]; solver=Dense(), keep=lowest(3), arithmetic=:complex)
+    @test_throws ArgumentError materialize(Node([:phi_1 => PeriodicGrid(16; order=4)]; solver=Dense(), arithmetic=:real), tr, θtr)
+    n = Node([:phi_1 => ChargeBasis(6)]; solver=Dense(), keep=lowest(3), arithmetic=:complex)
     sys = materialize(n, tr, θtr)
     @test arithmetic(sys) === :complex && arithmetic(sys, n) === :complex
     # :auto follows the classification: the charge-basis transmon is real, the periodic-grid one (parameter n_g) complex
-    sa = materialize(Node([:varphi_1 => ChargeBasis(6)]; solver=Dense(), keep=lowest(3)), tr, θtr)
+    sa = materialize(Node([:phi_1 => ChargeBasis(6)]; solver=Dense(), keep=lowest(3)), tr, θtr)
     @test arithmetic(sa) === :real && sa.root isa KronFreeCircuits.MaterializedNode{Float64}
-    @test arithmetic(materialize(Node([:varphi_1 => PeriodicGrid(16; order=4)]; solver=Dense(), keep=lowest(3)), tr, θtr)) === :complex
+    @test arithmetic(materialize(Node([:phi_1 => PeriodicGrid(16; order=4)]; solver=Dense(), keep=lowest(3)), tr, θtr)) === :complex
     @test n.arithmetic === :complex && Node([:x => ChargeBasis(2)]).arithmetic === :auto
     # a composite term on a :real node raises the duplicate-mode error ("several factors on mode"), not a conjugate-image one (checks run first)
     comp = [Term(Coefficient("E*im", [:E]), [Factor(:a, nport()), Factor(:a, n2port())])]
@@ -148,8 +148,8 @@ end
     zp = load_spec(fixture("zero_pi.json")); θ = zero_pi_params()
     children = Any[:theta => ChargeBasis(4), :phi => PhaseGrid(-6π, 6π, 41; order=6)]
     for (spec, ch, θ_) in ((zp, children, θ),
-                           (load_spec(fixture("fluxonium.json")), Any[:varphi_1 => FockBasis(14; phi_zpf=0.6)], (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)),
-                           (load_spec(fixture("transmon.json")), Any[:varphi_1 => ChargeBasis(8)], (E_J=20.0, E_C=1.0, n_g=0.3)))
+                           (load_spec(fixture("fluxonium.json")), Any[:phi_1 => FockBasis(14; phi_zpf=0.6)], (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)),
+                           (load_spec(fixture("transmon.json")), Any[:phi_1 => ChargeBasis(8)], (E_J=20.0, E_C=1.0, n_g=0.3)))
         node = Node(ch; solver=Dense(), keep=lowest(4))
         terms = circuit_terms(spec); r = KronFreeCircuits.route(node, terms)
         Hr = KronFreeCircuits._node_operator(node, Dense(), Any[c.second for c in ch], r[node], θ_, constant_term(spec)(θ_); real=true)
@@ -221,11 +221,11 @@ end
                                "[[\"E_C1\", \"g/8\", \"0\"], [\"g/8\", \"E_C2\", \"0\"], [\"0\", \"0\", \"E_C3\"]]" =>
                                "[[\"E_C1\", \"g/8\", \"g/8\"], [\"g/8\", \"E_C2\", \"g/4\"], [\"g/8\", \"g/4\", \"E_C3\"]]"))
     θc = three_transmons_params(g=0.4)
-    pair = Node(Any[:varphi_1 => ChargeBasis(6), :varphi_2 => ChargeBasis(6)]; solver=Dense(), keep=lowest(8))
-    top = Node(Any[pair, :varphi_3 => ChargeBasis(6)]; solver=Dense(), keep=lowest(4))
+    pair = Node(Any[:phi_1 => ChargeBasis(6), :phi_2 => ChargeBasis(6)]; solver=Dense(), keep=lowest(8))
+    top = Node(Any[pair, :phi_3 => ChargeBasis(6)]; solver=Dense(), keep=lowest(4))
     sysc = materialize(top, chain, θc)
     rc = KronFreeCircuits.route(top, circuit_terms(chain))
-    @test any(t -> any(f -> f.mode === :varphi_1, t.factors), rc[top]) && any(t -> any(f -> f.mode === :varphi_2, t.factors), rc[top])
+    @test any(t -> any(f -> f.mode === :phi_1, t.factors), rc[top]) && any(t -> any(f -> f.mode === :phi_2, t.factors), rc[top])
     c = constant_term(chain)(θc)
     Ar = Matrix(KronFreeCircuits._node_operator(top, Dense(), sysc.root.children, rc[top], θc, c; real=true))
     Ac = Matrix(KronFreeCircuits._node_operator(top, Dense(), sysc.root.children, rc[top], θc, c; real=false))

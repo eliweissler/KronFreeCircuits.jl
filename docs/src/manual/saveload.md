@@ -7,7 +7,7 @@
 using KronFreeCircuits
 spec = load_spec("two_transmons.json")
 θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.3)
-leaf(i) = Node([Symbol("varphi_$i") => ChargeBasis(20)]; keep=lowest(6))
+leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(20)]; keep=lowest(6))
 sys = materialize(Node([leaf(1), leaf(2)]; keep=lowest(10)), spec, θ)
 
 path = joinpath(mktempdir(), "two_transmons.jld2")

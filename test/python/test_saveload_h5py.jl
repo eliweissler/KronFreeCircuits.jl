@@ -10,8 +10,8 @@ using KronFreeCircuits: nport, expiphi
     if h5py === nothing
         @test_skip "h5py is not installed in this Python; pip install h5py to run this test"
     else
-        root = Node([:varphi_1 => PeriodicGrid(64; order=8)]; solver=Dense(), keep=lowest(4),
-                    ports=[(:varphi_1, nport()), (:varphi_1, expiphi(1.0))])
+        root = Node([:phi_1 => PeriodicGrid(64; order=8)]; solver=Dense(), keep=lowest(4),
+                    ports=[(:phi_1, nport()), (:phi_1, expiphi(1.0))])
         sys = materialize(root, load_spec(joinpath(@__DIR__, "..", "fixtures", "transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.2))
         path = tempname() * ".jld2"
         save_system(path, sys)

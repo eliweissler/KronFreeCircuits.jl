@@ -37,13 +37,13 @@ using KronFreeCircuits
 
 spec = load_spec("transmon.json")
 θ = (E_J=30.0, E_C=1.2, n_g=0.25)                      # one entry per spec parameter, in GHz
-leaf = Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:varphi_1, nport())])
+leaf = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:phi_1, nport())])
 sys = materialize(leaf, spec, θ)
 energies(sys) .- energies(sys)[1]                       # transition energies in GHz
 ```
 
 ```@example index
-port(sys, :varphi_1, nport())                           # the charge operator in the kept eigenbasis
+port(sys, :phi_1, nport())                              # the charge operator in the kept eigenbasis
 ```
 
 ## Where to go next

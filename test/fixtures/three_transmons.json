@@ -2,12 +2,12 @@
   "format": "kronfree-spec",
   "version": 1,
   "units": "GHz",
-  "_comment": "two_transmons.json plus a third, uncoupled transmon varphi_3: 4 E_C3 (n_3 - n_g3)^2 - E_J3 cos(varphi_3).",
+  "_comment": "two_transmons.json plus a third, uncoupled transmon phi_3: 4 E_C3 (n_3 - n_g3)^2 - E_J3 cos(phi_3).",
   "parameters": ["E_J1", "E_C1", "n_g1", "E_J2", "E_C2", "n_g2", "g", "E_J3", "E_C3", "n_g3"],
   "modes": [
-    {"name": "varphi_1", "type": "c"},
-    {"name": "varphi_2", "type": "c"},
-    {"name": "varphi_3", "type": "c"}
+    {"name": "phi_1", "type": "c"},
+    {"name": "phi_2", "type": "c"},
+    {"name": "phi_3", "type": "c"}
   ],
   "E_C": [["E_C1", "g/8", "0"], ["g/8", "E_C2", "0"], ["0", "0", "E_C3"]],
   "E_L": [["0", "0", "0"], ["0", "0", "0"], ["0", "0", "0"]],

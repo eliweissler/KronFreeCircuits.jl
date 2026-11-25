@@ -103,7 +103,7 @@ end
     for _ in 1:3
         same_hamiltonian(gen, hand, pt())
     end
-    same_energies(gen, hand, Node([:varphi_1 => ChargeBasis(10)]; solver=Dense(), keep=lowest(6)), pt())
+    same_energies(gen, hand, Node([:phi_1 => ChargeBasis(10)]; solver=Dense(), keep=lowest(6)), pt())
 end
 
 @testset "generated vs hand: $name" for (name, n) in (("two_transmons", 2), ("three_transmons", 3))
@@ -120,7 +120,7 @@ end
     for _ in 1:3
         same_hamiltonian(gen, hand, pt())
     end
-    leaf(i) = Node([Symbol("varphi_$i") => ChargeBasis(5)]; solver=Dense(), keep=lowest(4))
+    leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(5)]; solver=Dense(), keep=lowest(4))
     same_energies(gen, hand, Node([leaf(i) for i in 1:n]; solver=Dense(), keep=lowest(8)), pt())
 end
 
@@ -135,7 +135,7 @@ end
     for _ in 1:3
         same_hamiltonian(gen, hand, pt(); Δconstant=Δ)
     end
-    same_energies(gen, hand, Node([:varphi_1 => PhaseGrid(-6π, 6π, 121)]; solver=Dense(), keep=lowest(6)), pt();
+    same_energies(gen, hand, Node([:phi_1 => PhaseGrid(-6π, 6π, 121)]; solver=Dense(), keep=lowest(6)), pt();
                   Δconstant=Δ)
 end
 
@@ -319,6 +319,6 @@ end
     s = parse_spec(JSON3.write(d))
     @test real(s.n_g[1]((;))) == 0.3
     θ = (E_J=4.0, E_C=1.0, E_L=1.0, varphi_ext=0.4)
-    tree = Node([:varphi_1 => PhaseGrid(-8π, 8π, 401)]; solver=Dense(), keep=lowest(4))
+    tree = Node([:phi_1 => PhaseGrid(-8π, 8π, 401)]; solver=Dense(), keep=lowest(4))
     @test energies(materialize(tree, s, θ)) ≈ energies(materialize(tree, load_spec(generated("fluxonium")), θ)) atol=1e-6
 end

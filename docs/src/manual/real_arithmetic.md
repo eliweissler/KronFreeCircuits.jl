@@ -36,7 +36,7 @@ A circuit that is complex by structure but real at special parameter values (a c
 ```@example real
 using KronFreeCircuits
 spec = load_spec("transmon.json")
-leaf = Node([:varphi_1 => ChargeBasis(20)]; keep=lowest(4))
+leaf = Node([:phi_1 => ChargeBasis(20)]; keep=lowest(4))
 sys = materialize(leaf, spec, (E_J=30.0, E_C=1.2, n_g=0.25))
 arithmetic(sys), eltype(eigenvectors(sys))
 ```

@@ -19,7 +19,7 @@ function KronFreeCircuits.solve(::MySolver, H, m)          # qualified: `solve` 
 end
 
 spec = load_spec("transmon.json")
-leaf = Node([:varphi_1 => ChargeBasis(30)]; solver=MySolver(), compute=6, keep=lowest(6))
+leaf = Node([:phi_1 => ChargeBasis(30)]; solver=MySolver(), compute=6, keep=lowest(6))
 energies(materialize(leaf, spec, (E_J=30.0, E_C=1.2, n_g=0.25)))
 ```
 
@@ -39,7 +39,7 @@ A rule that keeps only every other state:
 struct EveryOther <: KronFreeCircuits.SelectionRule end
 KronFreeCircuits.select(::EveryOther, ctx::KronFreeCircuits.SelectionContext) = collect(1:2:length(ctx.energies))
 
-leaf = Node([:varphi_1 => ChargeBasis(30)]; compute=8, keep=EveryOther())
+leaf = Node([:phi_1 => ChargeBasis(30)]; compute=8, keep=EveryOther())
 energies(materialize(leaf, spec, (E_J=30.0, E_C=1.2, n_g=0.25)))
 ```
 

@@ -1041,7 +1041,7 @@ end
 """
     port(sys, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
 
-The spec-form spelling `port(sys, :n, :varphi_2)`: `kind` is one of `:n, :n2, :phi, :phi2,
+The spec-form spelling `port(sys, :n, :phi_2)`: `kind` is one of `:n, :n2, :phi, :phi2,
 :expiphi, :exp2pin`, and `k` the exponent coefficient of the exponential ports.
 """
 port(sys::System, kind::Symbol, mode::Symbol, node::Node=sys.root.node; k::Real=0.0) =

@@ -65,7 +65,7 @@ end
         @test energies(di, x, λ) ≈ energies(dd, x, λ) rtol=1e-6 atol=1e-8
         @test norm(eigenvectors(di, x, λ) - eigenvectors(dd, x, λ), Inf) <= 1e-5 * norm(eigenvectors(dd, x, λ), Inf)
         for p in (nport(), expiphi(1.0))
-            @test norm(port(di, x, λ, :varphi_1, p) - port(dd, x, λ, :varphi_1, p), Inf) <= 1e-5 * norm(port(dd, x, λ, :varphi_1, p), Inf)
+            @test norm(port(di, x, λ, :phi_1, p) - port(dd, x, λ, :phi_1, p), Inf) <= 1e-5 * norm(port(dd, x, λ, :phi_1, p), Inf)
         end
     end
 end
@@ -89,8 +89,8 @@ end
             @test maximum(percol_relerr(eigenvectors(di, x), eigenvectors(dd, x))) <= percol
             @test maximum(percol_relerr(eigenvectors(di, x, x), eigenvectors(dd, x, x))) <= percol
             for p in (nport(), expiphi(1.0))
-                @test norm(port(di, x, :varphi_1, p) - port(dd, x, :varphi_1, p), Inf) <= 1e-6 * norm(port(dd, x, :varphi_1, p), Inf)
-                @test norm(port(di, x, x, :varphi_1, p) - port(dd, x, x, :varphi_1, p), Inf) <= 1e-5 * norm(port(dd, x, x, :varphi_1, p), Inf)
+                @test norm(port(di, x, :phi_1, p) - port(dd, x, :phi_1, p), Inf) <= 1e-6 * norm(port(dd, x, :phi_1, p), Inf)
+                @test norm(port(di, x, x, :phi_1, p) - port(dd, x, x, :phi_1, p), Inf) <= 1e-5 * norm(port(dd, x, x, :phi_1, p), Inf)
             end
         end
     end

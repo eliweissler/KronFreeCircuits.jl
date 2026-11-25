@@ -37,7 +37,7 @@ end
     @test energies(di, :E_J2) ≈ energies(dd, :E_J2) rtol=1e-8 atol=1e-9
     @test norm(eigenvectors(di, :E_J2) - eigenvectors(dd, :E_J2), Inf) <= 1e-6 * norm(eigenvectors(dd, :E_J2), Inf)
     for p in (nport(), expiphi(1.0))
-        @test norm(port(di, :E_J2, :varphi_1, p) - port(dd, :E_J2, :varphi_1, p), Inf) <= 1e-6 * norm(port(dd, :E_J2, :varphi_1, p), Inf)
+        @test norm(port(di, :E_J2, :phi_1, p) - port(dd, :E_J2, :phi_1, p), Inf) <= 1e-6 * norm(port(dd, :E_J2, :phi_1, p), Inf)
     end
     # each state's derivative on its own scale (the matrix-wide comparison above cannot see a small column); columns
     # whose dense derivative is below 1e-12 in norm are skipped (`percol_relerr`)

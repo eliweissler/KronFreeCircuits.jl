@@ -3,7 +3,7 @@
 
     @testset "port, apply, decompose" begin
         c = dc_two_transmons(); S = materialize(c.root, c.spec, c.θ); L = roundtrip(S)
-        @test port(L, :varphi_1, nport()) == port(S, :varphi_1, nport())
+        @test port(L, :phi_1, nport()) == port(S, :phi_1, nport())
         @test decompose(L, L.root.node, 2) == decompose(S, S.root.node, 2)
         @test bare_labels(L) == bare_labels(S)
     end
@@ -21,7 +21,7 @@
         # (a root with keep=follow() needs a reference on the first solve, so the root follows phases instead)
         function tree()
             c = dc_two_transmons()
-            leaves = [Node([Symbol("varphi_$i") => ChargeBasis(30)]; solver=Dense(), keep=lowest(4)) for i in 1:2]
+            leaves = [Node([Symbol("phi_$i") => ChargeBasis(30)]; solver=Dense(), keep=lowest(4)) for i in 1:2]
             (; c..., root=Node(leaves; solver=Dense(), keep=lowest(6), phase=:follow))
         end
         c = tree(); S = materialize(c.root, c.spec, c.θ); L = roundtrip(S)

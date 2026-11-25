@@ -117,9 +117,9 @@ end
 
 @testset "augmented branch child, and an augmented child below a non-root parent" begin
     spec = load_spec(fixture("three_transmons.json")); θ = three_transmons_params(g=0.4); terms = circuit_terms(spec)
-    mk() = (local T1 = Node([:varphi_1 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6));
-            local T2 = Node([:varphi_2 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6));
-            local T3 = Node([:varphi_3 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6));
+    mk() = (local T1 = Node([:phi_1 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6));
+            local T2 = Node([:phi_2 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6));
+            local T3 = Node([:phi_3 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6));
             local C = Node([T1, T2]; solver=Dense(), compute=10, keep=lowest(10));
             (T1, T2, T3, C, Node([C, T3]; solver=Dense(), compute=5, keep=lowest(5))))
     T1, T2, T3, C, root = mk()
@@ -153,8 +153,8 @@ end
     sys_one = materialize(root, spec, θ; augmented=[one])
     @test energies(sys_one, T1) ≈ b1.energies[1:1] && length(materialized(sys_one, C).dims) == 2 && materialized(sys_one, C).dims[1] == 1
     # an augmented node inside another augmented node is refused, naming both, in either order
-    @test_throws r"varphi_1.*inside.*varphi_1, :varphi_2" materialize(root, spec, θ; augmented=[augC, aug1])
-    @test_throws r"varphi_1.*inside.*varphi_1, :varphi_2" materialize(root, spec, θ; augmented=[aug1, augC])
+    @test_throws r"phi_1.*inside.*phi_1, :phi_2" materialize(root, spec, θ; augmented=[augC, aug1])
+    @test_throws r"phi_1.*inside.*phi_1, :phi_2" materialize(root, spec, θ; augmented=[aug1, augC])
     # the root itself may not be augmented, and a real ancestor below the root is named
     broot = bare_child(Node([root]), terms, θ, root)
     @test_throws "root" materialize(root, spec, θ; augmented=[augment(Node([root]), terms, θ, root, broot, broot.vectors, rep(5))])
@@ -162,13 +162,13 @@ end
     Cr = Node([T1r, T2r]; solver=Dense(), compute=10, keep=lowest(10), arithmetic=:real)
     rootr = Node([Cr, T3r]; solver=Dense(), compute=5, keep=lowest(5))
     b1r = bare_child(Cr, terms, θ, T1r)
-    @test_throws "varphi_2" materialize(rootr, spec, θ; augmented=[augment(Cr, terms, θ, T1r, b1r, b1r.vectors, rep(6))])
+    @test_throws "phi_2" materialize(rootr, spec, θ; augmented=[augment(Cr, terms, θ, T1r, b1r, b1r.vectors, rep(6))])
     # an augmented node whose own arithmetic is :real is refused, naming it
-    T1s = Node([:varphi_1 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6), arithmetic=:real)
-    Cs = Node([T1s, Node([:varphi_2 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6))]; solver=Dense(), compute=10, keep=lowest(10))
-    roots = Node([Cs, Node([:varphi_3 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6))]; solver=Dense(), compute=5, keep=lowest(5))
+    T1s = Node([:phi_1 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6), arithmetic=:real)
+    Cs = Node([T1s, Node([:phi_2 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6))]; solver=Dense(), compute=10, keep=lowest(10))
+    roots = Node([Cs, Node([:phi_3 => ChargeBasis(6)]; solver=Dense(), compute=6, keep=lowest(6))]; solver=Dense(), compute=5, keep=lowest(5))
     b1s = bare_child(Cs, terms, θ, T1s)
-    @test_throws "augmented node on modes [:varphi_1] has arithmetic = :real" materialize(roots, spec, θ; augmented=[augment(Cs, terms, θ, T1s, b1s, b1s.vectors, rep(6))])
+    @test_throws "augmented node on modes [:phi_1] has arithmetic = :real" materialize(roots, spec, θ; augmented=[augment(Cs, terms, θ, T1s, b1s, b1s.vectors, rep(6))])
 end
 
 @testset "mean_field_augment" begin

@@ -5,7 +5,7 @@
   "_comment": "Fluxonium: 4 E_C n^2 - E_J cos(varphi) + (1/2) E_L (varphi + varphi_ext)^2.",
   "parameters": ["E_J", "E_C", "E_L", "varphi_ext"],
   "modes": [
-    {"name": "varphi_1", "type": "e"}
+    {"name": "phi_1", "type": "e"}
   ],
   "E_C": [["E_C"]],
   "E_L": [["E_L"]],

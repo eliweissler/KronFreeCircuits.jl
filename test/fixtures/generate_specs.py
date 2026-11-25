@@ -126,7 +126,7 @@ def transmon():
     EJ, EC = pos("E_J E_C")
     circuit = Circuit([Branch("J", 1, 0, C=cq.ghz_to_farad(EC), EJ=EJ)], ground=0)
     res = quantize(circuit, Loops.from_circuit(circuit), sym.Matrix([[1]]), ("c",))
-    return Fixture("transmon", res, ["varphi_1"], [
+    return Fixture("transmon", res, ["phi_1"], [
         "Grounded junction J (node 1 to ground 0), C = ghz_to_farad(E_C), EJ = E_J; Z_full = [1], mode c.",
         "subs: sector label n_g1 -> n_g.",
     ], subs={real("n_g1"): real("n_g")})
@@ -168,7 +168,7 @@ def transmons(count):
     ]
     if count == 3:
         comment.insert(2, "J3's junction capacitance is ghz_to_farad(E_C3).")
-    return Fixture(name, res, [f"varphi_{k}" for k in range(1, count + 1)], comment, subs=subs)
+    return Fixture(name, res, [f"phi_{k}" for k in range(1, count + 1)], comment, subs=subs)
 
 
 # --- fluxonium ---------------------------------------------------------------
@@ -182,7 +182,7 @@ def fluxonium():
     # One loop, closed by L: +L -J; its flux phase_to_weber(varphi_ext) sits on L (irrotational B).
     loops = Loops.from_tree(circuit, cq.default_tree(circuit), {"L": cq.phase_to_weber(vx)})
     res = quantize(circuit, loops, sym.Matrix([[1]]), ("e",))
-    return Fixture("fluxonium", res, ["varphi_1"], [
+    return Fixture("fluxonium", res, ["phi_1"], [
         "README fluxonium: junction J and inductor L from node 1 to ground, C = ghz_to_farad(E_C), L = ghz_to_henry(E_L), EJ = E_J.",
         "Loop closed by L (+L -J) with flux phase_to_weber(varphi_ext), irrotational B (all flux on L); Z_full = [1], mode e.",
         "constant 0: circuit-quantization omits the flux-only inductive energy E_L varphi_ext^2/2 that the hand fixture keeps.",

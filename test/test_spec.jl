@@ -51,7 +51,7 @@ using KronFreeCircuits: Node, Dense, lowest, PhaseGrid, materialize, energies
     tt = load_spec(fixture("two_transmons.json"))
     @test tt.E_C[1,2]((g=0.8,)) ≈ 0.1 && tt.E_C[2,1]((g=0.8,)) ≈ 0.1
     t3 = load_spec(fixture("three_transmons.json"))
-    @test [m.name for m in t3.modes] == [:varphi_1, :varphi_2, :varphi_3] && t3.cosines[3].omega == [0.0, 0.0, 1.0]
+    @test [m.name for m in t3.modes] == [:phi_1, :phi_2, :phi_3] && t3.cosines[3].omega == [0.0, 0.0, 1.0]
     fz = load_spec(fixture("full_zero_pi.json"))
     @test [(m.name, m.type) for m in fz.modes] == [(:theta, :c), (:phi, :e), (:zeta, :h)]
     @test fz.parameters == [:E_J, :E_L, :E_CJ, :E_CS, :E_Cz, :dE_J, :dC_J, :dC, :dE_L, :varphi_ext, :n_g]
@@ -78,14 +78,14 @@ end
 @testset "Spec: the format document's fluxonium, dotted operators" begin
     src = """{"format": "kronfree-spec", "version": 1, "units": "GHz",
       "parameters": ["E_C", "E_L", "varphi_ext", "E_J"],
-      "modes": [{"name": "varphi_1", "type": "e"}],
+      "modes": [{"name": "phi_1", "type": "e"}],
       "E_C": [["E_C"]], "E_L": [["E_L"]], "flux_linear": ["E_L * varphi_ext"], "n_g": ["0"],
       "cosines": [{"energy": "E_J", "omega": [1], "offset": "0"}], "constant": "0"}"""
     dotted = replace(src, "\"E_L * varphi_ext\"" => "\"E_L .* varphi_ext .^ 1\"", "[[\"E_C\"]]" => "[[\"E_C .+ 0\"]]",
                      "\"E_J\"}" => "\"E_J ./ 1 .- 0\"}")
     @test dotted != src
     θ = (E_C=1.0, E_L=0.5, varphi_ext=0.3, E_J=4.0)
-    leaf = Node([:varphi_1 => PhaseGrid(-6π, 6π, 121; order=6)]; solver=Dense(), keep=lowest(4))
+    leaf = Node([:phi_1 => PhaseGrid(-6π, 6π, 121; order=6)]; solver=Dense(), keep=lowest(4))
     e1 = energies(materialize(leaf, parse_spec(src), θ))
     e2 = energies(materialize(leaf, parse_spec(dotted), θ))
     @test e1 ≈ e2
@@ -96,7 +96,7 @@ end
     # E_C = e²/(2C h) in GHz, with integer literals beyond typemax(Int64).
     src = """{"format": "kronfree-spec", "version": 1, "units": "GHz",
       "parameters": ["C_J", "E_J"],
-      "modes": [{"name": "varphi_1", "type": "c"}],
+      "modes": [{"name": "phi_1", "type": "c"}],
       "E_C": [["(345107820312500000000 // 213914163877964163) ./ (100000000000000000000 * C_J)"]],
       "E_L": [["0"]], "flux_linear": ["0"], "n_g": ["0"],
       "cosines": [{"energy": "E_J", "omega": [1], "offset": "0"}], "constant": "0"}"""
@@ -110,7 +110,7 @@ end
     # µ (U+00B5, micro sign) and μ (U+03BC, Greek mu) are the same Julia identifier; a declared name must match its use.
     src = """{"format": "kronfree-spec", "version": 1,
       "parameters": ["µ", "E_J"],
-      "modes": [{"name": "varphi_1", "type": "c"}],
+      "modes": [{"name": "phi_1", "type": "c"}],
       "E_C": [["μ"]], "E_L": [["0"]], "flux_linear": ["0"], "n_g": ["0"],
       "cosines": [{"energy": "E_J", "omega": [1], "offset": "0"}], "constant": "0"}"""
     s = parse_spec(src)
@@ -199,9 +199,9 @@ end
     # a fluxonium at fixed values solves as its JSON spec does, with the same arithmetic class
     θ = (E_J=4.0, E_C=1.0, E_L=0.5, varphi_ext=0.3)
     flux = load_spec(fixture("fluxonium.json"))
-    num = numeric_spec(; modes=[:varphi_1 => :e], E_C=fill(1.0, 1, 1), E_L=fill(0.5, 1, 1), flux_linear=[0.5 * 0.3],
+    num = numeric_spec(; modes=[:phi_1 => :e], E_C=fill(1.0, 1, 1), E_L=fill(0.5, 1, 1), flux_linear=[0.5 * 0.3],
                        n_g=[0], cosines=[(4.0, [1], 0)], constant=0.5 * 0.3^2 / 2)
-    root = Node([:varphi_1 => PhaseGrid(-10π, 10π, 1201; order=8)]; solver=Dense(), keep=lowest(6))
+    root = Node([:phi_1 => PhaseGrid(-10π, 10π, 1201; order=8)]; solver=Dense(), keep=lowest(6))
     a, b = materialize(root, flux, θ), materialize(root, num, (;))
     @test energies(a) ≈ energies(b) rtol=1e-12
     @test KronFreeCircuits.arithmetic(a) == KronFreeCircuits.arithmetic(b)
@@ -243,16 +243,16 @@ end
 
 @testset "numeric_spec: a zero n_g is the literal \"0\"" begin
     # a transmon at fixed values, against the same transmon with the literal "0" for n_g in a JSON spec
-    num = numeric_spec(; modes=[:varphi_1 => :c], E_C=fill(0.3, 1, 1), E_L=zeros(1, 1), flux_linear=[0.0], n_g=[0.0],
+    num = numeric_spec(; modes=[:phi_1 => :c], E_C=fill(0.3, 1, 1), E_L=zeros(1, 1), flux_linear=[0.0], n_g=[0.0],
                        cosines=[(10.0, [1.0], 0.0)])
-    lit = parse_spec("""{"format":"kronfree-spec","version":1,"parameters":[],"modes":[{"name":"varphi_1","type":"c"}],
+    lit = parse_spec("""{"format":"kronfree-spec","version":1,"parameters":[],"modes":[{"name":"phi_1","type":"c"}],
       "E_C":[["0.3"]],"E_L":[["0"]],"flux_linear":["0"],"n_g":["0"],
       "cosines":[{"energy":"10","omega":[1],"offset":"0"}]}""")
     charge(spec) = filter(t -> any(f -> f.port == nport(), t.factors), circuit_terms(spec))
     @test isempty(charge(num)) && isempty(charge(lit))                   # no linear charge term
-    @test !isempty(charge(numeric_spec(; modes=[:varphi_1 => :c], E_C=fill(0.3, 1, 1), E_L=zeros(1, 1),
+    @test !isempty(charge(numeric_spec(; modes=[:phi_1 => :c], E_C=fill(0.3, 1, 1), E_L=zeros(1, 1),
                                        flux_linear=[0.0], n_g=[0.25], cosines=[(10.0, [1.0], 0.0)])))
-    root = Node([:varphi_1 => ChargeBasis(10)]; solver=Dense(), keep=lowest(4))
+    root = Node([:phi_1 => ChargeBasis(10)]; solver=Dense(), keep=lowest(4))
     a, b = materialize(root, num, (;)), materialize(root, lit, (;))
     @test KronFreeCircuits.arithmetic(a) === KronFreeCircuits.arithmetic(b) === :real
     @test energies(a) == energies(b)

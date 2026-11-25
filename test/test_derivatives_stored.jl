@@ -31,7 +31,7 @@ end
     for x in (:g12, :g23, :E_J1)
         d = derivatives(sys; wrt=x)
         check_fd(energies(d, x), fd_derivative(θ -> energies(at(θ)), c.θ, x; h=1e-3); rtol=1e-6, atol=1e-9)
-        check_fd(port(d, x, :varphi_1, nport()), fd_derivative(θ -> port(at(θ), :varphi_1, nport()), c.θ, x; h=1e-3); rtol=1e-6, atol=1e-9)
+        check_fd(port(d, x, :phi_1, nport()), fd_derivative(θ -> port(at(θ), :phi_1, nport()), c.θ, x; h=1e-3); rtol=1e-6, atol=1e-9)
     end
     # the augmented child was built at another value of a parameter that only a node below it uses: materialize does not
     # see that (it checks the child's own bare terms); the derivative pass must refuse
@@ -57,7 +57,7 @@ end
     @test isempty(d.linear_solves) && isempty(d.boundary)
     for (x, λ) in ((:g12, :g12), (:g12, :g23), (:E_J1, :g23))
         check_fd(energies(d, x, λ), fd_pair(θ -> energies(at(θ)), c.θ, x, λ; hx=1e-2); rtol=1e-5, atol=1e-6)
-        check_fd(port(d, x, λ, :varphi_1, nport()), fd_pair(θ -> port(at(θ), :varphi_1, nport()), c.θ, x, λ; hx=1e-2);
+        check_fd(port(d, x, λ, :phi_1, nport()), fd_pair(θ -> port(at(θ), :phi_1, nport()), c.θ, x, λ; hx=1e-2);
                  rtol=1e-5, atol=1e-6)
     end
 end

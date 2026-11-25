@@ -4,14 +4,14 @@ using KronFreeCircuits: Node, Auto, Dense, Lanczos, LOBPCG, lowest, nport, Phase
 
 @testset "fluxonium leaf vs scqubits" begin
     ref = reference("fluxonium"); θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
-    leaf = Node([:varphi_1 => PhaseGrid(-10π, 10π, 1201; order=8)]; solver=Dense(), keep=lowest(6))
+    leaf = Node([:phi_1 => PhaseGrid(-10π, 10π, 1201; order=8)]; solver=Dense(), keep=lowest(6))
     sys = materialize(leaf, load_spec(fixture("fluxonium.json")), θ)
     @test energies(sys) ≈ ref.energies atol=1e-6
     @test_throws ArgumentError materialize(leaf, load_spec(fixture("fluxonium.json")), (E_J=8.9,))   # Review Focus 1
 end
 @testset "transmon leaf vs scqubits (same discretization)" begin
     ref = reference("transmon"); θ = (E_J=30.0, E_C=1.2, n_g=0.25)
-    sys = materialize(Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(5)), load_spec(fixture("transmon.json")), θ)
+    sys = materialize(Node([:phi_1 => ChargeBasis(30)]; keep=lowest(5)), load_spec(fixture("transmon.json")), θ)
     @test energies(sys) ≈ ref.energies atol=1e-10
 end
 @testset "zero-pi leaf vs scqubits, identical discretization (7-point stencil, 101 points)" begin
@@ -36,13 +36,13 @@ end
 @testset "within: an energy window as the kept set of a node" begin
     using KronFreeCircuits: within
     θ = (E_J=30.0, E_C=1.2, n_g=0.25); spec = load_spec(fixture("transmon.json"))
-    all_states = energies(materialize(Node([:varphi_1 => ChargeBasis(30)]; solver=Dense(), keep=lowest(0)), spec, θ))
-    sys = materialize(Node([:varphi_1 => ChargeBasis(30)]; solver=Dense(), keep=within(40.0)), spec, θ)
+    all_states = energies(materialize(Node([:phi_1 => ChargeBasis(30)]; solver=Dense(), keep=lowest(0)), spec, θ))
+    sys = materialize(Node([:phi_1 => ChargeBasis(30)]; solver=Dense(), keep=within(40.0)), spec, θ)
     E = energies(sys)
     @test E == all_states[1:length(E)] && all(E .- E[1] .<= 40.0) && all_states[length(E)+1] - E[1] > 40.0
-    @test length(energies(materialize(Node([:varphi_1 => ChargeBasis(30)]; solver=Dense(), keep=within(40.0; max=3)), spec, θ))) == 3
+    @test length(energies(materialize(Node([:phi_1 => ChargeBasis(30)]; solver=Dense(), keep=within(40.0; max=3)), spec, θ))) == 3
     # a branch keeps a window of its own spectrum; the window is not closed when every computed state lies inside it
-    leaf = Node([:varphi_1 => ChargeBasis(30)]; solver=Dense(), keep=within(40.0))
+    leaf = Node([:phi_1 => ChargeBasis(30)]; solver=Dense(), keep=within(40.0))
     open_window = Node([leaf]; solver=Dense(), compute=0, keep=within(1e6))              # the branch has as many states as the leaf kept
     @test length(energies(@test_logs (:warn, r"not closed") materialize(open_window, spec, θ))) == length(E)
     # a parent asking for more pairs than its windowed child kept: compute is clamped to the actual size, Auto picks Dense
@@ -51,49 +51,49 @@ end
 end
 @testset "requested port and edge warning" begin
     θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π); spec = load_spec(fixture("fluxonium.json"))
-    sys = materialize(Node([:varphi_1 => PhaseGrid(-10π, 10π, 401)]; keep=lowest(6), ports=[(:varphi_1, nport())]), spec, θ)
-    P = port(sys, :varphi_1, nport()); @test size(P) == (6, 6) && P ≈ P'
-    @test_logs (:warn,) materialize(Node([:varphi_1 => PhaseGrid(-2, 2, 41)]; keep=lowest(6)), spec, θ)   # too-small grid warns
+    sys = materialize(Node([:phi_1 => PhaseGrid(-10π, 10π, 401)]; keep=lowest(6), ports=[(:phi_1, nport())]), spec, θ)
+    P = port(sys, :phi_1, nport()); @test size(P) == (6, 6) && P ≈ P'
+    @test_logs (:warn,) materialize(Node([:phi_1 => PhaseGrid(-2, 2, 41)]; keep=lowest(6)), spec, θ)      # too-small grid warns
 end
 @testset "selection ports are rotated to the fixed phases" begin
     using KronFreeCircuits: connected, localop, dense
     b = ChargeBasis(10); spec = load_spec(fixture("transmon.json")); θ = (E_J=30.0, E_C=1.2, n_g=0.25)
-    leaf = Node([:varphi_1 => b]; keep=connected([1], (:varphi_1, nport()), 0.3))
+    leaf = Node([:phi_1 => b]; keep=connected([1], (:phi_1, nport()), 0.3))
     sys = materialize(leaf, spec, θ)
-    V = eigenvectors(sys); P = port(sys, :varphi_1, nport())
+    V = eigenvectors(sys); P = port(sys, :phi_1, nport())
     @test size(V, 2) > 1
     @test P ≈ V' * dense(localop(b, nport())) * V atol=1e-12
     @test P ≈ P'
 end
 @testset "materialized accessors" begin
-    θ = (E_J=30.0, E_C=1.2, n_g=0.25); leaf = Node([:varphi_1 => ChargeBasis(10)]; keep=lowest(3))
+    θ = (E_J=30.0, E_C=1.2, n_g=0.25); leaf = Node([:phi_1 => ChargeBasis(10)]; keep=lowest(3))
     sys = materialize(leaf, load_spec(fixture("transmon.json")), θ)
     mn = materialized(sys, leaf)
     @test mn isa MaterializedNode && mn === sys.root && mn.dims == [21] && mn.kept == 1:3
     V = eigenvectors(sys, leaf)
     @test size(V) == (21, 3) && V' * V ≈ I
-    @test_throws ArgumentError port(sys, :varphi_1, nport())                  # not formed: lists available ports
-    @test_throws ArgumentError materialized(sys, Node([:varphi_1 => ChargeBasis(10)]))   # not in this tree
+    @test_throws ArgumentError port(sys, :phi_1, nport())                     # not formed: lists available ports
+    @test_throws ArgumentError materialized(sys, Node([:phi_1 => ChargeBasis(10)]))      # not in this tree
 end
 @testset "phase :follow with a previous solution" begin
     spec = load_spec(fixture("transmon.json"))
-    leaf = Node([:varphi_1 => ChargeBasis(10)]; keep=lowest(3), phase=:follow, ports=[(:varphi_1, nport())])
+    leaf = Node([:phi_1 => ChargeBasis(10)]; keep=lowest(3), phase=:follow, ports=[(:phi_1, nport())])
     sys0 = materialize(leaf, spec, (E_J=30.0, E_C=1.2, n_g=0.25))                  # no previous: positive sector
     sys1 = materialize(leaf, spec, (E_J=30.0, E_C=1.2, n_g=0.26); previous=sys0)
     O = diag(eigenvectors(sys0, leaf)' * eigenvectors(sys1, leaf))
     @test all(abs.(imag.(O)) .< 1e-12) && all(real.(O) .> 0.9)
     V = eigenvectors(sys1, leaf)
-    @test port(sys1, :varphi_1, nport()) ≈ V' * Diagonal(-10.0:10.0) * V          # ports carry the fixed phases
+    @test port(sys1, :phi_1, nport()) ≈ V' * Diagonal(-10.0:10.0) * V             # ports carry the fixed phases
 end
 @testset "follow sweep over n_g" begin
     using KronFreeCircuits: follow
     spec = load_spec(fixture("transmon.json")); k = 4
     θ(ng) = (E_J=30.0, E_C=1.2, n_g=ng)
-    leaf = Node([:varphi_1 => ChargeBasis(30)]; solver=Dense(), keep=follow(; minoverlap=0.9))
+    leaf = Node([:phi_1 => ChargeBasis(30)]; solver=Dense(), keep=follow(; minoverlap=0.9))
     @test leaf.phase === :follow
     # Seed: the lowest k states at n_g = 0 from a lowest(k) node in the same tree position; every
     # sweep point then follows the previous one through follow() with no explicit reference.
-    prev = materialize(Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(k)), spec, θ(0.0))
+    prev = materialize(Node([:phi_1 => ChargeBasis(30)]; keep=lowest(k)), spec, θ(0.0))
     for ng in range(0.0, 0.4; length=5)
         sys = @test_logs min_level=Base.CoreLogging.Warn materialize(leaf, spec, θ(ng); previous=prev)
         Vp, V = eigenvectors(prev), eigenvectors(sys)
@@ -104,45 +104,45 @@ end
         prev = sys
     end
     # first point with an explicit reference and no previous: :positive_sector fallback, no error
-    R = eigenvectors(materialize(Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(k)), spec, θ(0.0)))
-    sys0 = materialize(Node([:varphi_1 => ChargeBasis(30)]; keep=follow(R)), spec, θ(0.0))
+    R = eigenvectors(materialize(Node([:phi_1 => ChargeBasis(30)]; keep=lowest(k)), spec, θ(0.0)))
+    sys0 = materialize(Node([:phi_1 => ChargeBasis(30)]; keep=follow(R)), spec, θ(0.0))
     @test abs.(diag(R' * eigenvectors(sys0))) ≈ ones(k)
 end
 @testset "branch materialization" begin
     using KronFreeCircuits: FockBasis, modes, constant_term
     θ = two_transmons_params(g=0.3); spec = load_spec(fixture("two_transmons.json"))
-    mk(i) = Node([Symbol("varphi_$i") => ChargeBasis(30)]; keep=lowest(8))
-    top = Node([mk(1), mk(2)]; solver=Dense(), keep=lowest(20), ports=[(:varphi_1, nport())])
+    mk(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))
+    top = Node([mk(1), mk(2)]; solver=Dense(), keep=lowest(20), ports=[(:phi_1, nport())])
     sys = materialize(top, spec, θ)
     @testset "branch equals explicit product-basis construction" begin
         q1, q2 = materialized(sys, top.children[1]), materialized(sys, top.children[2])
         Hprod = kron(I(8), Diagonal(q1.energies)) + kron(Diagonal(q2.energies), I(8)) +
-                0.3 * kron(q2.ports[(:varphi_2, nport())], q1.ports[(:varphi_1, nport())])
+                0.3 * kron(q2.ports[(:phi_2, nport())], q1.ports[(:phi_1, nport())])
         # The linear pieces of g (n1 - n_g1)(n2 - n_g2) are single-mode terms routed to the leaves; the
         # constant 4 n_gᵀ E_C n_g = 4·1.2·0.25² is added at the root only, so it is not in the leaf energies.
         c = real(constant_term(spec)(θ)); @test c ≈ 0.3
         @test energies(sys) ≈ eigvals(Hermitian(Hprod))[1:20] .+ c atol=1e-10
-        @test size(port(sys, :varphi_1, nport())) == (20, 20)
+        @test size(port(sys, :phi_1, nport())) == (20, 20)
     end
     @testset "spec-form port and connected" begin
         using KronFreeCircuits: connected
-        @test port(sys, :n, :varphi_1) == port(sys, :varphi_1, nport())
-        @test port(sys, :n, :varphi_2, top.children[2]) == port(sys, :varphi_2, nport(), top.children[2])
-        @test_throws ArgumentError port(sys, :n2, :varphi_1)                     # not formed
-        @test_throws ArgumentError port(sys, :n, :varphi_1; k=1.0)
-        kw = Node([mk(1), mk(2)]; keep=connected(; core=[1], port=(:n, :varphi_1), thresh=0.05))
-        pos = Node([mk(1), mk(2)]; keep=connected([1], (:varphi_1, nport()), 0.05))
+        @test port(sys, :n, :phi_1) == port(sys, :phi_1, nport())
+        @test port(sys, :n, :phi_2, top.children[2]) == port(sys, :phi_2, nport(), top.children[2])
+        @test_throws ArgumentError port(sys, :n2, :phi_1)                        # not formed
+        @test_throws ArgumentError port(sys, :n, :phi_1; k=1.0)
+        kw = Node([mk(1), mk(2)]; keep=connected(; core=[1], port=(:n, :phi_1), thresh=0.05))
+        pos = Node([mk(1), mk(2)]; keep=connected([1], (:phi_1, nport()), 0.05))
         # the 64 kept states include high, strongly interfering ones (diagnostic ratio down to 0.14)
         skw = @test_logs (:warn, r"Branch node") match_mode=:any materialize(kw, spec, θ)
         spos = @test_logs (:warn, r"Branch node") match_mode=:any materialize(pos, spec, θ)
         @test materialized(skw, kw).kept == materialized(spos, pos).kept && length(materialized(skw, kw).kept) > 1
         @test energies(skw) ≈ energies(spos)
-        @test port(skw, :n, :varphi_1) ≈ port(spos, :varphi_1, nport())
+        @test port(skw, :n, :phi_1) ≈ port(spos, :phi_1, nport())
     end
     @testset "two transmons vs scqubits HilbertSpace" begin
         ref = reference("two_transmons").energies
         # scqubits truncates each *bare* transmon to 8 levels and adds g (n1 - n_g1)(n2 - n_g2) in that
-        # truncated space.  Here the linear piece -g n_g1 n2 is routed to the varphi_2 leaf and diagonalized
+        # truncated space.  Here the linear piece -g n_g1 n2 is routed to the phi_2 leaf and diagonalized
         # before truncation, so the 8 kept transmon-2 states span a different subspace: the two composites
         # are different truncations of one Hamiltonian (observed max difference 2.1e-4, state 17; the lowest
         # three states agree to 2.5e-9).  scqubits' own construction, built from bare materialized leaves,
@@ -150,10 +150,10 @@ end
         @test energies(sys)[1:3] ≈ ref[1:3] atol=1e-8
         @test energies(sys) ≈ ref atol=5e-4
         spec_t = load_spec(fixture("transmon.json"))
-        bare(E_J, E_C, n_g) = materialize(Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(8), ports=[(:varphi_1, nport())]),
+        bare(E_J, E_C, n_g) = materialize(Node([:phi_1 => ChargeBasis(30)]; keep=lowest(8), ports=[(:phi_1, nport())]),
                                           spec_t, (E_J=E_J, E_C=E_C, n_g=n_g))
         b1, b2 = bare(θ.E_J1, θ.E_C1, θ.n_g1), bare(θ.E_J2, θ.E_C2, θ.n_g2)
-        n1, n2 = port(b1, :varphi_1, nport()), port(b2, :varphi_1, nport())
+        n1, n2 = port(b1, :phi_1, nport()), port(b2, :phi_1, nport())
         Hsc = kron(I(8), Diagonal(energies(b1))) + kron(Diagonal(energies(b2)), I(8)) +
               θ.g * kron(n2 - θ.n_g2 * I, n1 - θ.n_g1 * I)
         @test eigvals(Hermitian(Hsc))[1:20] ≈ ref atol=1e-10
@@ -165,7 +165,7 @@ end
     @testset "three-level tree" begin
         spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
         inner = Node([mk(1), mk(2)]; keep=lowest(12))
-        third = Node([:varphi_3 => ChargeBasis(10)]; keep=lowest(4))
+        third = Node([:phi_3 => ChargeBasis(10)]; keep=lowest(4))
         outer = Node([inner, third]; keep=lowest(10))
         sys3 = materialize(outer, spec3, θ3)
         Ein = materialized(sys3, inner).energies; Eth = materialized(sys3, third).energies
@@ -179,9 +179,9 @@ end
 @testset "term-list entry point" begin
     using KronFreeCircuits: circuit_terms, constant_term, modes, Coefficient, System
     θ = two_transmons_params(g=0.3); spec = load_spec(fixture("two_transmons.json"))
-    mk(i) = Node([Symbol("varphi_$i") => ChargeBasis(30)]; keep=lowest(8))
+    mk(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))
     top = Node([mk(1), mk(2)]; keep=lowest(20))
-    ts = filter(t -> !(:varphi_1 in modes(t) && :varphi_2 in modes(t)), circuit_terms(spec))
+    ts = filter(t -> !(:phi_1 in modes(t) && :phi_2 in modes(t)), circuit_terms(spec))
     @test length(ts) < length(circuit_terms(spec))
     c = constant_term(spec)
     sys = materialize(top, ts, θ; constant=c)
@@ -194,18 +194,18 @@ end
 end
 @testset "basis must match the mode type" begin
     spec = load_spec(fixture("transmon.json")); θ = (E_J=30.0, E_C=1.2, n_g=0.25)
-    leaf = Node([:varphi_1 => PhaseGrid(-π, π, 41)])
+    leaf = Node([:phi_1 => PhaseGrid(-π, π, 41)])
     err = try materialize(leaf, spec, θ); nothing catch e e end
-    @test err isa ArgumentError && occursin(":varphi_1", err.msg) && occursin(":c", err.msg) &&
+    @test err isa ArgumentError && occursin(":phi_1", err.msg) && occursin(":c", err.msg) &&
           occursin("PhaseGrid", err.msg)
     using KronFreeCircuits: circuit_terms, FockBasis
     ts = circuit_terms(spec)
-    @test_throws ArgumentError materialize(leaf, ts, θ; modetypes=Dict(:varphi_1 => :c))
-    @test_throws ArgumentError materialize(Node([:varphi_1 => ChargeBasis(5)]), ts, θ; modetypes=Dict(:varphi_1 => :e))
-    @test_throws ArgumentError materialize(Node([:varphi_1 => ChargeBasis(5)]), ts, θ; modetypes=Dict(:varphi_1 => :q))
-    @test materialize(Node([:varphi_1 => ChargeBasis(5)]; keep=lowest(2)), ts, θ; modetypes=Dict(:varphi_1 => :c)) isa KronFreeCircuits.System
+    @test_throws ArgumentError materialize(leaf, ts, θ; modetypes=Dict(:phi_1 => :c))
+    @test_throws ArgumentError materialize(Node([:phi_1 => ChargeBasis(5)]), ts, θ; modetypes=Dict(:phi_1 => :e))
+    @test_throws ArgumentError materialize(Node([:phi_1 => ChargeBasis(5)]), ts, θ; modetypes=Dict(:phi_1 => :q))
+    @test materialize(Node([:phi_1 => ChargeBasis(5)]; keep=lowest(2)), ts, θ; modetypes=Dict(:phi_1 => :c)) isa KronFreeCircuits.System
     flux = load_spec(fixture("fluxonium.json"))
-    @test_throws ArgumentError materialize(Node([:varphi_1 => ChargeBasis(5)]), flux, (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π))
+    @test_throws ArgumentError materialize(Node([:phi_1 => ChargeBasis(5)]), flux, (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π))
 end
 @testset "composite ports: untruncated hierarchy equals the flat spectrum" begin
     json = """
@@ -227,7 +227,7 @@ end
 end
 @testset "previous with a changed child kept count" begin
     θ = two_transmons_params(g=0.3); spec = load_spec(fixture("two_transmons.json"))
-    l1 = Node([:varphi_1 => ChargeBasis(10)]; keep=lowest(4)); l2 = Node([:varphi_2 => ChargeBasis(10)]; keep=lowest(4))
+    l1 = Node([:phi_1 => ChargeBasis(10)]; keep=lowest(4)); l2 = Node([:phi_2 => ChargeBasis(10)]; keep=lowest(4))
     top = Node([l1, l2]; keep=lowest(6))
     sys0 = materialize(top, spec, θ)
     l1.keep = lowest(5)                                           # the child's kept count changes
@@ -243,8 +243,8 @@ using KronFreeCircuits: positive_mask
 
 @testset "branch positive-sector phase at the dominant joint peak" begin
     spec = load_spec(fixture("two_transmons.json")); θ = two_transmons_params(g=0.3)
-    mk(i) = Node([Symbol("varphi_$i") => ChargeBasis(30)]; keep=lowest(8))
-    q1n, q2n = mk(1), mk(2); top = Node([q1n, q2n]; keep=lowest(20), ports=[(:varphi_1, nport())])
+    mk(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))
+    q1n, q2n = mk(1), mk(2); top = Node([q1n, q2n]; keep=lowest(20), ports=[(:phi_1, nport())])
     sys = materialize(top, spec, θ); q1, q2, t = materialized(sys, q1n), materialized(sys, q2n), materialized(sys, top)
     V = t.vectors; mask1 = positive_mask(ChargeBasis(30))
     for j in 1:20
@@ -259,10 +259,10 @@ using KronFreeCircuits: positive_mask
     # leaf peak amplitudes equal the vectors at the peaks
     @test q1.peak_amplitudes == q1.vectors[q1.peak_component, :]
     # ports and energies unchanged in modulus relative to a run with the old rule are not testable directly; check Hermiticity and spectrum
-    @test port(sys, :varphi_1, nport()) ≈ port(sys, :varphi_1, nport())'
+    @test port(sys, :phi_1, nport()) ≈ port(sys, :phi_1, nport())'
     # three-level tree: peak amplitudes of the outer node agree with a brute-force expansion through two levels
     spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
-    inner = Node([mk(1), mk(2)]; keep=lowest(12)); third = Node([:varphi_3 => ChargeBasis(10)]; keep=lowest(4))
+    inner = Node([mk(1), mk(2)]; keep=lowest(12)); third = Node([:phi_3 => ChargeBasis(10)]; keep=lowest(4))
     outer = Node([inner, third]; keep=lowest(10)); sys3 = materialize(outer, spec3, θ3)
     o, inn, th = materialized(sys3, outer), materialized(sys3, inner), materialized(sys3, third)
     l1, l2 = materialized(sys3, inner.children[1]), materialized(sys3, inner.children[2])
@@ -279,8 +279,8 @@ end
 
 @testset "mixed branch (node child and basis child): joint peak through the basis index" begin
     spec = load_spec(fixture("two_transmons.json")); θ = two_transmons_params(g=0.3)
-    q1n = Node([:varphi_1 => ChargeBasis(30)]; keep=lowest(8))
-    top = Node([q1n, :varphi_2 => ChargeBasis(10)]; keep=lowest(10))
+    q1n = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(8))
+    top = Node([q1n, :phi_2 => ChargeBasis(10)]; keep=lowest(10))
     sys = materialize(top, spec, θ); q1, t = materialized(sys, q1n), materialized(sys, top)
     W = kron(Matrix{ComplexF64}(I, 21, 21), q1.vectors)                           # top product basis -> full space
     function point(q)                                                              # a basis child's peak point is its index
@@ -300,14 +300,14 @@ end
     src = """
     {"format": "kronfree-spec", "version": 1, "units": "GHz",
      "parameters": ["E_J1", "E_C1", "n_g1", "E_J2", "E_C2", "E_L", "g"],
-     "modes": [{"name": "varphi_1", "type": "c"}, {"name": "varphi_2", "type": "e"}],
+     "modes": [{"name": "phi_1", "type": "c"}, {"name": "phi_2", "type": "e"}],
      "E_C": [["E_C1", "g/8"], ["g/8", "E_C2"]], "E_L": [["0", "0"], ["0", "E_L"]],
      "flux_linear": ["0", "0"], "n_g": ["n_g1", "0"],
      "cosines": [{"energy": "E_J1", "omega": [1, 0], "offset": "0"}, {"energy": "E_J2", "omega": [0, 1], "offset": "0"}]}
     """
     θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=2.0, E_C2=1.0, E_L=4.0, g=0.3)
-    grid = PhaseGrid(-10, 10, 101); q1n = Node([:varphi_1 => ChargeBasis(10)]; keep=lowest(4))
-    top = Node([q1n, :varphi_2 => grid]; keep=lowest(8))
+    grid = PhaseGrid(-10, 10, 101); q1n = Node([:phi_1 => ChargeBasis(10)]; keep=lowest(4))
+    top = Node([q1n, :phi_2 => grid]; keep=lowest(8))
     sys = @test_logs min_level=Base.CoreLogging.Warn materialize(top, KronFreeCircuits.parse_spec(src), θ)   # no edge or hybridization warning
     q1, t = materialized(sys, q1n), materialized(sys, top)
     W = kron(Matrix{ComplexF64}(I, 101, 101), q1.vectors)                         # top product basis -> full space
@@ -349,20 +349,20 @@ end
     matvecs = Int[]
     cb = info -> (push!(matvecs, info.n_matvec); info)
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
-    tree() = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))];
+    tree() = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))];
                   solver=LOBPCG(tol=1e-10, callback=cb), compute=6, keep=lowest(6))
     Random.seed!(2)
     s1 = materialize(tree(), spec, θ); cold = last(matvecs); empty!(matvecs)
     s2 = materialize(tree(), spec, two_transmons_params(; g=0.101); previous=s1); warm = last(matvecs)
     @test warm < cold
-    @test energies(s2) ≈ energies(materialize(Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))]; solver=Dense(), keep=lowest(6)), spec, two_transmons_params(; g=0.101))) atol=1e-7
+    @test energies(s2) ≈ energies(materialize(Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))]; solver=Dense(), keep=lowest(6)), spec, two_transmons_params(; g=0.101))) atol=1e-7
     check_eigenpairs(KronFreeCircuits.operator(s2), energies(s2), eigenvectors(s2); tol=1e-9)
 end
 
 @testset "warm start: unchanged Hamiltonian, partial block, exact seeds" begin
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
     matvecs = Int[]; cb = info -> push!(matvecs, info.n_matvec)   # returns a Vector, not info: must be tolerated
-    leaves() = [Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))]
+    leaves() = [Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))]
     tree(; keep) = Node(leaves(); solver=LOBPCG(tol=1e-10, callback=cb), compute=8, keep=keep)
     Random.seed!(4)
     s1 = materialize(tree(; keep=lowest(8)), spec, θ); cold = last(matvecs); empty!(matvecs)
@@ -384,7 +384,7 @@ end
     levels(ng) = sort(4EC .* (nv .- ng) .^ 2)                  # oracle: the sorted diagonal (the root constant included)
     charge(k) = (v = zeros(ComplexF64, N); v[k+ncut+1] = 1; v)
     P01 = charge(0) * charge(0)' + charge(1) * charge(1)'
-    leaf(m; solver=LOBPCG(tol=1e-10)) = Node([:varphi_1 => ChargeBasis(ncut)]; solver=solver, compute=m, keep=lowest(m))
+    leaf(m; solver=LOBPCG(tol=1e-10)) = Node([:phi_1 => ChargeBasis(ncut)]; solver=solver, compute=m, keep=lowest(m))
     sweep = (0.25, 0.5 - 1e-6, 0.5, 0.5 + 1e-6, 0.75)
     Random.seed!(61)
     # E_J = 0: each sweep point is warm-started from the previous one.  After the crossing the old
@@ -421,7 +421,7 @@ end
     src = """
     {"format": "kronfree-spec", "version": 1, "units": "GHz",
      "parameters": ["E_C", "E_2", "n_g"],
-     "modes": [{"name": "varphi_1", "type": "c"}],
+     "modes": [{"name": "phi_1", "type": "c"}],
      "E_C": [["E_C"]], "E_L": [["0"]], "flux_linear": ["0"], "n_g": ["n_g"],
      "cosines": [{"energy": "E_2", "omega": [2], "offset": "0"}]}
     """
@@ -439,13 +439,13 @@ end
     # the warm-start block is confined to the even sector, and the guards must supply the odd one.
     A = oracle(0.2); F = eigen(A)
     evidx = findall(j -> sum(abs2, F.vectors[ev, j]) > 0.5, 1:10)[1:m]
-    prev = materialize(Node([:varphi_1 => ChargeBasis(ncut)]; solver=Dense(), compute=10, keep=indices(evidx)), spec, θ(0.2))
+    prev = materialize(Node([:phi_1 => ChargeBasis(ncut)]; solver=Dense(), compute=10, keep=indices(evidx)), spec, θ(0.2))
     @test all(j -> sum(abs2, eigenvectors(prev)[.!ev, j]) < 1e-20, 1:m)        # the seed is confined
     Random.seed!(62)
     for ng in (0.5, 0.2)
         A = oracle(ng); F = eigen(A)
         Esec = sort([eigvals(Hermitian(A[ev, ev])); eigvals(Hermitian(A[.!ev, .!ev]))])   # sectors separately, merged
-        sys = materialize(Node([:varphi_1 => ChargeBasis(ncut)]; solver=LOBPCG(tol=1e-10), compute=m, keep=lowest(m)),
+        sys = materialize(Node([:phi_1 => ChargeBasis(ncut)]; solver=LOBPCG(tol=1e-10), compute=m, keep=lowest(m)),
                           spec, θ(ng); previous=prev)
         E, V = energies(sys), eigenvectors(sys)
         @test E ≈ Esec[1:m] atol=1e-8
@@ -510,8 +510,8 @@ end
     using KronFreeCircuits: constant_term
     spec = load_spec(fixture("two_transmons.json")); θ = two_transmons_params(; g=4.0)   # strong coupling, n_g1 ≠ 0
     c = real(constant_term(spec)(θ))
-    flat = materialize(Node([:varphi_1 => ChargeBasis(8), :varphi_2 => ChargeBasis(8)]; keep=lowest(4)), spec, θ)   # primitive space
-    leaves(k) = [Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(k)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(k))]
+    flat = materialize(Node([:phi_1 => ChargeBasis(8), :phi_2 => ChargeBasis(8)]; keep=lowest(4)), spec, θ)         # primitive space
+    leaves(k) = [Node([:phi_1 => ChargeBasis(8)]; keep=lowest(k)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(k))]
     Random.seed!(64)
     errs = Float64[]
     for k in (5, 8)
@@ -521,7 +521,7 @@ end
         @test energies(sl) ≈ energies(sd) atol=1e-8          # same projected Hamiltonian: no solver error
         q1, q2 = materialized(sl, tl.children[1]), materialized(sl, tl.children[2])
         Hprod = kron(I(k), Diagonal(q1.energies)) + kron(Diagonal(q2.energies), I(k)) +
-                θ.g * kron(q2.ports[(:varphi_2, nport())], q1.ports[(:varphi_1, nport())])   # explicit projection
+                θ.g * kron(q2.ports[(:phi_2, nport())], q1.ports[(:phi_1, nport())])         # explicit projection
         @test energies(sl) ≈ eigvals(Hermitian(Hprod))[1:4] .+ c atol=1e-8
         check_eigenpairs(KronFreeCircuits.operator(sl), energies(sl), eigenvectors(sl); tol=1e-9)
         push!(errs, maximum(abs.(energies(sl) .- energies(flat))))
@@ -534,7 +534,7 @@ end
     using KronFreeCircuits: indices, follow, _initial_block
     spec = load_spec(fixture("two_transmons.json"))
     θ1, θ2 = two_transmons_params(; g=0.1), two_transmons_params(; g=0.101)
-    leaves() = [Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))]
+    leaves() = [Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))]
     tree(compute, keep) = Node(leaves(); solver=LOBPCG(tol=1e-10), compute=compute, keep=keep)
     dense(θ, k) = energies(materialize(Node(leaves(); solver=Dense(), keep=lowest(k)), spec, θ))
     valid(sys) = check_eigenpairs(KronFreeCircuits.operator(sys), energies(sys), eigenvectors(sys); tol=1e-9)
@@ -569,39 +569,39 @@ end
     @test energies(s_down) ≈ dense(θ1, 3) atol=1e-8
     valid(s_down)
     # a previous whose shape differs at this node: no initial block, a cold start, accepted
-    small = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(5)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))];
+    small = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(5)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))];
                  solver=LOBPCG(tol=1e-10), compute=4, keep=lowest(4))
     s_c = materialize(small, spec, θ2; previous=s_r)
     @test materialized(s_c, small).dims == [5, 6]
-    @test energies(s_c) ≈ energies(materialize(Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(5)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))];
+    @test energies(s_c) ≈ energies(materialize(Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(5)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))];
                                                     solver=Dense(), keep=lowest(4)), spec, θ2)) atol=1e-8
     valid(s_c)
 end
 
 @testset "follow across a permuted child kept order" begin
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
-    leaf1(order) = Node([:varphi_1 => ChargeBasis(8)]; keep=indices(order))
-    leaf2 = Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(4))
-    top(order) = Node([leaf1(order), leaf2]; solver=Dense(), compute=8, keep=follow(), ports=[(:varphi_1, nport())])
-    s1 = materialize(Node([leaf1([1, 2, 3, 4]), leaf2]; solver=Dense(), keep=lowest(8), ports=[(:varphi_1, nport())]), spec, θ)
+    leaf1(order) = Node([:phi_1 => ChargeBasis(8)]; keep=indices(order))
+    leaf2 = Node([:phi_2 => ChargeBasis(8)]; keep=lowest(4))
+    top(order) = Node([leaf1(order), leaf2]; solver=Dense(), compute=8, keep=follow(), ports=[(:phi_1, nport())])
+    s1 = materialize(Node([leaf1([1, 2, 3, 4]), leaf2]; solver=Dense(), keep=lowest(8), ports=[(:phi_1, nport())]), spec, θ)
     s2 = materialize(top([2, 1, 4, 3]), spec, θ; previous=s1)
     @test energies(s2) ≈ energies(s1)                      # same physical states, same order
-    @test port(s2, :varphi_1, nport()) ≈ port(s1, :varphi_1, nport()) atol=1e-10   # :follow phases agree physically
+    @test port(s2, :phi_1, nport()) ≈ port(s1, :phi_1, nport()) atol=1e-10         # :follow phases agree physically
 end
 @testset "T1: follow through a permuted grandchild and two changed children (three levels)" begin
     using KronFreeCircuits: indices, follow, _child_overlap
     spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
-    l1(order) = Node([:varphi_1 => ChargeBasis(8)]; keep=indices(order))
-    l2 = Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(4))
+    l1(order) = Node([:phi_1 => ChargeBasis(8)]; keep=indices(order))
+    l2 = Node([:phi_2 => ChargeBasis(8)]; keep=lowest(4))
     inner(o1, oi) = Node([l1(o1), l2]; keep=indices(oi))
-    third(o3) = Node([:varphi_3 => ChargeBasis(6)]; keep=indices(o3))
-    s1 = materialize(Node([inner(1:4, 1:10), third(1:3)]; keep=lowest(8), ports=[(:varphi_1, nport())]), spec3, θ3)
+    third(o3) = Node([:phi_3 => ChargeBasis(6)]; keep=indices(o3))
+    s1 = materialize(Node([inner(1:4, 1:10), third(1:3)]; keep=lowest(8), ports=[(:phi_1, nport())]), spec3, θ3)
     # the inner node's kept order and its child's change, and the third mode's: a depth-2 and a depth-1 child at once
     outer = Node([inner([2, 1, 4, 3], [3, 1, 2, 5, 4, 6, 7, 10, 8, 9]), third([2, 3, 1])];
-                 solver=Dense(), compute=8, keep=follow(), ports=[(:varphi_1, nport())])
+                 solver=Dense(), compute=8, keep=follow(), ports=[(:phi_1, nport())])
     s2 = materialize(outer, spec3, θ3; previous=s1)
     @test energies(s2) ≈ energies(s1)
-    @test port(s2, :varphi_1, nport()) ≈ port(s1, :varphi_1, nport()) atol=1e-10
+    @test port(s2, :phi_1, nport()) ≈ port(s1, :phi_1, nport()) atol=1e-10
     # explicit primitive-space states, axis 1 fastest: the same physical states with the same phases
     function primitive(sys)
         o = sys.root; inn, th = o.children; q1, q2 = inn.children
@@ -613,16 +613,16 @@ end
 @testset "T2: follow with a changed primitive basis of equal dimension is rejected" begin
     spec = load_spec(fixture("fluxonium.json")); θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
     g1, g2 = PhaseGrid(-10π, 10π, 201), PhaseGrid(-9π, 9π, 201)
-    s0 = materialize(Node([:varphi_1 => g1]; keep=lowest(4)), spec, θ)
-    err = try materialize(Node([:varphi_1 => g2]; keep=lowest(4), phase=:follow), spec, θ; previous=s0); nothing catch e e end
+    s0 = materialize(Node([:phi_1 => g1]; keep=lowest(4)), spec, θ)
+    err = try materialize(Node([:phi_1 => g2]; keep=lowest(4), phase=:follow), spec, θ; previous=s0); nothing catch e e end
     @test err isa ArgumentError && occursin("not implemented", err.msg)
-    @test_throws ArgumentError materialize(Node([:varphi_1 => g2]; keep=KronFreeCircuits.follow()), spec, θ; previous=s0)
+    @test_throws ArgumentError materialize(Node([:phi_1 => g2]; keep=KronFreeCircuits.follow()), spec, θ; previous=s0)
     # a node that does not use the previous solution ignores the changed basis
-    @test materialize(Node([:varphi_1 => g2]; keep=lowest(4)), spec, θ; previous=s0) isa KronFreeCircuits.System
+    @test materialize(Node([:phi_1 => g2]; keep=lowest(4)), spec, θ; previous=s0) isa KronFreeCircuits.System
     # at a branch: the basis of a grandchild changed under a follow node
     spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(; g=0.1)
-    top(b) = Node([Node([:varphi_1 => b]; keep=lowest(3)), Node([:varphi_2 => ChargeBasis(6)]; keep=lowest(3))]; keep=KronFreeCircuits.follow())
-    t0 = materialize(Node([Node([:varphi_1 => ChargeBasis(6)]; keep=lowest(3)), Node([:varphi_2 => ChargeBasis(6)]; keep=lowest(3))]; keep=lowest(4)), spec2, θ2)
+    top(b) = Node([Node([:phi_1 => b]; keep=lowest(3)), Node([:phi_2 => ChargeBasis(6)]; keep=lowest(3))]; keep=KronFreeCircuits.follow())
+    t0 = materialize(Node([Node([:phi_1 => ChargeBasis(6)]; keep=lowest(3)), Node([:phi_2 => ChargeBasis(6)]; keep=lowest(3))]; keep=lowest(4)), spec2, θ2)
     @test_throws ArgumentError materialize(top(ChargeBasis(7)), spec2, θ2; previous=t0)   # child dims differ: restricted contract
 end
 @testset "F5: sweep through a resonance: fine steps, one jump, a step landing on it" begin
@@ -631,7 +631,7 @@ end
     terms, c = circuit_terms(spec), constant_term(spec)          # expanded once: the term-list form is cheap per point
     mat(tree, θ; kw...) = materialize(tree, terms, θ; constant=c, kw...)
     θ(EJ1) = (two_transmons_params(; g)..., E_J1=EJ1)
-    l1 = Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(4)); l2 = Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(4))
+    l1 = Node([:phi_1 => ChargeBasis(8)]; keep=lowest(4)); l2 = Node([:phi_2 => ChargeBasis(8)]; keep=lowest(4))
     ftop(mo) = Node([l1, l2]; solver=Dense(), compute=6, keep=follow(; minoverlap=mo))
     # the bare resonance ω1(E_J1) = ω2, by bisection on the leaves' own excitation energies
     function detuning(EJ)
@@ -649,7 +649,7 @@ end
     function allstates(sys)      # every top eigenstate, from an explicitly assembled product-basis matrix
         q1, q2 = sys.root.children
         H = kron(I(4), Diagonal(q1.energies)) + kron(Diagonal(q2.energies), I(4)) +
-            g * kron(q2.ports[(:varphi_2, nport())], q1.ports[(:varphi_1, nport())])
+            g * kron(q2.ports[(:phi_2, nport())], q1.ports[(:phi_1, nport())])
         return full(sys) * eigen(Hermitian(H)).vectors
     end
     # Physical overlaps of the previous kept states with every current eigenstate.  Each kept state is
@@ -764,8 +764,8 @@ end
 
 @testset "Auto: the default tree resolves to Dense and gives the same numbers" begin
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
-    t_auto = Node([Node([:varphi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; keep=lowest(6))]; keep=lowest(6))
-    t_dense = Node([Node([:varphi_1 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6)), Node([:varphi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6))]; solver=Dense(), keep=lowest(6))
+    t_auto = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))]; keep=lowest(6))
+    t_dense = Node([Node([:phi_1 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6))]; solver=Dense(), keep=lowest(6))
     @test energies(materialize(t_auto, spec, θ)) == energies(materialize(t_dense, spec, θ))
     @test_throws ArgumentError materialize(Node([:theta => ChargeBasis(15), :phi => PhaseGrid(-6π, 6π, 301; order=8)]; compute=0, keep=lowest(10)), load_spec(fixture("zero_pi.json")), zero_pi_params())   # Auto → ShiftInvert needs compute > 0
 end
@@ -773,7 +773,7 @@ end
 @testset "Auto above the cutoff: a branch resolves to LOBPCG, and operator(sys) is built for it" begin
     using KronFreeCircuits: operator, _block_capacity
     θ = two_transmons_params(; g=0.1); spec = load_spec(fixture("two_transmons.json"))
-    leaves(s) = [Node([:varphi_1 => ChargeBasis(8)]; solver=s), Node([:varphi_2 => ChargeBasis(8)]; solver=s)]   # 17 each, all kept
+    leaves(s) = [Node([:phi_1 => ChargeBasis(8)]; solver=s), Node([:phi_2 => ChargeBasis(8)]; solver=s)]         # 17 each, all kept
     a = Auto(dense_cutoff=100)                                                            # leaves 17 ≤ 100: Dense; branch 289: LOBPCG
     s_auto = materialize(Node(leaves(a); solver=a, compute=6, keep=lowest(6)), spec, θ)
     s_dense = materialize(Node(leaves(Dense()); solver=Dense(), compute=6, keep=lowest(6)), spec, θ)
@@ -784,8 +784,8 @@ end
 end
 
 @testset "real leaves: Float64 throughout and equal to the complex path" begin
-    cases = [(load_spec(fixture("transmon.json")), [:varphi_1 => ChargeBasis(15)], (E_J=20.0, E_C=1.0, n_g=0.3), [(:varphi_1, nport())]),
-             (load_spec(fixture("fluxonium.json")), [:varphi_1 => PhaseGrid(-6π, 6π, 151; order=8)], (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π), [(:varphi_1, nport()), (:varphi_1, phiport()), (:varphi_1, expiphi(1))]),
+    cases = [(load_spec(fixture("transmon.json")), [:phi_1 => ChargeBasis(15)], (E_J=20.0, E_C=1.0, n_g=0.3), [(:phi_1, nport())]),
+             (load_spec(fixture("fluxonium.json")), [:phi_1 => PhaseGrid(-6π, 6π, 151; order=8)], (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π), [(:phi_1, nport()), (:phi_1, phiport()), (:phi_1, expiphi(1))]),
              (load_spec(fixture("zero_pi.json")), [:theta => ChargeBasis(6), :phi => PhaseGrid(-6π, 6π, 101; order=6)], zero_pi_params(), [(:theta, nport()), (:phi, nport())])]
     quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())               # the small zero-pi grid warns on edge support
     for (spec, ch, θ, ps) in cases
@@ -828,20 +828,20 @@ end
     @test d isa Vector{Pair{Tuple,Float64}} && !isempty(d)
     # the PhaseGrid edge-support warning still fires on a too-small real leaf
     fl = load_spec(fixture("fluxonium.json")); θf = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
-    small = @test_logs (:warn, r"PhaseGrid on mode :varphi_1 is too small") materialize(Node([:varphi_1 => PhaseGrid(-2, 2, 41)]; keep=lowest(6)), fl, θf)
+    small = @test_logs (:warn, r"PhaseGrid on mode :phi_1 is too small") materialize(Node([:phi_1 => PhaseGrid(-2, 2, 41)]; keep=lowest(6)), fl, θf)
     @test arithmetic(small) === :real
     # charge_port on a ChargeBasis mode of a real leaf is real; on a PhaseGrid mode it is imaginary
-    tr = materialize(Node([:varphi_1 => ChargeBasis(15)]; solver=Dense(), keep=lowest(6), ports=[(:varphi_1, nport())]), load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3))
-    Q = charge_port(tr, :varphi_1)
+    tr = materialize(Node([:phi_1 => ChargeBasis(15)]; solver=Dense(), keep=lowest(6), ports=[(:phi_1, nport())]), load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3))
+    Q = charge_port(tr, :phi_1)
     @test Q isa Matrix{Float64}
-    @test Q ≈ port(tr, :varphi_1, nport()) atol=1e-12
+    @test Q ≈ port(tr, :phi_1, nport()) atol=1e-12
     @test charge_port(sr, :phi) isa Matrix{ComplexF64} && all(iszero, real(charge_port(sr, :phi)))
 end
 
 @testset "warm start across arithmetics: real into complex converted, complex into real dropped" begin
     using KronFreeCircuits: LOBPCG, _initial_block
     spec = load_spec(fixture("fluxonium.json")); θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
-    leaf(ar) = Node([:varphi_1 => PhaseGrid(-10π, 10π, 201)]; solver=LOBPCG(tol=1e-11), compute=6, keep=lowest(6), arithmetic=ar)
+    leaf(ar) = Node([:phi_1 => PhaseGrid(-10π, 10π, 201)]; solver=LOBPCG(tol=1e-11), compute=6, keep=lowest(6), arithmetic=ar)
     sr, sc = materialize(leaf(:auto), spec, θ), materialize(leaf(:complex), spec, θ)
     @test _initial_block(sc.root, sc.root.dims, 6, Float64) === nothing                    # complex into real: a cold start
     X = _initial_block(sr.root, sr.root.dims, 6, ComplexF64)
@@ -854,9 +854,9 @@ end
     using KronFreeCircuits: LOBPCG, follow
     spec = load_spec(fixture("two_transmons.json"))
     function tree(ar; top=Dense(), keep=lowest(6), topar=ar)
-        l1 = Node([:varphi_1 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6), arithmetic=ar)
-        l2 = Node([:varphi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6), arithmetic=ar)
-        return Node([l1, l2]; solver=top, compute=8, keep=keep, ports=[(:varphi_1, nport()), (:varphi_2, expiphi(1))], arithmetic=topar)
+        l1 = Node([:phi_1 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6), arithmetic=ar)
+        l2 = Node([:phi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6), arithmetic=ar)
+        return Node([l1, l2]; solver=top, compute=8, keep=keep, ports=[(:phi_1, nport()), (:phi_2, expiphi(1))], arithmetic=topar)
     end
     θ0, θ1 = two_transmons_params(; g=0.1), two_transmons_params(; g=0.12)
     # a previous solution feeds the LOBPCG warm start, and the follow rule through the real leaves' overlaps;
@@ -867,11 +867,11 @@ end
         sr, sc = materialize(tr, spec, θ1; previous=sr0), materialize(tc, spec, θ1; previous=sc0)
         @test arithmetic(sr, tr.children[1]) === :real && arithmetic(sr, tr.children[2]) === :real
         @test arithmetic(sr) === (topar === :auto ? :real : :complex)
-        @test eltype(port(sr, :varphi_1, nport(), tr.children[1])) === Float64
+        @test eltype(port(sr, :phi_1, nport(), tr.children[1])) === Float64
         @test energies(sr) ≈ energies(sc) atol=1e-9
         # the branch phase rule does not depend on the children's phases, so the physical states agree exactly
         @test _primitive(sr.root) ≈ _primitive(sc.root) atol=1e-8
-        for (m, p) in ((:varphi_1, nport()), (:varphi_2, expiphi(1)))
+        for (m, p) in ((:phi_1, nport()), (:phi_2, expiphi(1)))
             @test port(sr, m, p) ≈ port(sc, m, p) atol=1e-8
         end
     end
@@ -923,17 +923,17 @@ end
 @testset "a node's stored element type is its classification's" begin
     using KronFreeCircuits: MaterializedNode, _check_eltype
     spec = load_spec(fixture("transmon.json")); θ = (E_J=20.0, E_C=1.0, n_g=0.3)
-    s = materialize(Node([:varphi_1 => ChargeBasis(6)]; solver=Dense(), keep=lowest(3)), spec, θ)
+    s = materialize(Node([:phi_1 => ChargeBasis(6)]; solver=Dense(), keep=lowest(3)), spec, θ)
     mn = s.root
     @test _check_eltype(mn.node, true, mn.vectors, mn.peak_amplitudes) === Float64
     @test_throws ErrorException _check_eltype(mn.node, false, mn.vectors, mn.peak_amplitudes)    # a real leak into a complex node
     @test_throws ErrorException _check_eltype(mn.node, true, complex(mn.vectors), mn.peak_amplitudes)
     leaves = KronFreeCircuits._mode_leaves(mn.node)
-    key = (:varphi_1, nport())                                  # a ChargeBasis n is a real-character port
+    key = (:phi_1, nport())                                     # a ChargeBasis n is a real-character port
     none = Dict{KronFreeCircuits._FactorKey,KronFreeCircuits.NodeMatrix}()
     @test _check_eltype(mn.node, true, mn.vectors, mn.peak_amplitudes, Dict(key => zeros(2, 2)), none, leaves) === Float64
     @test_throws ErrorException _check_eltype(mn.node, true, mn.vectors, mn.peak_amplitudes, Dict(key => zeros(ComplexF64, 2, 2)), none, leaves)
-    jkey = [(:varphi_1, nport()), (:varphi_1, n2port())]       # a stand-in joint key: real ⊗ real is real-character
+    jkey = [(:phi_1, nport()), (:phi_1, n2port())]             # a stand-in joint key: real ⊗ real is real-character
     @test _check_eltype(mn.node, true, mn.vectors, mn.peak_amplitudes, Dict(key => zeros(2, 2)), Dict(jkey => zeros(2, 2)), leaves) === Float64
     @test_throws ErrorException _check_eltype(mn.node, true, mn.vectors, mn.peak_amplitudes, Dict(key => zeros(2, 2)),
                                               Dict(jkey => zeros(ComplexF64, 2, 2)), leaves)

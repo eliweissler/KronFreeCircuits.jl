@@ -63,7 +63,7 @@ end
     b = K._second_order_pass(sys, routed, :g23, :n_g2, fλ, fx, res; parts, records=Any[])
     @test a.energies ≈ b.energies rtol=1e-12 atol=1e-12
     @test a.vectors ≈ b.vectors rtol=1e-12 atol=1e-12
-    @test a.ports[(:varphi_1, nport())] ≈ b.ports[(:varphi_1, nport())] rtol=1e-12 atol=1e-12
+    @test a.ports[(:phi_1, nport())] ≈ b.ports[(:phi_1, nport())] rtol=1e-12 atol=1e-12
 end
 
 @testset "a mixed derivative for dephasing; the two-parameter API" begin
