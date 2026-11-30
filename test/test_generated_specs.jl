@@ -128,7 +128,7 @@ end
     gen, hand = load_spec(generated("fluxonium")), load_spec(fixture("fluxonium.json"))
     @test Set(gen.parameters) == Set(hand.parameters)
     # Convention: circuit-quantization omits the flux-only inductive energy E_L varphi_ext^2/2 of
-    # (1/2) E_L (varphi + varphi_ext)^2 (spec-format.md, "Complete example"); the hand fixture keeps it.
+    # (1/2) E_L (varphi + varphi_ext)^2 (to_spec writes constant = 0); the hand fixture keeps it.
     Δ(θ) = θ.E_L * θ.varphi_ext^2 / 2
     rng = MersenneTwister(64)
     pt() = (E_J=u(rng, 2, 10), E_C=u(rng, 0.5, 2), E_L=u(rng, 0.5, 1.5), varphi_ext=u(rng, -π, π))
@@ -311,7 +311,7 @@ end
 end
 
 @testset "n_g on a noncompact mode is accepted and expanded" begin
-    # The format keeps voltage-source offsets in n_g on any mode (spec-format.md); none of the generated circuits has a
+    # The format keeps voltage-source offsets in n_g, one entry per mode (circuit-quantization's exporting page); none of the generated circuits has a
     # source, so check the loader on the generated fluxonium with n_g = a on its extended mode: parse_spec accepts it,
     # and 4 E_C (n - a)^2 is unitarily equivalent to 4 E_C n^2 (n -> n + a is e^{i a varphi} on a noncompact mode).
     d = JSON3.read(read(generated("fluxonium"), String), Dict{String,Any})

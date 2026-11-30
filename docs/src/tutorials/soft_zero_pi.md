@@ -13,6 +13,7 @@ This [circuit-quantization](https://github.com/eliweissler/circuit-quantization)
 import sympy as sym
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
+from circuit_quantization.loops import default_tree
 
 # Parameters as in the paper: E_C^theta, E_C^phi, E_J, E_L (GHz), junction asymmetry dE_J, external flux.
 ECt, ECp, EJ, EL = sym.symbols("E_Ctheta E_Cphi E_J E_L", positive=True)
@@ -33,7 +34,7 @@ circuit = Circuit([
 # The ring J1 L1 J2 L2 (closed by L2) carries the external flux; the capacitive loops carry none.
 fluxes = {name: 0 for name in Loops.from_circuit(circuit).names}
 fluxes["L2"] = cq.phase_to_weber(-vx)
-loops = Loops.from_tree(circuit, cq.default_tree(circuit), fluxes)
+loops = Loops.from_tree(circuit, default_tree(circuit), fluxes)
 
 # Columns theta, phi, zeta, Sigma of the node fluxes; Sigma is cyclic in this floating circuit.
 s = 1 / sym.sqrt(2)

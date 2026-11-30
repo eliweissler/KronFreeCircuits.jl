@@ -20,12 +20,12 @@ The CUDA and Python tiers need a GPU and circuit-quantization, so they run local
 Run the slow tier before merging.
 A named-file run skips the testsets gated inside those files unless `KRONFREE_SLOW_TESTS=1` is also set.
 
-The Python tier tests the circuit-quantization interface and has its own environment, `test/python`; it needs the Python environment of "Defining circuits from Julia" (with circuit-quantization at commit `c8c8714` or later) and is never included by `Pkg.test()`.
+The Python tier tests the circuit-quantization interface and has its own environment, `test/python`; it needs the Python environment of "Defining circuits from Julia" (with circuit-quantization 0.1.0 or later) and is never included by `Pkg.test()`.
 Set the two environment variables for the `Pkg.instantiate()` too: precompiling the extension without them can make CondaPkg install a Python of its own.
 
 ```bash
-JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE=/path/to/env/bin/python julia --project=test/python -e 'using Pkg; Pkg.instantiate()'
-JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE=/path/to/env/bin/python julia --project=test/python test/python/runtests.jl
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE=~/.venvs/cq/bin/python julia --project=test/python -e 'using Pkg; Pkg.instantiate()'
+JULIA_CONDAPKG_BACKEND=Null JULIA_PYTHONCALL_EXE=~/.venvs/cq/bin/python julia --project=test/python test/python/runtests.jl
 ```
 
 The default tier checks that the package itself stays free of Python: no file under `src/` loads or calls PythonCall, and the extension is not loaded.

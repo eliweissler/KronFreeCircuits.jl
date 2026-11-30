@@ -18,9 +18,9 @@ the Python test tier (test/python/circuits.jl) imports the module to rebuild the
 
 What the script adds to circuit_quantization.to_spec's output (mode names are
 passed as to_spec's mode_names, the hand fixture's labels):
-- `_generator.commit`, `.dirty`, `.script`: the circuit-quantization git commit,
-  whether its tracked files had local changes, and this script, next to the
-  `version` to_spec records;
+- `_generator.script`: this script, next to the `version` to_spec records; and,
+  when circuit-quantization is imported from a git checkout, `_generator.commit`
+  and `.dirty`: its commit and whether its tracked files had local changes;
 - `_comment`: the circuit, coordinates, flux gauge and parameter mapping.
 Every file is re-validated with circuit_quantization.load_spec before writing.
 
@@ -47,6 +47,7 @@ import sympy as sym
 
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
+from circuit_quantization.loops import default_tree
 
 OUT = Path(__file__).resolve().parent / "generated"
 CQ_DIR = Path(cq.__file__).resolve().parents[2]
@@ -57,6 +58,9 @@ S2 = sym.sqrt(2)
 
 
 def cq_commit():
+    """(commit, dirty) of the circuit-quantization git checkout, or None for an installed package."""
+    if not (CQ_DIR / ".git").exists():
+        return None
     git = ["git", "-C", str(CQ_DIR)]
     commit = subprocess.run(git + ["rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     # Tracked files only: circuit-quantization keeps untracked notebooks and notes, so an uncommitted *new*
@@ -78,9 +82,9 @@ class Fixture(NamedTuple):
 def save(name, res, mode_names, comment, subs=None):
     """Export res like save_spec with the given mode names, record provenance, validate, write."""
     data = cq.to_spec(res, subs=subs, mode_names=mode_names)
-    commit, dirty = cq_commit()
-    data["_generator"]["commit"] = commit
-    data["_generator"]["dirty"] = dirty
+    checkout = cq_commit()
+    if checkout is not None:
+        data["_generator"]["commit"], data["_generator"]["dirty"] = checkout
     data["_generator"]["script"] = "test/fixtures/generate_specs.py"
     data["_comment"] = comment
     cq.load_spec(data)
@@ -180,7 +184,7 @@ def fluxonium():
     circuit = Circuit([Branch("J", 1, 0, C=cq.ghz_to_farad(EC), EJ=EJ),
                        Branch("L", 1, 0, L=cq.ghz_to_henry(EL))], ground=0)
     # One loop, closed by L: +L -J; its flux phase_to_weber(varphi_ext) sits on L (irrotational B).
-    loops = Loops.from_tree(circuit, cq.default_tree(circuit), {"L": cq.phase_to_weber(vx)})
+    loops = Loops.from_tree(circuit, default_tree(circuit), {"L": cq.phase_to_weber(vx)})
     res = quantize(circuit, loops, sym.Matrix([[1]]), ("e",))
     return Fixture("fluxonium", res, ["phi_1"], [
         "README fluxonium: junction J and inductor L from node 1 to ground, C = ghz_to_farad(E_C), L = ghz_to_henry(E_L), EJ = E_J.",
@@ -228,7 +232,7 @@ def ring_loops(circuit, fluxes):
         assert default.branch_dict[name] == {f"L{q}b": 1, f"J{q}a": 1, f"J{q}b": 1, f"L{q}a": 1}, default.branch_dict[name]
         flux[name] = cq.phase_to_weber(-vx)
         rings[name] = {f"J{q}a": sym.Rational(1, 2), f"J{q}b": sym.Rational(1, 2)}
-    return Loops.from_tree(circuit, cq.default_tree(circuit), flux), rings
+    return Loops.from_tree(circuit, default_tree(circuit), flux), rings
 
 
 def quantize_junction_gauge(circuit, loops, rings, Z, types):
@@ -422,7 +426,7 @@ def soft_zero_pi():
     # The ring J1 L1 J2 L2 (closed by L2) carries the external flux; the capacitive loops carry none.
     fluxes = {name: 0 for name in Loops.from_circuit(circuit).names}
     fluxes["L2"] = cq.phase_to_weber(-vx)
-    loops = Loops.from_tree(circuit, cq.default_tree(circuit), fluxes)
+    loops = Loops.from_tree(circuit, default_tree(circuit), fluxes)
 
     # Columns theta, phi, zeta, Sigma of the node fluxes; Sigma is cyclic in this floating circuit.
     s = 1 / sym.sqrt(2)
@@ -466,7 +470,7 @@ def two_soft_zero_pi():
     fluxes = {name: 0 for name in Loops.from_circuit(circuit).names}
     for q in (1, 2):
         fluxes[f"L{q}b"] = cq.phase_to_weber(-sym.Symbol(f"varphi_ext{q}", real=True))
-    loops = Loops.from_tree(circuit, cq.default_tree(circuit), fluxes)
+    loops = Loops.from_tree(circuit, default_tree(circuit), fluxes)
 
     # Columns theta1, phi1, theta2, phi2, zeta1, zeta2 of the ten node fluxes, then the non-dynamical
     # directions: Sigma1 - Sigma2, the two coupler-island combinations and the sum of all nodes (all free).

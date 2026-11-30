@@ -31,8 +31,8 @@ Run from the repository root, only after regenerating the committed files:
 Python is never a test-time dependency of KronFreeCircuits.
 
 Prints `OK <file>` per file; exits nonzero on the first exception.
-The format authority is "Python interface and Julia handoff" in
-~/src/circuit-quantization/docs/spec-format.md.
+circuit-quantization's exporting page lists the format's main fields:
+https://circuit-quantization.readthedocs.io/en/latest/exporting.html
 """
 
 import json

@@ -22,6 +22,7 @@ import sympy as sym
 
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
+from circuit_quantization.loops import default_tree
 
 HERE = Path(__file__).resolve().parent
 (HERE / "specs").mkdir(exist_ok=True)
@@ -53,7 +54,7 @@ def quantized(ground):
     ring = next(n for n in default.names if {"J", "L13", "L23"} <= set(default.branch_dict[n]))
     flux = {n: 0 for n in default.names}
     flux[ring] = cq.phase_to_weber(vx)
-    loops = Loops.from_tree(circuit, cq.default_tree(circuit), flux)
+    loops = Loops.from_tree(circuit, default_tree(circuit), flux)
     types = ("h", "e", "fr" if ground else "cy")       # varphi1 has no junction (harmonic); varphi2 carries it
     return quantize(circuit, loops, Z, types)
 

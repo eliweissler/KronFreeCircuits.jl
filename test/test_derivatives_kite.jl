@@ -24,7 +24,7 @@ ksolve(root, θ) = quiet(() -> materialize(root, KITE_SYM, θ))
 # when the fixture was generated; regenerate both together.
 # The fixture was generated with circuit-quantization at commit c8c8714 (branch to-spec-zero-tolerance), the commit the
 # KITE fixtures of test/fixtures/kite record (`_circuit_quantization` in meanfield_reference.json).
-# E_J = 16.83 is the KITE's junction energy (test/python/kite.jl, from circuit-quantization's product_state_demo.py).
+# E_J = 16.83 is the KITE's junction energy (test/python/kite.jl).
 const KITE_SYM_LEVELS = [-9.510804644179908, -9.497205434969919, -8.425747834344323, -8.308985980043891]
 
 @testset "the symbolic KITE fixture" begin

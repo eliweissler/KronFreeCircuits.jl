@@ -34,9 +34,9 @@ end
 @testset "circuit-quantization without the zero-tolerance keywords" begin       # Important 1
     builtins = pyimport("builtins")
     origin = "/old/site-packages/circuit_quantization/__init__.py"
-    old = builtins.eval("lambda res, *, subs=None, simplify=True, mode_names=None: None", pydict())   # to_spec before c8c8714
+    old = builtins.eval("lambda res, *, subs=None, simplify=True, mode_names=None: None", pydict())   # to_spec before 0.1.0
     msg = _EXT._zero_keywords_missing(old, origin)
-    @test msg isa String && occursin("c8c8714", msg) && occursin("to-spec-zero-tolerance", msg) && occursin(origin, msg)
+    @test msg isa String && occursin("0.1.0", msg) && occursin(origin, msg)
     @test _EXT._zero_keywords_missing(builtins.eval("lambda res, *, zero_rtol=0: None", pydict()), origin) isa String
     @test _EXT._zero_keywords_missing(circuit_quantization().to_spec, origin) === nothing   # the installed one
     # the cached answer is what Spec(res) and record_json consult, before calling to_spec

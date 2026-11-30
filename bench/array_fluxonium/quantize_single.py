@@ -18,6 +18,7 @@ import sympy as sym
 
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops
+from circuit_quantization.loops import default_tree
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
@@ -39,7 +40,7 @@ def build(N, z):
     loop = next(n for n in default.names if "L" in default.branch_dict[n] and "Jb" in default.branch_dict[n])
     flux = {n: 0 for n in default.names}
     flux[loop] = cq.phase_to_weber(vx)
-    loops = Loops.from_tree(circuit, cq.default_tree(circuit), flux)
+    loops = Loops.from_tree(circuit, default_tree(circuit), flux)
     Z = sym.Matrix([[sym.Rational(1, 2), 1], [-sym.Rational(1, 2), 1]])   # phi = phi_1 - phi_2, global phase
     types = ("e", "cy")
     for share in (1, -1):                              # the loop flux on the junction (junction gauge)

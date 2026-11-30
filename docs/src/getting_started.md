@@ -10,11 +10,12 @@ cd(joinpath(pkgdir(KronFreeCircuits), "test", "fixtures", "generated"))
 
 ## One transmon
 
-The transmon is a Josephson junction `J` from node 1 to ground (node 0), with its capacitance `C_J`:
+The transmon is a Josephson junction `J` from node 1 to ground (node 0), with its own capacitance `C_J`, shunted by a capacitor `Cs`:
 
-![A transmon: junction J, with capacitance C_J, from node 1 to ground](assets/circuits/transmon.svg)
+![A transmon: junction J, with capacitance C_J, in parallel with a shunt capacitor Cs from node 1 to ground](assets/circuits/transmon.svg)
 
-This figure, like the other circuit figures in this documentation, is drawn by circuit-quantization's `draw_circuit_diagram` from the same circuit the spec was made from, with node positions placed by hand (`docs/draw_circuits.py`).
+The spec depends only on the total capacitance `C_J + Cs`, through the charging energy `E_C`.
+This figure, like the other circuit figures in this documentation, is drawn by circuit-quantization's `draw_circuit_diagram` from the circuit the spec was made from, with node positions placed by hand (`docs/draw_circuits.py`).
 
 A spec lists the circuit's modes and parameters:
 
@@ -63,7 +64,7 @@ In a larger tree, the ports a parent needs to couple its children are added to t
 
 Two transmons share a coupling capacitor `Cc` between nodes 1 and 2:
 
-![Two transmons, junctions J1 and J2 to ground, coupled by the capacitor Cc between nodes 1 and 2](assets/circuits/two_transmons.svg)
+![Two transmons, junctions J1 and J2 shunted by Cs1 and Cs2 to ground, coupled by the capacitor Cc between nodes 1 and 2](assets/circuits/two_transmons.svg)
 
 The spec's `E_C1`, `E_C2` and `g` are entries of the circuit's charging matrix, `[E_C1 g/8; g/8 E_C2]`, so `Cc` couples the transmons through the term `g n_1 n_2`.
 Two transmons coupled through their charges have a tree with one leaf per transmon and a parent that couples them.

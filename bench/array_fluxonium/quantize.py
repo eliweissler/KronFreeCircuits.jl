@@ -22,6 +22,7 @@ import sympy as sym
 
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
+from circuit_quantization.loops import default_tree
 
 HERE = Path(__file__).resolve().parent
 E_CHARGE, H_PLANCK = 1.602176634e-19, 6.62607015e-34
@@ -49,7 +50,7 @@ def build(N, z):
     vx = sym.Symbol("varphi_ext", real=True)
     default = Loops.from_circuit(circuit)
     (ring,) = default.names
-    loops = Loops.from_tree(circuit, cq.default_tree(circuit), {ring: cq.phase_to_weber(vx)})
+    loops = Loops.from_tree(circuit, default_tree(circuit), {ring: cq.phase_to_weber(vx)})
     # phi_k = g - sum_{i<k} theta_i on node k (theta_i = phi_i - phi_{i+1} in node labels 1..N+1); columns
     # theta_1..theta_N, then the cyclic global phase
     Z = sym.zeros(N + 1, N + 1)

@@ -7,7 +7,7 @@ each entry a function of the parameters.
 
 ## Spec files
 
-circuit-quantization's `save_spec` writes a `kronfree-spec` version 1 file. Its `docs/spec-format.md` is the authority on the format.
+circuit-quantization's `save_spec` writes a `kronfree-spec` version 1 file. Its [exporting page](https://circuit-quantization.readthedocs.io/en/latest/exporting.html) gives the Hamiltonian the file holds and lists its main fields.
 
 ```python
 from circuit_quantization.io import save_spec
@@ -74,19 +74,20 @@ A circuit can also be defined, quantized and solved in one Julia session, with n
 circuit-quantization still does the quantization: you call its Python API through [PythonCall](https://github.com/JuliaPy/PythonCall.jl), and this package turns the result into a `Spec` in memory.
 The interface is a package extension, loaded only when PythonCall is loaded beside this package; without PythonCall the package never imports Python, and calling `circuit_quantization()` says "load PythonCall to use the circuit-quantization interface".
 
-You need a Python environment with circuit-quantization installed (Python ≥ 3.11, SymPy ≥ 1.13), and PythonCall in the Julia environment you work in.
-circuit-quantization must be at commit `c8c8714` or later (on its branch `to-spec-zero-tolerance` until that branch is merged): `Spec(res)`, `record_json` and `save_record` pass it round-off zeroing keywords, and with an older version they stop with an `ArgumentError` naming the required commit. `QuantizedCircuit` and `Spec(qc[, S])` work with any version.
+You need a Python environment with circuit-quantization 0.1.0 or later installed (Python ≥ 3.11), and PythonCall in the Julia environment you work in.
+`Spec(res)`, `record_json` and `save_record` pass circuit-quantization round-off zeroing keywords that older versions lack; with an older version they stop with an `ArgumentError` naming the required version. `QuantizedCircuit` and `Spec(qc[, S])` work with any version.
 The extension installs no Python packages.
-Point PythonCall at that environment's interpreter before PythonCall is loaded:
+Install circuit-quantization from PyPI into a virtual environment, and point PythonCall at that environment's interpreter before PythonCall is loaded:
 
 ```bash
+python3 -m venv ~/.venvs/cq && ~/.venvs/cq/bin/python -m pip install "circuit-quantization>=0.1.0"
 export JULIA_CONDAPKG_BACKEND=Null                        # use an existing Python, do not let CondaPkg make one
-export JULIA_PYTHONCALL_EXE=/path/to/env/bin/python       # the Python that has circuit-quantization installed
+export JULIA_PYTHONCALL_EXE=~/.venvs/cq/bin/python        # the Python that has circuit-quantization installed
 ```
 
 If the module `circuit_quantization` is not found, the first call fails with a message naming the interpreter PythonCall used and these two variables.
 
-A session that defines the KITE (the cos 2φ transmon of circuit-quantization's `examples/product_state_demo.py`), builds its spec in two frames, solves one of them and writes a run record:
+A session that defines the KITE (the cos 2φ transmon of circuit-quantization's [KITE example](https://circuit-quantization.readthedocs.io/en/latest/examples/kite.html), with a junction asymmetry `epsilon`), builds its spec in two frames, solves one of them and writes a run record:
 
 ```julia
 using KronFreeCircuits, PythonCall

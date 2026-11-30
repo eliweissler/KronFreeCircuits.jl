@@ -12,8 +12,7 @@
 using KronFreeCircuits, PythonCall, LinearAlgebra
 include("kite.jl")
 res, θ, frames = kite()
-# The KITE's parameters other than E_J, and the optimum frame, as test/python/kite.jl defines them (ported from
-# circuit-quantization's examples/product_state_demo.py and examples/hierarchical_kite.py).
+# The KITE's parameters other than E_J, and the optimum frame, as test/python/kite.jl defines them.
 spec = Spec(res; frame=frames.optimum, subs=(E_CJ=4.82, E_CS=0.072, E_L=1.27, epsilon=0.03))
 save_spec(normpath(joinpath(@__DIR__, "..", "fixtures", "kite", "optimum_symbolic.json")), spec)
 println("parameters: ", spec.parameters)

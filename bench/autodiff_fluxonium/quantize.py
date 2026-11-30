@@ -13,6 +13,7 @@ import sympy as sym
 
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
+from circuit_quantization.loops import default_tree
 
 HERE = Path(__file__).resolve().parent
 pos = lambda s: sym.Symbol(s, positive=True)
@@ -30,7 +31,7 @@ default = Loops.from_circuit(circuit)
 ring = next(n for n in default.names if {"J", "L"} <= set(default.branch_dict[n]))
 flux = {n: 0 for n in default.names}
 flux[ring] = cq.phase_to_weber(vx)
-loops = Loops.from_tree(circuit, cq.default_tree(circuit), flux)
+loops = Loops.from_tree(circuit, default_tree(circuit), flux)
 res = quantize(circuit, loops, Z, ("e", "fr"))
 data = cq.to_spec(res, subs={ECG: 20}, mode_names=["varphi"], zero_rtol=1e-12)
 assert sorted(data["parameters"]) == ["E_C", "E_J", "E_L", "varphi_ext"], data["parameters"]

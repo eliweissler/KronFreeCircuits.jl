@@ -5,13 +5,14 @@ using PythonCall, LinearAlgebra
 """
     kite(; cb_flux=0) -> (res::Py, θ::NamedTuple, frames::NamedTuple)
 
-The KITE of `kite` in circuit-quantization's `examples/product_state_demo.py`, quantized in the source's
-`(varphi, phi_Sigma, phi_Delta)` frame with mode types `(c, e, e)`.
-`θ` holds every parameter of the circuit by name at the values of `examples/hierarchical_kite.py`, at half flux
-(`delta = 0`) and zero offset charge.
+The KITE (cos 2φ transmon): two arms, each an inductor `2E_L`, a junction and an inductor `2E_L`, in parallel and
+shunted by the capacitor `CS` (the circuit of circuit-quantization's KITE example, https://circuit-quantization.readthedocs.io/en/latest/examples/kite.html),
+here with junction asymmetry `epsilon`, quantized in the `(varphi, phi_Sigma, phi_Delta)` frame with mode types `(c, e, e)`.
+`θ` holds every parameter of the circuit by name at the values the KITE reference fixtures were made at
+(`E_J = 16.83`, `E_CJ = 4.82`, `E_CS = 0.072`, `E_L = 1.27`, `epsilon = 0.03`), at half flux (`delta = 0`) and zero offset charge.
 `cb_flux` is the phase threading the purely capacitive loop `cb` (a number, or a SymPy symbol to give that loop a flux parameter that the exported spec does not contain).
-`frames` has `published` (the identity), `normal` (`normal_mode_transformation` at `θ`) and `optimum` (`S_OPT` of
-`examples/hierarchical_kite.py`).
+`frames` has `published` (the identity), `normal` (`normal_mode_transformation` at `θ`) and `optimum` (the optimized
+frame `S_OPT` of the reference fixtures).
 """
 function kite(; cb_flux=0)
     cq, sympy = circuit_quantization(), pyimport("sympy")

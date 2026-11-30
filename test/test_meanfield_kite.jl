@@ -2,7 +2,7 @@ using Test, KronFreeCircuits
 using KronFreeCircuits.Experimental                                   # experimental: mean field, Born–Oppenheimer
 
 # The KITE's mean-field loop against the reference calculation (circuit-quantization's product_state prototype), frame by
-# frame, from the fixtures of test/python/generate_kite_fixtures.jl: the grids, the wells (the distinct solutions within
+# frame, from the fixtures of test/fixtures/kite (see its README.md): the grids, the wells (the distinct solutions within
 # 0.5 GHz of the lowest), their product energies and the three lowest mean-field levels of each mode, to 1e-6 GHz.
 # The number of converged runs and the iteration counts are not compared: whether a run's mixing switches on is decided by
 # round-off in the rise count, so they may differ between the two codes while the wells do not.

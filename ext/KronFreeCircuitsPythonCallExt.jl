@@ -56,7 +56,7 @@ function _zero_keywords_missing(to_spec::Py, origin::AbstractString)::Union{Noth
     parameters = pyimport("inspect").signature(to_spec).parameters
     all(k -> pyin(k, parameters), ("zero_rtol", "zero_atol")) && return nothing
     return "the circuit-quantization imported from $origin has no zero_rtol and zero_atol keywords in to_spec; " *
-           "circuit-quantization at commit c8c8714 or later (branch to-spec-zero-tolerance until it is merged) is required"
+           "circuit-quantization 0.1.0 or later is required (pip install \"circuit-quantization>=0.1.0\")"
 end
 
 const _ZERO_KEYWORDS = Ref{Union{Missing,Nothing,String}}(missing)   # `_zero_keywords_missing`, checked once
@@ -211,7 +211,7 @@ Names are matched to the circuit's own SymPy symbols (in the new frame, when `fr
 `zero_rtol` and `zero_atol` are `to_spec`'s round-off zeroing tolerances, the rule of [`numeric_spec`](@ref).
 In a fully numeric `E_C` or `E_L`, a floating-point entry at most `max(zero_rtol * scale, zero_atol)` in magnitude is written as an exact zero, and in each cosine an `omega` entry at most `zero_rtol` times that `omega`'s largest magnitude.
 A negative or non-finite tolerance is an `ArgumentError` naming it, raised before any Python call.
-The keywords need circuit-quantization at commit c8c8714 or later (branch `to-spec-zero-tolerance` until it is merged); with an older circuit-quantization every call is an `ArgumentError` that says so and names the file the module was imported from.
+The keywords need circuit-quantization 0.1.0 or later; with an older circuit-quantization every call is an `ArgumentError` that says so and names the file the module was imported from.
 """
 function KronFreeCircuits.Spec(res::Py; frame::Union{Nothing,AbstractMatrix{<:Real}}=nothing, subs=nothing,
                                simplify::Bool=true, mode_names=nothing,
@@ -499,7 +499,7 @@ Nothing in the spec fields is recomputed from `circuit`, `frame` or `values`.
 The blocks `_circuit`, `_frame`, `_values` and `_generator` are those of `circuit_quantization.to_record` of `circuit` in the frame `frame`; the spec fields that `to_record` also writes are not kept.
 `values` gives the parameter values in the frame of `circuit`, exactly as `QuantizedCircuit(circuit; values)` takes them and checked by the same rules: a `NamedTuple`, or an `AbstractDict` keyed by `Symbol`s or strings, with a finite real number for every parameter of `Spec(circuit)`.
 In the new frame a compact mode's sector label `n_g{j}` is a fresh parameter (see `Spec(res; frame)`), so `_values` gives it `S_ccᵀ n_g`, the base sector offsets transformed as circuit-quantization's numeric frame change transforms them, and every other parameter its value in `values`.
-`zero_rtol` and `zero_atol` are the round-off zeroing tolerances `spec` was built with, recorded so that the run can be rebuilt; they are checked as `Spec(res)` checks them and need circuit-quantization at commit c8c8714 or later.
+`zero_rtol` and `zero_atol` are the round-off zeroing tolerances `spec` was built with, recorded so that the run can be rebuilt; they are checked as `Spec(res)` checks them and need circuit-quantization 0.1.0 or later.
 `_generator.kronfree` holds this package's version and git commit (`null` when not available), and `metadata` is written under `_metadata` and must be JSON-serializable.
 The Julia-only key `_kronfree` records the frame of `circuit` itself, `frame`, the base-frame `values` in the circuit's parameter order, and `zero_rtol` and `zero_atol`, so that [`load_record`](@ref) gives back `circuit`, `frame`, `values` and the tolerances separately.
 

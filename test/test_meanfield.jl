@@ -167,7 +167,7 @@ end
     @test w.energy ≈ s.energy atol=1e-9
 end
 
-# The KITE in the optimum frame, against the reference calculation's fixture (test/python/generate_kite_fixtures.jl): the
+# The KITE in the optimum frame, against the reference calculation's fixture (test/fixtures/kite/README.md): the
 # two wells from one start in each, with the product energies and the three lowest mean-field levels of every mode to
 # 1e-6 GHz.
 # The two wells are degenerate to 1e-11, so each solution is compared with the reference well nearest in ⟨φ⟩.
