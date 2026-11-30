@@ -9,7 +9,7 @@ A circuit is a tree of nodes: each leaf diagonalizes a few modes (charge basis, 
 Operators are never assembled as Kronecker products; they are applied axis by axis on the tensor of the mode basis, so composite systems with large Hilbert spaces stay tractable.
 Hamiltonians come from circuit specs written by the `circuit-quantization` package, as a JSON file or in memory from a Julia session.
 
-**Status:** this is a personal research project, largely implemented with Claude Code. Use it at your own risk.
+**Status:** Pre-alpha research code. The design, algorithms and validation are mine, but much of the implementation was written with Claude Code. Results are checked against scqubits, SQcircuit and published papers.
 
 ## Documentation
 
