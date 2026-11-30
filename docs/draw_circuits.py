@@ -12,8 +12,15 @@ circuit-quantization's optional dependencies: pip install 'circuit-quantization[
     python docs/draw_circuits.py
 """
 
+import os
 import sys
 from pathlib import Path
+
+# Reproducible SVGs: a fixed date and fixed element ids, so redrawing changes a file only when its figure changes.
+os.environ.setdefault("SOURCE_DATE_EPOCH", "0")
+import matplotlib  # noqa: E402
+
+matplotlib.rcParams["svg.hashsalt"] = "kronfree-docs"
 
 import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit
@@ -43,6 +50,13 @@ FIGURES = {
     "transmon": ({1: (0, 1), 0: (0, 0)}, dict(scale=2.5, spread=1.2), True),
     "two_transmons": ({1: (0, 1), 2: (3, 1)}, dict(scale=2.5, spread=1.2, grounds="below"), True),
     "soft_zero_pi": ({1: (0, 0), 2: (1, 1.7), 3: (2, 0), 4: (1, 0.7)}, dict(scale=3), False),
+    # The layout of circuit-quantization's coupled zero-pi example (docs/examples/coupled_zero_pi.ipynb).
+    "two_soft_zero_pi": ({1: (-1, 1), 2: (-1, 0), 3: (-2, 0), 4: (-2, 1), 5: (1, 1), 6: (1, 0), 7: (2, 0), 8: (2, 1),
+                          9: (0, -0.6), 10: (0, 1.6)},
+                         dict(grounds="radial", label=False,
+                              element_positions={name: 0.3 for name in ("C1a", "C1b", "C2a", "C2b")},
+                              flux_labels={r"$\Phi_{L1b}$": (-1.68, 0.5), r"$\Phi_{L2b}$": (1.68, 0.5)}),
+                         False),
 }
 
 if __name__ == "__main__":

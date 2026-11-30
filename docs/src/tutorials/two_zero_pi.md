@@ -7,6 +7,10 @@ Following the paper, the circuit has no disorder, so only the θ and φ modes of
 ## The circuit
 
 The paper's circuit (a) is two symmetric zero-pi qubits, each with two junctions, two superinductors, two large capacitors and a capacitance `C_0` from each node to ground, coupled through two coupler islands that connect to all four nodes of each qubit.
+The paper's figure shows it as circuit (a), beside a circuit (b) with fewer capacitors that this tutorial does not use; the ground capacitors `C_0` are not drawn:
+
+![Two coupled soft zero-pi qubits, (a) with a pure n_θ1 n_θ2 interaction and (b) with a mixed interaction; the qubits are blue and orange and the coupling circuit green. From Liu, Weissler and Combes, arXiv:2609.16630, Fig. 6.](../assets/paper/circuit_2qubits.svg)
+
 This [circuit-quantization](https://github.com/eliweissler/circuit-quantization) script builds it in the parameters of the paper's Table I, quantizes it in each qubit's θ, φ, ζ (the remaining directions are free and eliminated) and writes the spec:
 
 ```python
@@ -59,7 +63,18 @@ Z[:, 9] = sym.ones(10, 1)
 res = quantize(circuit, loops, Z, ("c", "e", "c", "e", "h", "h", "fr", "fr", "fr", "fr"))
 cq.save_spec(res, "two_soft_zero_pi.json", mode_names=["theta1", "phi1", "theta2", "phi2", "zeta1", "zeta2"],
              subs={sym.Symbol("n_g3", real=True): sym.Symbol("n_g2", real=True)})
+
+# Draw the circuit, with one ground terminal per grounded node and the two coupler islands above and below.
+layout = {1: (-1, 1), 2: (-1, 0), 3: (-2, 0), 4: (-2, 1), 5: (1, 1), 6: (1, 0), 7: (2, 0), 8: (2, 1),
+          9: (0, -0.6), 10: (0, 1.6)}
+cq.draw_circuit_diagram(circuit, "two_soft_zero_pi.svg", layout=layout, grounds="radial", label=False,
+                        element_positions={name: 0.3 for name in ("C1a", "C1b", "C2a", "C2b")},
+                        flux_labels={r"$\Phi_{L1b}$": (-1.68, 0.5), r"$\Phi_{L2b}$": (1.68, 0.5)})
 ```
+
+The drawing it makes, with the layout of circuit-quantization's [coupled zero-pi example](https://circuit-quantization.readthedocs.io/en/latest/examples/coupled_zero_pi.html), including the ground capacitors:
+
+![Two coupled soft zero-pi qubits on nodes 1-4 and 5-8, each node with a ground capacitor, coupled through islands 9 and 10](../assets/circuits/two_soft_zero_pi.svg)
 
 The script writes the spec that this page loads (`test/fixtures/generated/two_soft_zero_pi.json` in the repository), here with each matrix row on one line:
 
@@ -167,7 +182,7 @@ The non-logical `|1⟩` excitations of the two qubits are close in energy, and t
 ## Static ZZ and truncation
 
 The static ZZ rate compares qubit 1's logical transition with qubit 2 in `|0⟩` and in `|2⟩`:
-`ZZ = (E_{2,2} − E_{0,2}) − (E_{2,0} − E_{0,0})`.
+`Γ_ZZ = |(E_{2,2} − E_{0,2}) − (E_{2,0} − E_{0,0})|`.
 It comes from virtual transitions through higher qubit states, so it depends on how many states each qubit keeps.
 `dressed_index` finds the dressed state with the largest weight on a product of the qubits' kept states (1-based):
 
@@ -175,7 +190,7 @@ It comes from virtual transitions through higher qubit states, so it depends on 
 function zz(sys, root)
     E = energies(sys)
     i(l) = dressed_index(sys, root, l)
-    return (E[i((3, 3))] - E[i((1, 3))]) - (E[i((3, 1))] - E[i((1, 1))])
+    return abs((E[i((3, 3))] - E[i((1, 3))]) - (E[i((3, 1))] - E[i((1, 1))]))
 end
 
 map((20, 40, 80, 120)) do k
@@ -184,7 +199,7 @@ map((20, 40, 80, 120)) do k
 end
 ```
 
-The rate converges to a magnitude of 171 Hz, the value the paper gives.
+The rate converges to 171 Hz, the value the paper gives.
 Because the logical states have disjoint support, it is much smaller than for transmon or fluxonium devices at a comparable coupling.
 
 ## Sweeping the coupling capacitance
