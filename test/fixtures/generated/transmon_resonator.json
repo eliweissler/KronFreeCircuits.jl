@@ -1,0 +1,78 @@
+{
+  "format": "kronfree-spec",
+  "version": 1,
+  "units": "GHz",
+  "parameters": [
+    "E_C",
+    "g",
+    "E_Cr",
+    "E_Lr",
+    "n_g",
+    "E_J"
+  ],
+  "modes": [
+    {
+      "name": "phi_q",
+      "type": "c"
+    },
+    {
+      "name": "phi_r",
+      "type": "h"
+    }
+  ],
+  "E_C": [
+    [
+      "E_C",
+      "g / 8"
+    ],
+    [
+      "g / 8",
+      "E_Cr"
+    ]
+  ],
+  "E_L": [
+    [
+      "0",
+      "0"
+    ],
+    [
+      "0",
+      "E_Lr"
+    ]
+  ],
+  "flux_linear": [
+    "0",
+    "0"
+  ],
+  "n_g": [
+    "n_g",
+    "0"
+  ],
+  "cosines": [
+    {
+      "energy": "E_J",
+      "omega": [
+        1,
+        0
+      ],
+      "offset": "0"
+    }
+  ],
+  "constant": "0",
+  "_generator": {
+    "package": "circuit-quantization",
+    "version": "0.1.0",
+    "branches": [
+      "Cr",
+      "Cc",
+      "J",
+      "Lr"
+    ],
+    "script": "test/fixtures/generate_specs.py"
+  },
+  "_comment": [
+    "Grounded junction J (node 1, EJ = E_J) and grounded LC resonator Cr, Lr (node 2), coupled by Cc between nodes 1 and 2. Z_full = identity, modes (c, h).",
+    "Element capacitances C = ghz_to_farad(x) with x_q = D/(E_Cr - g/8), x_r = D/(E_C - g/8), x_c = 8 D/g, D = E_C E_Cr - g^2/64, so the charging matrix is [[E_C, g/8], [g/8, E_Cr]] (see transmon_resonator()).",
+    "Lr = ghz_to_henry(E_Lr). All loops carry zero flux. subs n_g1 -> n_g."
+  ]
+}
