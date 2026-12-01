@@ -183,10 +183,21 @@ edited(s::Spec; kw...) = Spec((get(kw, f, getfield(s, f)) for f in fieldnames(Sp
     # a numeric spec recorded without values, and a symbolic spec recorded with values
     @test occursin("parameters", something(caught(() -> record_json(spec; circuit=res, frame=frames.optimum)), ""))
     @test occursin("parameters", something(caught(() -> record_json(sres; circuit=res, values=θ)), ""))
-    # mode names other than the circuit's defaults
+    # mode names other than the circuit's defaults: the record takes them from the spec, on both routes
     named = Spec(res; mode_names=["a", "b", "c"])
-    @test occursin("modes[1].name: a in the spec", something(caught(() -> record_json(named; circuit=res)), ""))
-    @test parse_spec(record_json(named; circuit=res, check=false)).modes == named.modes
+    text = record_json(named; circuit=res)
+    @test identical(parse_spec(text), named) && load_record(text).spec.modes == named.modes
+    @test [pyconvert(String, m[0]) for m in circuit_quantization().load_spec(text).modes] == ["a", "b", "c"]   # as Python reads it
+    qn = QuantizedCircuit(res; values=θ, mode_names=[:a, :b, :c])
+    namedS = Spec(qn, frames.optimum)
+    @test [m.name for m in namedS.modes] == [:a, :b, :c]
+    @test identical(parse_spec(record_json(namedS; circuit=res, frame=frames.optimum, values=θ)), namedS)
+    @test identical(parse_spec(record_json(Spec(qn); circuit=res, values=θ)), Spec(qn))
+    # renaming does not hide a real difference
+    @test occursin("cosines[1].omega[2]", something(caught(() -> record_json(Spec(qn, frames.normal); circuit=res,
+                                                                               frame=frames.optimum, values=θ)), ""))
+    @test_throws "3 modes" QuantizedCircuit(res; values=θ, mode_names=[:a, :b])
+    @test_throws "more than once" QuantizedCircuit(res; values=θ, mode_names=[:a, :a, :b])
     # a symbolic spec with and without a frame passes the check and round-trips
     @test identical(parse_spec(record_json(sres; circuit=res)), sres)
     framed = Spec(res; frame=frames.optimum)

@@ -65,12 +65,12 @@ loop = pydict(Dict("L" => pydict(Dict("L" => 1, "J" => -1))))         # the loop
 loops = cq.Loops.from_branch_dict(circuit, loop, pydict(Dict("L" => cq.phase_to_weber(varphi_ext))))
 res = cq.quantize(circuit, loops, sympy.eye(1), pytuple(("e",)))     # one extended mode
 
-spec = Spec(res)                                              # the spec, in memory
+spec = Spec(res; mode_names=[:phi_1])                         # the spec, in memory
 spec.modes, spec.parameters
 ```
 
-This is the spec of `fluxonium.json`, except that its mode is named `varphi_1`.
-Pass `mode_names=[:phi_1]` to `Spec` to rename it.
+This is the spec of `fluxonium.json`.
+Without `mode_names` the mode would be named `varphi_1`.
 From here it goes into a tree like any other spec.
 
 ### Changing frames

@@ -271,7 +271,7 @@ _pyvalues(θ::NamedTuple) = pydict(Dict(string(k) => v for (k, v) in pairs(θ)))
 # ---- The loop route: a numeric Hamiltonian made once at fixed values, and its spec in any frame without SymPy.
 
 """
-    QuantizedCircuit(res::Py; values) -> QuantizedCircuit{Py}
+    QuantizedCircuit(res::Py; values, mode_names=nothing) -> QuantizedCircuit{Py}
 
 The circuit-quantization `Result` `res` evaluated once at the parameter values `values`, for building specs in many frames with no symbolic work.
 It holds `circuit_quantization.numeric_hamiltonian` of the spec `to_spec(res)`.
@@ -279,12 +279,21 @@ It holds `circuit_quantization.numeric_hamiltonian` of the spec `to_spec(res)`.
 A compact mode's `n_g{j}` is that frame's static sector offset.
 An unknown or missing name is an `ArgumentError` that names it and lists the circuit's parameters, raised before anything is evaluated.
 `record_json` checks `values` the same way.
-The values are stored in the circuit's parameter order, and the modes are named as in `Spec(res)`.
+The values are stored in the circuit's parameter order.
+The modes are named as in `Spec(res)`, or by `mode_names` (one distinct name per retained mode, as in `Spec(res; mode_names)`).
 """
-function KronFreeCircuits.QuantizedCircuit(res::Py; values)
+function KronFreeCircuits.QuantizedCircuit(res::Py; values, mode_names=nothing)
     spec = _exported_spec(res)
     θ = _parameter_values(values, _parameter_names(spec))
-    mode_names = [Symbol(pyconvert(String, m[0])) for m in spec.modes]
+    defaults = [Symbol(pyconvert(String, m[0])) for m in spec.modes]
+    if mode_names === nothing
+        mode_names = defaults
+    else
+        mode_names = Symbol[Symbol(m) for m in mode_names]
+        length(mode_names) == length(defaults) || throw(ArgumentError(
+            "mode_names: the circuit has $(length(defaults)) modes, got $(length(mode_names)) names"))
+        allunique(mode_names) || throw(ArgumentError("mode_names: a name is given more than once in $mode_names"))
+    end
     handle = circuit_quantization().numeric_hamiltonian(spec, _pyvalues(θ))
     return QuantizedCircuit(handle, θ, mode_names)
 end
@@ -519,8 +528,9 @@ They are checked as `Spec(res)` checks them and need circuit-quantization 0.1.0 
 The Julia-only key `_kronfree` records the frame of `circuit` itself, `frame`, the base-frame `values` in the circuit's parameter order, and `zero_rtol` and `zero_atol`, so that [`load_record`](@ref) gives back `circuit`, `frame`, `values` and the tolerances separately.
 
 With `check = true` (the default), the spec is rebuilt from the provenance before anything is returned and compared with `spec`.
-With `values` it is rebuilt by the loop route, `Spec(QuantizedCircuit(circuit; values), frame; zero_rtol, zero_atol)` (`Spec(QuantizedCircuit(circuit; values); zero_rtol, zero_atol)` when `frame === nothing`).
-Without `values` it is `Spec(circuit; frame, zero_rtol, zero_atol)`, read from the spec fields of `to_record`'s output, which are that spec's JSON.
+With `values` it is rebuilt by the loop route, `Spec(QuantizedCircuit(circuit; values, mode_names), frame; zero_rtol, zero_atol)` (without `frame` when `frame === nothing`).
+Without `values` it is `Spec(circuit; frame, mode_names, zero_rtol, zero_atol)`, read from the spec fields of `to_record`'s output, which are that spec's JSON.
+In both, `mode_names` are the names of `spec`'s modes.
 The two specs must have the same parameters, mode names and mode types, the same number of cosines, and the same cosine vectors and coefficients, the coefficients evaluated at a fixed sample point of the parameters when there are any.
 Numbers are compared with relative tolerance `1e-9` of a scale.
 The scale is the largest magnitude of the numbers compared together, in either spec, but at least a floor.
@@ -535,8 +545,8 @@ The largest energy below means the largest magnitude among `E_C`, `E_L` and the 
 
 So a spec zeroed with a different tolerance than the one recorded still passes when every entry zeroed by one and not the other is below `1e-9` of its scale, and a vector of round-off passes against exact zeros.
 A mismatch is an `ArgumentError` that names the first field that differs, with both values.
-Mode names other than the circuit's defaults (from `mode_names`) are a mismatch, and so are the parameters of a spec built with `subs` that replaces some of them.
-Such specs need `check = false`.
+The rebuilt spec takes the mode names of `spec`, so a spec built with `mode_names` passes, and the record's circuit-quantization fields carry the same names.
+The parameters of a spec built with `subs` that replaces some of them are a mismatch, and such specs need `check = false`.
 A coefficient that cannot be evaluated at the sample point (a square root of a negative number, say) is an `ArgumentError` that names it and says that `check = false` skips the check.
 `check = false` skips the comparison, for a spec edited by hand or a loop that writes many records.
 The provenance blocks are still written from `circuit`, `frame` and `values`.
@@ -554,18 +564,23 @@ function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Noth
     _require_zero_keywords()
     cq, json = circuit_quantization(), pyimport("json")
     framed = frame === nothing ? res : _in_frame(res, frame)
+    # The spec's own mode names, so that a renamed spec is rebuilt, and recorded, under its names. With another number
+    # of modes than the circuit's the defaults stay, and the check reports the count.
+    nmodes = length(pyconvert(Vector{String}, pylist(res.coords.types)))      # the retained modes, as `_in_frame` counts them
+    names = length(spec.modes) == nmodes ? Symbol[m.name for m in spec.modes] : nothing
+    pynames = names === nothing ? pybuiltins.None : pylist(String.(names))
     qc, subs = nothing, nothing
     if values !== nothing
-        qc = QuantizedCircuit(res; values)
+        qc = QuantizedCircuit(res; values, mode_names=names)
         subs = _framed_subs(framed, qc, frame)
         if check
             rebuilt = frame === nothing ? Spec(qc; zero_rtol, zero_atol) : Spec(qc, frame; zero_rtol, zero_atol)
             _check_record(spec, rebuilt)
         end
     end
-    data = cq.to_record(framed; subs, zero_rtol, zero_atol)
-    # Without values, `to_record`'s spec fields are `to_spec(framed; zero_rtol, zero_atol)`: the JSON of
-    # `Spec(res; frame, zero_rtol, zero_atol)`.
+    data = cq.to_record(framed; subs, mode_names=pynames, zero_rtol, zero_atol)
+    # Without values, `to_record`'s spec fields are `to_spec(framed; mode_names, zero_rtol, zero_atol)`: the JSON of
+    # `Spec(res; frame, mode_names, zero_rtol, zero_atol)`.
     check && qc === nothing && _check_record(spec, parse_spec(pyconvert(String, json.dumps(data; allow_nan=false))))
 
     base = pybuiltins.None
