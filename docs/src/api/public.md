@@ -78,4 +78,5 @@ KronFreeCircuits.Experimental.self_consistent
 KronFreeCircuits.Experimental.mean_field_solutions
 KronFreeCircuits.Experimental.mean_field_augment
 KronFreeCircuits.Experimental.dmrg_levels
+KronFreeCircuits.Experimental.tree_mpo
 ```

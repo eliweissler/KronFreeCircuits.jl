@@ -109,17 +109,3 @@ Lines are second-order perturbation theory, the quantity Koch et al. plot, and d
 The shift is negative outside the two poles at `Δ₀ = 0` and `Δ₀ = −α` and positive between them, in what Koch et al. named the straddling regime.
 The straddling minima, about 27, 58, 92 and 126 for curves (a) to (d), and the pole positions agree with the published figure as far as it can be read.
 Near the poles the coupled spectrum departs from second order, and its bare labels become ambiguous, so the dots stop short of each pole.
-
-## Vacuum Rabi splitting
-
-On resonance, `|1,0⟩` and `|0,1⟩` split by `2 g |⟨0|n_q|1⟩| n_zpf`.
-
-```@example tr
-θ = (E_J=15.0, E_C=0.3, n_g=0.0, E_Cr=0.1, E_Lr=0.0, g=0.03)
-ωq = chi(merge(θ, (E_Lr=7.0^2 / 0.8,))).ω01                     # the qubit frequency, with the resonator far away
-θ = merge(θ, (E_Lr=ωq^2 / (8θ.E_Cr),))
-root, qubit, res = tree(θ)
-sys = materialize(root, spec, θ)
-E = energies(sys) .- energies(sys)[1]
-(splitting=E[3] - E[2], predicted=2θ.g * abs(port(sys, :phi_q, nport(), qubit)[1, 2]) * nzpf(θ))
-```

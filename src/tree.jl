@@ -381,7 +381,7 @@ ports adds a method.
 ports_needed(::SelectionRule) = Tuple{Symbol,Port}[]
 
 """
-    Node(children; solver=Auto(), compute=0, keep=lowest(0), phase, ports=[], arithmetic=:auto, retain=:auto)
+    Node(children; solver=Auto(), compute=0, keep=lowest(0), phase, ports=[], arithmetic=:auto, retain=:auto, name=nothing)
 
 A hierarchical unit.
 Each child is a `mode => basis` pair, another `Node`, or a [`GivenSystem`](@ref) (a pre-diagonalized
@@ -417,6 +417,10 @@ subsystem). A node's product basis has one axis per child.
   A `Dense` node that retains computes its full eigendecomposition whatever `compute` is, and still hands only the lowest `compute` pairs to `keep`.
   The full decomposition can rotate an exactly degenerate pair of kept states differently from the partial one.
   A `Dense` node that does not retain is re-diagonalized by the derivative pass of [`derivatives`](@ref).
+- `name` is a label (a string or a symbol) that printing the tree shows. It changes nothing else.
+
+Displaying a node prints its tree, one line per node with its modes, bases and settings, and displaying a `System`
+adds each node's number of product states and kept states.
 """
 mutable struct Node
     children::Vector{Any}
@@ -427,10 +431,12 @@ mutable struct Node
     ports::Vector{Tuple{Symbol,Port}}
     arithmetic::Symbol
     retain::Symbol
+    name::Union{Nothing,String}
 
     function Node(children::AbstractVector; solver::Solver=Auto(), compute::Int=0,
                   keep::SelectionRule=lowest(0), phase::Union{Nothing,Symbol}=nothing,
-                  ports=Tuple{Symbol,Port}[], arithmetic::Symbol=:auto, retain::Symbol=:auto)
+                  ports=Tuple{Symbol,Port}[], arithmetic::Symbol=:auto, retain::Symbol=:auto,
+                  name::Union{Nothing,AbstractString,Symbol}=nothing)
         isempty(children) && throw(ArgumentError("a Node needs at least one child"))
         for ch in children
             ok = ch isa Node || ch isa GivenSystem || (ch isa Pair && ch.first isa Symbol && ch.second isa Basis)
@@ -448,7 +454,8 @@ mutable struct Node
         compute == 0 && !(solver isa Dense || solver isa Auto) &&
             throw(ArgumentError("compute == 0 (all eigenpairs) requires the Dense solver"))
         node = new(Any[ch for ch in children], solver, compute, keep, phase,
-                   Tuple{Symbol,Port}[(m, p) for (m, p) in ports], arithmetic, retain)
+                   Tuple{Symbol,Port}[(m, p) for (m, p) in ports], arithmetic, retain,
+                   name === nothing ? nothing : String(name))
         ms = modes(node)
         for (i, m) in enumerate(ms)
             m in view(ms, 1:i-1) && throw(ArgumentError("mode :$m appears more than once in the tree"))

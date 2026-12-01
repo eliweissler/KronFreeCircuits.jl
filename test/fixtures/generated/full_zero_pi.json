@@ -95,7 +95,7 @@
   "constant": "0",
   "_generator": {
     "package": "circuit-quantization",
-    "version": "0.2.0",
+    "version": "0.1.0",
     "branches": [
       "C1a",
       "C1b",
@@ -104,8 +104,6 @@
       "L1a",
       "L1b"
     ],
-    "commit": "58ee6efec7ac0c1fb1465fba68e2a612314ad651",
-    "dirty": false,
     "script": "test/fixtures/generate_specs.py"
   },
   "_comment": [

@@ -30,10 +30,9 @@ That `H` takes blocks of any width but not a single ket.
 `to_dressed(sys, ψ)` converts product-basis states or blocks to dressed amplitudes.
 `qt_hamiltonian` and `qt_operator` give the static pieces (`qt_operator` without the 2π, for expectation values).
 
-!!! note
-    This example is not run by the docs build, since QuantumToolbox is not a docs dependency.
+This drives the charge of transmon 1 of two coupled transmons at the lowest transition frequency, from three product states at once.
 
-```julia
+```@example qt
 using KronFreeCircuits, QuantumToolbox
 
 spec = load_spec("two_transmons.json")
@@ -47,4 +46,5 @@ H, frame = drive_hamiltonian(sys, [(:phi_1, nport()) => f]; basis=:free, frame=:
 ψ0 = qt_ket(sys, [(1, 1), (2, 1), (1, 2)]; basis=:free)              # three bare product states, one block
 sol = sesolve(H, ψ0, range(0, 20; length=21); progress_bar=Val(false))
 U = to_dressed(sys, to_lab(frame, sol.states[end], 20.0))            # dressed amplitudes at t = 20 ns, one column each
+round.(abs2.(U[1:4, :]); digits=3)                                   # populations of the four lowest dressed states
 ```

@@ -113,4 +113,17 @@ The optimizer stopped at its 150-iteration cap without meeting its gradient tole
 ## DMRG
 
 `dmrg_levels(H::MPO; nlevels)` wraps ITensorMPS DMRG for the lowest levels of an MPO, and loads with `using ITensorMPS`.
-You build the MPO yourself, as its docstring in the [API reference](@ref "Experimental module") describes.
+`tree_mpo(sys, node)` writes a materialized node's Hamiltonian as that MPO.
+Each child of the node is one site, holding its kept states, and the couplings between children are products of their kept ports.
+So a root with many children, such as a chain of junctions, can be solved by DMRG where its product basis is too large to diagonalize.
+Their docstrings are in the [API reference](@ref "Experimental module").
+
+```julia
+using KronFreeCircuits, ITensorMPS
+using KronFreeCircuits.Experimental: tree_mpo, dmrg_levels
+using KronFreeCircuits: energies                 # ITensorMPS exports an `energies` too
+
+sys = materialize(root, spec, θ)
+H, sites = tree_mpo(sys)                         # one site per child of the root
+r = dmrg_levels(H; nlevels=3, weight=50.0, nsweeps=30, maxdim=[16, 32, 64], cutoff=1e-14)
+```

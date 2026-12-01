@@ -13,16 +13,20 @@ Its product basis has one axis per child.
 Each mode can appear only once in the tree, and every mode that appears in a Hamiltonian term must be in it.
 `materialize(root, spec, θ)` solves the tree bottom-up and returns a `System`.
 Results are read at the root by default, or at any node by passing it.
+Displaying a node or a `System` prints its tree, and the `name` keyword labels a node there.
 
 ```@example trees
 using KronFreeCircuits
 
 spec = load_spec("two_transmons.json")
 θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.3)
-q1 = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:phi_1, nport())])
-q2 = Node([:phi_2 => ChargeBasis(30)]; keep=lowest(6))
-root = Node([q1, q2]; keep=lowest(12))
+q1 = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:phi_1, nport())], name="qubit 1")
+q2 = Node([:phi_2 => ChargeBasis(30)]; keep=lowest(6), name="qubit 2")
+root = Node([q1, q2]; keep=lowest(12), name="root")
 sys = materialize(root, spec, θ)
+```
+
+```@example trees
 energies(sys, q1)                       # q1's kept energies
 ```
 
@@ -31,6 +35,40 @@ size(eigenvectors(sys)), size(eigenvectors(sys, q1))   # root: 36 product states
 ```
 
 The spec's scalar constant is added once, at the root, so the `energies` of child nodes exclude it.
+
+### Leaf bases
+
+Each mode of a leaf gets one of these bases.
+
+| basis | for | holds |
+|:------|:----|:------|
+| `ChargeBasis(ncut)` | a compact mode | the charges `-ncut..ncut` |
+| `PhaseGrid(a, b, N; order=8)` | an extended mode | `N` points on `[a, b]`, finite-difference stencils of order 2 to 8 |
+| `PeriodicGrid(N; order=8, sectors=1)` | a compact mode with a non-standard potential | `N` points on `[-π, π)` |
+| `FockBasis(N; phi_zpf)` | a harmonic or weakly anharmonic mode | the `N` lowest oscillator states of zero-point width `phi_zpf` |
+
+A `PhaseGrid` must be wide enough for every kept state.
+`materialize` warns when a kept state has weight at the grid's edges, so widen the grid until the warning goes away.
+`suggest_bases(spec; ...)` proposes a basis for each mode from its zero-point width and junction energies.
+
+#### Periodic phase grid
+
+`PeriodicGrid` discretizes a compact mode on the circle, with finite-difference stencils that wrap around.
+Use it when the potential isn't a single cos φ, such as a cos 2φ element, higher harmonics, or a measured periodic potential given as a Fourier series.
+For a plain cos φ the charge basis is better.
+The offset charge enters through the coefficients of the charging term, as on every basis, so the grid itself has no parameters.
+`N` must be divisible by every harmonic of a cosine on the mode, and by `sectors`.
+
+```julia
+spec = load_spec("cos2phi.json")                     # 4 E_C (n - n_g)^2 - E_2 cos 2φ - E_1 cos φ, mode phi
+θ = (E_C=1.0, n_g=0.3, E_1=0.5, E_2=10.0)
+sys = materialize(Node([:phi => PeriodicGrid(128)]; keep=lowest(8), ports=[(:phi, nport())]), spec, θ)
+port(sys, :phi, nport())                             # the charge n in the kept eigenbasis (8 × 8, complex)
+```
+
+A gate drive `n_g → n_g + n_g^{AC}(t)` on a single mode adds `-8 E_C n_g^{AC}(t) n̂`, so the kept `nport()` matrix is the drive operator.
+This gauge makes the grid operators complex (see [Real arithmetic](real_arithmetic.md)).
+At `n_g = ½` it also leaves the sweet-spot doublets degenerate only to discretization error, `O(Δ^order)`.
 
 ## Computing and keeping
 

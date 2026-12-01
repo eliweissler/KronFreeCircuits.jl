@@ -42,13 +42,11 @@
   "constant": "0",
   "_generator": {
     "package": "circuit-quantization",
-    "version": "0.2.0",
+    "version": "0.1.0",
     "branches": [
       "J",
       "L"
     ],
-    "commit": "95c92c0938e3b687528bc3e3ba855ab31fde39a2",
-    "dirty": false,
     "script": "test/fixtures/generate_specs.py"
   },
   "_comment": [

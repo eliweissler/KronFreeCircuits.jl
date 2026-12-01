@@ -7,7 +7,8 @@ Features that work and are tested but whose interface is not settled. They are k
   subsystem on a grid of the slow coordinates and hands the slow coordinates an effective potential.
 - Mean field (`self_consistent`, `mean_field_solutions`, `mean_field_terms`, …, in `experimental/meanfield.jl`) and basis
   augmentation from its solutions (`mean_field_augment`). The augmentation itself, `KronFreeCircuits.augment`, is core.
-- DMRG of the root (`dmrg_levels`), a thin wrapper on ITensorMPS, available once `ITensorMPS` is loaded.
+- DMRG of the root (`dmrg_levels`, a thin wrapper on ITensorMPS, and `tree_mpo`, a node's Hamiltonian as an MPO),
+  available once `ITensorMPS` is loaded.
 
 `using KronFreeCircuits.Experimental` brings these names into scope.
 """
@@ -22,7 +23,7 @@ using ..KronFreeCircuits: periodic_grid, BOSurface, bo_surface, fourier_coeffici
 export periodic_grid, BOSurface, bo_surface, fourier_coefficients, slow_spec, BOFit, fit_surfaces,
        Expectations, straddling_terms, child_keys, expectations, pinned_expectations, delocalized_expectations,
        mean_field_terms, MeanFieldChild, bare_child, mean_field_child, product_energy, MeanFieldSolution, default_starts,
-       self_consistent, mean_field_solutions, mean_field_augment, dmrg_levels
+       self_consistent, mean_field_solutions, mean_field_augment, dmrg_levels, tree_mpo
 
 """
     dmrg_levels(H::MPO; nlevels=1, weight, init=nothing, sweeps=nothing, observer=nothing, kwargs...)
@@ -30,7 +31,7 @@ export periodic_grid, BOSurface, bo_surface, fourier_coefficients, slow_spec, BO
 
 The lowest `nlevels` eigenpairs of the MPO `H` by DMRG (ITensorMPS), a thin wrapper. The ground state comes from
 `ITensorMPS.dmrg(H, ψ_init; kwargs...)`, then each excited state `k` from `ITensorMPS.dmrg(H, [ψ_0, …, ψ_{k-1}], ψ_init;
-weight, kwargs...)`. Building `H` (and its site indices) from a tree is up to the caller, and any MPO works. Needs
+weight, kwargs...)`. [`tree_mpo`](@ref) builds `H` from a materialized tree, and any other MPO works too. Needs
 `using ITensorMPS` (a package extension). `H` and the states may live on the GPU (`adapt(CuArray, H)`), as ITensorMPS
 allows.
 
@@ -58,5 +59,36 @@ states themselves (`dmrg`'s own value at `k > 1` includes the penalty). `states`
 matrix with zeros on the diagonal. `observers` is `nothing` per level when none was given.
 """
 function dmrg_levels end
+
+"""
+    tree_mpo(sys::System, node=root; sites=nothing) -> (; H::MPO, sites)
+
+The Hamiltonian of a materialized `node` as an MPO, with one site per child of the node, in the order of its children.
+Needs `using ITensorMPS` (a package extension).
+
+A site is a child's kept states (its dimension is the child's number of kept states) or, for a leaf, a mode's basis.
+Each child's kept energies are an on-site term, and each term that couples children is the product of their kept-basis
+ports, the operators `materialize` built the node from. So the MPO is `KronFreeCircuits.operator(sys, node)` term by term, and
+its levels are the levels of that operator, which `energies(sys, node)` holds for the states `node` kept. At the root
+the spec's constant is included, so DMRG energies compare with `energies(sys)` directly.
+
+The bond dimension of `H` grows with the number of couplings that cross each cut. A coupling between distant sites
+costs bond dimension at every cut between them, so order the root's children to keep coupled children close.
+Only the children's kept states enter, so the MPO is only as accurate as the children's truncation.
+
+`sites` gives the site indices (by default `Index(d, "Site,n=a")` for child `a`), whose dimensions must match the
+children's. An augmented node throws an `ArgumentError`, as `operator` does.
+
+```julia
+using KronFreeCircuits, ITensorMPS
+using KronFreeCircuits.Experimental: tree_mpo, dmrg_levels
+using KronFreeCircuits: energies                 # ITensorMPS exports an `energies` too
+sys = materialize(root, spec, θ)
+H, sites = tree_mpo(sys)
+r = dmrg_levels(H; nlevels=3, weight=50.0, nsweeps=30, maxdim=[16, 32, 64], cutoff=1e-14, noise=[1e-6, 1e-8, 0.0])
+r.energies .- energies(sys)[1:3]                 # zero to DMRG's accuracy when the root kept these states
+```
+"""
+function tree_mpo end
 
 end # module Experimental

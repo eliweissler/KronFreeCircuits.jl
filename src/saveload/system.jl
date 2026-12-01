@@ -52,6 +52,7 @@ function _write_node(g, mn::MaterializedNode{T}, retained::Bool) where {T}
     _write_struct(g, "settings/keep", n.keep)
     foreach(f -> _write_value(g, "settings/$f", getfield(n, f)), _NODE_SETTINGS)
     _write_portlist(g, "settings/ports", n.ports)
+    n.name === nothing || (g["settings/name"] = n.name)     # absent in files written before names existed
     g["children/count"] = length(mn.children)
     for (i, ch) in enumerate(mn.children)
         if ch isa MaterializedNode
@@ -93,7 +94,8 @@ function _read_node(g; on=Array, solvers=Dict{String,Type}(), node=nothing)
         if node === nothing
             settings = NamedTuple(f => _read_value(g, "settings/$f") for f in _NODE_SETTINGS)
             node = Node(Any[first(p) for p in pairs]; solver=_read_solver(g, "settings/solver"; on, solvers),
-                        keep=_read_struct(g, "settings/keep"), ports=_read_portlist(g, "settings/ports"), settings...)
+                        keep=_read_struct(g, "settings/keep"), ports=_read_portlist(g, "settings/ports"),
+                        name=haskey(g, "settings/name") ? g["settings/name"] : nothing, settings...)
         end
         children = Any[last(p) for p in pairs]
     end

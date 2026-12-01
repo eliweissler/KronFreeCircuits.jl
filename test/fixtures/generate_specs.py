@@ -2,14 +2,14 @@
 
 The hand-written fixtures in test/fixtures/*.json were transcribed from scqubits.
 This script builds the same Hamiltonians as lumped circuits, quantizes them with
-circuit-quantization (~/src/circuit-quantization), and exports each with
+circuit-quantization, and exports each with
 circuit_quantization.to_spec; test/test_generated_specs.jl
 then checks that every generated spec defines the same Hamiltonian as its
 hand-written counterpart.
 
 Run from the repository root, only to regenerate the committed files:
 
-    /opt/anaconda3/envs/circuit_quantization/bin/python test/fixtures/generate_specs.py
+    ~/.venvs/cq/bin/python test/fixtures/generate_specs.py   (circuit-quantization 0.1.0 from PyPI)
 
 Python is never a dependency of the default test tier.
 Importing this module writes nothing: each builder returns a Fixture (name, Result,

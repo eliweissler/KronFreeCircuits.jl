@@ -121,15 +121,7 @@ EC = [real(spec.E_C[i, j](θ)) for i in 1:4, j in 1:4]          # theta1, phi1, 
 
 ## The tree
 
-```
-                 root  (couples the qubits through g)
-               /                    \
-        qubit 1                      qubit 2
-       /       \                    /       \
- (θ₁, φ₁)       ζ₁           (θ₂, φ₂)       ζ₂
-  leaf          leaf           leaf          leaf
-```
-
+Each qubit has a leaf for its θ and φ modes and a leaf for ζ, and the root couples the two qubits through g.
 Each ζ leaf keeps only its ground state, which removes ζ as in the paper's two-mode model.
 
 ```@example tzp
@@ -142,10 +134,10 @@ function tree(k; root_keep=30)
     leaf(q) = Node([Symbol("theta$q") => ChargeBasis(20), Symbol("phi$q") => PhaseGrid(-8π, 8π, 401)];
                    compute=k + 4, keep=lowest(k))
     zeta(q) = Node([Symbol("zeta$q") => FockBasis(8; phi_zpf=zpf(spec, Symbol("zeta$q"), θ))]; keep=lowest(1))
-    qubits = [Node([leaf(q), zeta(q)]; keep=lowest(k)) for q in 1:2]
-    return Node(qubits; compute=root_keep, keep=lowest(root_keep)), qubits
+    qubits = [Node([leaf(q), zeta(q)]; keep=lowest(k), name="qubit $q") for q in 1:2]
+    return Node(qubits; compute=root_keep, keep=lowest(root_keep), name="root"), qubits
 end
-nothing # hide
+first(tree(20))
 ```
 
 Each leaf has 41 × 401 = 16 441 product states and the root has `k²`.
@@ -215,7 +207,8 @@ a = 1 / θ.E_Ctheta
 E_Cc(g) = (4 - g * a) / (g * a^2)                  # inverts g = 4 C_c/((a + C_c) a), C = 1/E_C
 
 small, small_qubits = tree(12; root_keep=4)                # only qubit 1's levels are read
-gs = range(0.002, 0.04; length=40)
+# Denser near the two crossings, so the sorted levels meet there instead of looking avoided.
+gs = sort([range(0.002, 0.04; length=40); range(0.0089, 0.0109; length=11); range(0.0192, 0.0212; length=11)])
 levels = let prev = nothing
     map(gs) do g
         s = materialize(small, spec, merge(θ, (E_Cc=E_Cc(g),)); previous=prev)
@@ -232,7 +225,7 @@ for n in 1:11
 end
 vlines!(ax, [8EC[1, 3]]; color=:black, linestyle=:dash)
 text!(ax, 0.0215, 7.5; text="|7⟩, |8⟩", align=(:center, :bottom))
-text!(ax, 0.0105, 8.35; text="|8⟩, |9⟩", align=(:center, :bottom))
+text!(ax, 0.0093, 7.8; text="|8⟩, |9⟩", align=(:center, :top))
 ylims!(ax, 5.5, 9.2)
 save(joinpath(figdir, "soft_zero_pi_crossing.png"), fig; px_per_unit=2); nothing # hide
 ```

@@ -1,10 +1,13 @@
 # `KronFreeCircuits.Experimental.dmrg_levels`: the lowest levels of an MPO by ITensorMPS's DMRG, ground state first, then
 # each excited state with the earlier ones as overlap penalties. A thin wrapper: the MPO and its sites are the caller's.
+# `KronFreeCircuits.Experimental.tree_mpo`: a materialized node's operator as an MPO, one site per child.
 module KronFreeCircuitsITensorMPSExt
 
 using KronFreeCircuits
-using ITensorMPS: ITensorMPS, MPO, MPS, Sweeps, dmrg, inner, random_mps, siteinds
-import KronFreeCircuits.Experimental: dmrg_levels
+using ITensorMPS: ITensorMPS, MPO, MPS, OpSum, Sweeps, dmrg, inner, random_mps, siteinds
+using ITensors: Index, dim
+using LinearAlgebra: I
+import KronFreeCircuits.Experimental: dmrg_levels, tree_mpo
 
 # The start of level `k` from `init`: nothing (random), an MPS, state names, or a function of `k` returning one of these.
 function _start(init, k::Int, H::MPO)
@@ -42,6 +45,28 @@ function dmrg_levels(H::MPO; nlevels::Integer=1, weight::Union{Nothing,Real}=not
     variances = [real(inner(H, ψ, H, ψ)) / n - E^2 for (ψ, n, E) in zip(states, norms, energies)]
     overlaps = [i == j ? 0.0 : abs(inner(states[i], states[j])) / sqrt(norms[i] * norms[j]) for i in 1:nlevels, j in 1:nlevels]
     return (; energies, states, variances, overlaps, observers)
+end
+
+# Each term of the node's operator, `coeff ⊗_a M_a`, as an OpSum entry of dense site matrices. The diagonal terms (the
+# children's energies, and the constant as a term with no factors) are kept by the operator in `diagterms`, the others
+# in `terms`.
+function tree_mpo(sys::KronFreeCircuits.System, node::KronFreeCircuits.Node=sys.root.node; sites=nothing)
+    H = KronFreeCircuits.operator(sys, node)
+    dims = H.dims
+    sites = sites === nothing ? [Index(d, "Site,n=$a") for (a, d) in enumerate(dims)] : sites
+    length(sites) == length(dims) && all(dim.(sites) .== dims) || throw(DimensionMismatch(
+        "tree_mpo: the sites have dimensions $(dim.(sites)), the children of the node $(dims)"))
+    os = OpSum()
+    add!(coeff, factors) = iszero(coeff) || (os += (coeff, Iterators.flatten((KronFreeCircuits.dense(op), a)
+                                                                             for (a, op) in factors)...))
+    for t in H.diagterms
+        isempty(t.factors) ? (iszero(t.coeff) || (os += (t.coeff, Matrix(1.0I, dims[1], dims[1]), 1))) :
+                             add!(t.coeff, t.factors)
+    end
+    for t in H.terms
+        add!(t.coeff, [(a, op) for (a, op, _) in t.factors])
+    end
+    return (; H=MPO(os, sites), sites)
 end
 
 end # module
