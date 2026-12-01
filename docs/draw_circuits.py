@@ -49,6 +49,7 @@ def shunted(circuit):
 FIGURES = {
     "transmon": ({1: (0, 1), 0: (0, 0)}, dict(scale=2.5, spread=1.2), True),
     "two_transmons": ({1: (0, 1), 2: (3, 1)}, dict(scale=2.5, spread=1.2, grounds="below"), True),
+    "transmon_resonator": ({1: (0, 1), 2: (3, 1)}, dict(scale=2.5, spread=1.2, grounds="below"), True),
     "soft_zero_pi": ({1: (0, 0), 2: (1, 1.7), 3: (2, 0), 4: (1, 0.7)}, dict(scale=3), False),
     # The layout of circuit-quantization's coupled zero-pi example (docs/examples/coupled_zero_pi.ipynb).
     "two_soft_zero_pi": ({1: (-1, 1), 2: (-1, 0), 3: (-2, 0), 4: (-2, 1), 5: (1, 1), 6: (1, 0), 7: (2, 0), 8: (2, 1),

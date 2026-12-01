@@ -1,7 +1,7 @@
 """
     ModeSpec(name, type)
 
-A circuit mode: its name and type, `:c` (compact), `:e` (extended) or `:h` (harmonic).
+A circuit mode, given by its name and its type, `:c` (compact), `:e` (extended) or `:h` (harmonic).
 """
 struct ModeSpec
     name::Symbol
@@ -169,12 +169,12 @@ end
     parse_spec(json::AbstractString) -> Spec
 
 Parse and validate a `kronfree-spec` version 1 JSON document.
-Keys starting with `_` are ignored; any other unknown key is an error.
+Keys starting with `_` are ignored, and any other unknown key is an error.
 Every expression (`E_C`, `E_L`, `flux_linear`, `n_g`, cosine and charge-cosine `energy` and `offset`, `constant`) must be
-real-valued: one that uses `im` or calls `cis` or `cispi` is rejected.
-`E_C` and `E_L` must be symmetric: identical entries `[i,j]` and `[j,i]` pass; otherwise the pair is rejected if either
-entry is not real-analytic (the syntactic gate of `classify`: `abs`, `sign`, or a branch cut), and an analytic pair must
-agree at three fixed pseudo-random parameter points (to `1e-12` relative).
+real-valued. One that uses `im` or calls `cis` or `cispi` is rejected.
+`E_C` and `E_L` must be symmetric. Identical entries `[i,j]` and `[j,i]` pass. Otherwise the pair is rejected if either
+entry is not real-analytic (the syntactic gate of `classify`, which looks for `abs`, `sign` or a branch cut), and an
+analytic pair must agree at three fixed pseudo-random parameter points (to `1e-12` relative).
 Throws `ArgumentError` on any invalid content.
 """
 function parse_spec(json::AbstractString)
@@ -307,18 +307,18 @@ A `Spec` with no parameters from plain numeric arrays, the same `Spec` that [`pa
 document of the same numbers.
 `modes` is a vector of `name => type` pairs with `type` one of `:c`, `:e` or `:h`.
 `E_C` and `E_L` are `N×N` real matrices, `flux_linear` and `n_g` real vectors of length `N = length(modes)`.
-Each cosine is a tuple `(energy, omega, offset)` with `omega` a real vector of length `N`; an `omega` entry on a compact
-mode within `1e-12` of an integer is rounded to it, any other is rejected.
+Each cosine is a tuple `(energy, omega, offset)` with `omega` a real vector of length `N`. An `omega` entry on a compact
+mode within `1e-12` of an integer is rounded to it, and any other is rejected.
 `parse_spec` stores such an entry of a JSON document as written, unrounded, so a compact `omega` of `1 + 1e-13` is
 exactly `1.0` here and `1 + 1e-13` there.
 Every coefficient is a constant (nothing is compiled), and an exact zero is a literal zero, as `"0"` is in a JSON spec.
-`E_C` and `E_L` are symmetrized at round-off level: with `scale` the largest magnitude in the matrix, a pair
+`E_C` and `E_L` are symmetrized at round-off level. With `scale` the largest magnitude in the matrix, a pair
 `[i,j]`, `[j,i]` differing by at most `symmetry_tol * scale` is replaced by its mean, and a larger asymmetry is rejected.
 Round-off is then zeroed, as circuit-quantization's `to_spec` does with the same keywords.
 In the symmetrized `E_C` and `E_L`, every entry (diagonal included) at most `max(zero_rtol * scale, zero_atol)` in
 magnitude becomes exactly zero, with `scale` the largest magnitude in that matrix.
 In each cosine, an `omega` entry at most `zero_rtol` times the largest magnitude in that `omega` becomes exactly zero,
-on a compact mode at most `zero_rtol` times the smaller of that magnitude and 1; `zero_atol` does not apply to `omega`.
+on a compact mode at most `zero_rtol` times the smaller of that magnitude and 1. `zero_atol` does not apply to `omega`.
 `zero_rtol = 0, zero_atol = 0` turns zeroing off, and `zero_rtol ≥ 1` zeroes every entry of `E_C` and `E_L`, whole
 matrices.
 Unlike the exporter, which zeroes only floating-point residue and skips a matrix with a symbolic entry, every entry

@@ -1,7 +1,8 @@
 # Benchmark suite
 
 Timing and accuracy benchmarks of KronFreeCircuits.jl against published or same-machine references, for the thesis
-and paper. The earlier exploratory benches are in `../bench_archive/`.
+and paper. The earlier exploratory benches (`bench_archive/`, still cited by some bench comments) were removed from the
+repository; they are in its history up to commit da4597a.
 
 Cases (one directory each):
 

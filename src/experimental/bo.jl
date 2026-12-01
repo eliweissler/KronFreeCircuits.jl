@@ -3,7 +3,7 @@
 """
     periodic_grid(M::Integer; start::Real=0.0) -> Vector{Float64}
 
-The `M` points `start + 2π k/M`, `k = 0..M-1`: a uniform grid on a half-open `2π` interval.
+The `M` points `start + 2π k/M`, `k = 0..M-1`, a uniform grid on a half-open `2π` interval.
 """
 function periodic_grid(M::Integer; start::Real=0.0)
     M >= 1 || throw(ArgumentError("periodic_grid: M must be at least 1, got $M"))
@@ -14,8 +14,8 @@ end
     BOSurface
 
 The Born–Oppenheimer surfaces of a [`PromotedSpec`](@ref) on a grid of the slow coordinate.
-`energies` is `bands × length(grid)` and holds absolute energies (the fast spec's constant is included);
-row `k` is the `k`-th lowest fast energy at each grid point (an envelope, not a branch followed through crossings).
+`energies` is `bands × length(grid)` and holds absolute energies (the fast spec's constant is included).
+Row `k` is the `k`-th lowest fast energy at each grid point (an envelope, not a branch followed through crossings).
 `θ` holds the parameter values the surface was computed at, without the slow parameter.
 The constructor requires `size(energies) == (bands, length(grid))` with at least one band.
 """
@@ -41,7 +41,7 @@ BOSurface(promoted::PromotedSpec, grid::AbstractVector{<:Real}, energies::Abstra
 At each slow coordinate `x` of `grid`, materialize `fast_root` on `p.fast` at `θ` with `p.parameter = x` and record the lowest `bands`
 energies.
 Band 1 is the surface, and band 2 gives the gap to the first fast excitation.
-`fast_root` must keep at least `bands` states, and `θ` must not contain `p.parameter`; otherwise an `ArgumentError` is thrown.
+`fast_root` must keep at least `bands` states, and `θ` must not contain `p.parameter`, or an `ArgumentError` is thrown.
 """
 function bo_surface(fast_root::Node, p::PromotedSpec, θ::NamedTuple, grid::AbstractVector{<:Real}; bands::Integer=2)
     bands >= 1 || throw(ArgumentError("bo_surface: bands must be at least 1, got $bands"))
@@ -90,8 +90,8 @@ end
 """
     fourier_coefficients(s::BOSurface; band::Integer=1) -> (a0, a, b)
 
-The discrete Fourier coefficients of band `band` of a surface on a uniform periodic grid (`M` points, spacing `2π/M`):
-`U(θ) = a0 + Σ_k a_k cos kθ + b_k sin kθ`, exact at the grid points, with `a0` the mean, `k = 1..⌊M/2⌋`,
+The discrete Fourier coefficients of band `band` of a surface on a uniform periodic grid (`M` points, spacing `2π/M`).
+They give `U(θ) = a0 + Σ_k a_k cos kθ + b_k sin kθ`, exact at the grid points, with `a0` the mean, `k = 1..⌊M/2⌋`,
 `a_k = (2/M) Σ U_j cos kθ_j`, `b_k = (2/M) Σ U_j sin kθ_j`, and for even `M` the Nyquist harmonic with the factor `1/M` instead of `2/M`.
 Since `cos(Mθ_j/2)` and `sin(Mθ_j/2)` are both `(-1)^j` times a constant, the Nyquist pair reproduces the data exactly for any grid start
 (for the default start `b_{M/2}` is zero up to rounding).
@@ -138,18 +138,19 @@ _bo_generator() = Dict{String,Any}("package" => "KronFreeCircuits", "version" =>
 """
     slow_spec(s::BOSurface; band::Integer=1, K=nothing, tol=nothing) -> (spec::Spec, dropped::Float64, metadata::Dict)
 
-The one-mode spec of the slow mode of `s`: `E_C` and `n_g` from the promoted spec, no inductive terms, the mean of the surface as the constant, and
-for each kept harmonic `k` the cosines `-a_k cos kθ` and `-b_k cos(kθ - π/2)` (entries with zero energy are omitted).
-Harmonics `k ≤ K` are kept; with `tol` instead, the smallest `K` whose dropped amplitude `Σ_{k>K} hypot(a_k, b_k)` is at most `tol`;
-with neither, all of them.
+The one-mode spec of the slow mode of `s`. It takes `E_C` and `n_g` from the promoted spec, has no inductive terms and the
+mean of the surface as the constant, and for each kept harmonic `k` has the cosines `-a_k cos kθ` and `-b_k cos(kθ - π/2)`
+(entries with zero energy are omitted).
+Harmonics `k ≤ K` are kept. With `tol` instead, `K` is the smallest whose dropped amplitude `Σ_{k>K} hypot(a_k, b_k)` is at most `tol`.
+With neither, all harmonics are kept.
 `dropped` is that amplitude sum for the harmonics left out.
 `K` and `tol` are mutually exclusive, and `K` at or above the highest harmonic keeps all.
 
-Every parameter in `s.θ` that `s.promoted.fast` depends on is substituted by its value in `E_C` and `n_g` (the surface assumed it);
-the rest stay free parameters of the returned spec.
+Every parameter in `s.θ` that `s.promoted.fast` depends on is substituted by its value in `E_C` and `n_g` (the surface assumed it).
+The rest stay free parameters of the returned spec.
 
-`metadata` is the spec's provenance, ready for [`save_spec`](@ref): `metadata["_bo"]` records the source spec (as a JSON object), the slow mode,
-the band, the substituted and surface parameters (as in [`fit_surfaces`](@ref)), the slow grid, the number of harmonics kept and the dropped amplitude;
+`metadata` is the spec's provenance, ready for [`save_spec`](@ref). `metadata["_bo"]` records the source spec (as a JSON object), the slow mode,
+the band, the substituted and surface parameters (as in [`fit_surfaces`](@ref)), the slow grid, the number of harmonics kept and the dropped amplitude.
 `metadata["_generator"]` records the package version.
 Callers add numerical settings such as fast-leaf bases and cutoffs before saving.
 Two-name destructuring, `spec, dropped = slow_spec(s)`, still works.
@@ -260,9 +261,9 @@ Fit band `band` of `surfaces` (Born–Oppenheimer surfaces of one slow mode at d
 fitted constants with the reduced one-mode spec they define.
 
 A model is `[key => ["expr", ...], ...]`.
-Each expression is a scalar expression of the source spec's parameters (the `Coefficient` grammar), and each key names a slow basis function `b(s)`;
-the fitted surface is `U(s; params) = Σ c_i h_i(params) b_i(s)` with unknown constants `c_i`, one per (key, expression) pair.
-The keys are chosen so that each constant multiplies a spec entry directly:
+Each expression is a scalar expression of the source spec's parameters (the `Coefficient` grammar), and each key names a slow basis function `b(s)`.
+The fitted surface is `U(s; params) = Σ c_i h_i(params) b_i(s)` with unknown constants `c_i`, one per (key, expression) pair.
+The keys are chosen so that each constant multiplies a spec entry directly.
 
 | key | `b(s)` | reduced-spec entry that gains `c h(params)` | slow mode type |
 | --- | --- | --- | --- |
@@ -273,19 +274,19 @@ The keys are chosen so that each constant multiplies a spec entry directly:
 | `:x2` | `s²` | `E_L`, as `2 c h` (the form is `½ E_L s²`) | extended or harmonic |
 
 All data points (every surface, every grid point) enter one least-squares solve, `A \\ y` (QR).
-`stderr[i] = sqrt(σ² (AᵀA)⁻¹ᵢᵢ)` with `σ² = RSS/(n - p)`; it is `NaN` when `n == p`.
+`stderr[i] = sqrt(σ² (AᵀA)⁻¹ᵢᵢ)` with `σ² = RSS/(n - p)`, and it is `NaN` when `n == p`.
 On a compact slow mode a harmonic above `⌊M/2⌋` (`M` the smallest grid) would alias onto a lower one and is refused.
 Fewer points than constants, a rank-deficient design matrix (including a basis function that vanishes on every grid point), or an unknown key
 is an `ArgumentError`.
 
-The surfaces must share one source spec and slow mode, and may differ only in the parameters that occur in the model's expressions (the fitted-over parameters);
-every other entry of their `θ` must agree exactly, else an `ArgumentError` names the parameter.
-The reduced spec's parameters are the fitted-over ones and those of `E_C[s,s]` and `n_g[s]` that the fast spec does not depend on;
-every other parameter of `E_C[s,s]` and `n_g[s]` is substituted by its shared fixed value, as in [`slow_spec`](@ref).
+The surfaces must share one source spec and slow mode, and may differ only in the parameters that occur in the model's expressions (the fitted-over parameters).
+Every other entry of their `θ` must agree exactly, else an `ArgumentError` names the parameter.
+The reduced spec's parameters are the fitted-over ones and those of `E_C[s,s]` and `n_g[s]` that the fast spec does not depend on.
+Every other parameter of `E_C[s,s]` and `n_g[s]` is substituted by its shared fixed value, as in [`slow_spec`](@ref).
 Parameters held fixed while computing the surfaces therefore never remain free in the reduced spec.
 `metadata["_bo"]` records the source spec (as a JSON object), the slow mode, the substituted parameters (values written into the reduced spec as numbers), the surface parameters (every value held fixed while computing the surfaces, substituted or not), each surface's slow grid and fitted-over values,
-the model, constants, standard errors and residuals; `metadata["_generator"]` records the package version.
-The residuals are the reduced spec's truncation measure: how far the model is from the computed surfaces.
+the model, constants, standard errors and residuals. `metadata["_generator"]` records the package version.
+The residuals are the reduced spec's truncation measure, how far the model is from the computed surfaces.
 A surface does not know the fast leaf that produced it, so callers add numerical settings (fast-leaf bases and cutoffs, solver tolerances)
 to the metadata before saving, under their own `_`-prefixed keys or inside `_bo`.
 """

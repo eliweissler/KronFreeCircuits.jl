@@ -6,13 +6,13 @@
 
 The port `key = (mode, p)`, or the joint port `key = [(mode, p), ...]` of factors on distinct modes, as an operator on
 the product basis of `node` (its children's kept states, axis 1 fastest), identity on the axes the key does not touch.
-Each factor is its child's operator: the child node's stored port, or the basis operator of a leaf mode.
+Each factor is its child's operator, the child node's stored port or the basis operator of a leaf mode.
 It is real exactly when every factor's operator is real (a real child's real-character port), else complex, and
-Hermitian (`ishermitian`) exactly when every factor is, to rounding (`n`, `φ` and their squares; not `e^{iφ}` or
+Hermitian (`ishermitian`) exactly when every factor is, to rounding (`n`, `φ` and their squares, but not `e^{iφ}` or
 `e^{2πin·k}`, k ≠ 0).
 `on` places it as a solver's `on` does (`CuArray` needs `using CUDA, cuTENSOR`).
 
-A factor whose port the child node did not form throws an `ArgumentError` (list the port in that child's `ports`); so do
+A factor whose port the child node did not form throws an `ArgumentError` (list the port in that child's `ports`). So do
 a mode outside `node` and an augmented node (its stored states are not on its product basis).
 """
 function port_operator(sys::System, key::Tuple{Symbol,Port}, node::Node=sys.root.node; on=Array)

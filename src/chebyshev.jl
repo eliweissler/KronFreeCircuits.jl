@@ -32,8 +32,8 @@ end
     _chebyshev_filter!(A, B, C, H, X, λcut, λmax, degree, rescale_every) -> Z
 
 `Z = T_degree((H − c) / e) X` with `c = (λmax + λcut) / 2`, `e = (λmax − λcut) / 2`, up to a positive
-scale per column: every `rescale_every` steps the live pair is divided column-wise by the norm of the
-newer member. `A`, `B`, `C` are scratch of `X`'s size; the result is one of them.
+scale per column. Every `rescale_every` steps the live pair is divided column-wise by the norm of the
+newer member. `A`, `B` and `C` are scratch of `X`'s size, and the result is one of them.
 """
 function _chebyshev_filter!(A, B, C, H::KronFreeOperator, X, λcut::Real, λmax::Real, degree::Int, rescale_every::Int)
     c = (λmax + λcut) / 2

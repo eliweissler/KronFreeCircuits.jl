@@ -5,7 +5,7 @@
     Retained{T}
 
 What a node's solve computed beyond its kept vectors (the `retained` field of `MaterializedNode`).
-`energies` are every computed eigenvalue, in the solver's ascending order; the node's `kept` indexes them.
+`energies` are every computed eigenvalue, in the solver's ascending order, and the node's `kept` indexes them.
 `unkept` are the increasing indices among them that were not kept.
 `vectors` are the unkept eigenvectors, one column per entry of `unkept`, as the solver returned them (no phase fixed), or `nothing` when the node does not retain them (its `retain` option, see [`Node`](@ref)).
 `complete` is true when `vectors` are stored and the kept and unkept states together are the whole spectrum of the node's product space.
@@ -37,32 +37,32 @@ _kept_only(::Type{T}, energies, vectors::AbstractMatrix, dims, followed::Bool) w
 """
     MaterializedNode{T}
 
-A diagonalized node, stored in its arithmetic: `T = Float64` for a node classified real (see [`classify`](@ref)),
+A diagonalized node, stored in its arithmetic, with `T = Float64` for a node classified real (see [`classify`](@ref)),
 else `ComplexF64`.
 `dims` are the axis sizes of the node's product basis (a basis child's dimension, or a node
-child's number of kept states); `vectors` is `prod(dims) × length(kept)` in that basis, with
+child's number of kept states). `vectors` is `prod(dims) × length(kept)` in that basis, with
 `energies` the kept eigenvalues (absolute, GHz) and `kept` their indices among the computed
 eigenpairs.  `ports[(mode, port)]` is the port operator in the kept eigenbasis.
-`joint_ports[key]` is the joint port of a sorted factor list `key` spanning several of the node's modes: the operator
+`joint_ports[key]` is the joint port of a sorted factor list `key` spanning several of the node's modes. It is the operator
 `V† (⊗ₐ Oₐ) V` in the kept eigenbasis, formed in the product basis before the projection, in its natural type by its
-key's character; every key has two or more factors.
+key's character. Every key has two or more factors.
 Each costs `kept²` of memory, plus two product-basis scratch blocks while it is formed.
 `children` holds, in axis order, the child's `Basis` or `MaterializedNode`.
-Ports have their natural type: on a real node a real-character port is a
-`Matrix{Float64}` and an imaginary, paired or general one a `Matrix{ComplexF64}`; on a complex node every port is a
+Ports have their natural type. On a real node a real-character port is a
+`Matrix{Float64}` and an imaginary, paired or general one a `Matrix{ComplexF64}`. On a complex node every port is a
 `Matrix{ComplexF64}`.
 A [`GivenSystem`](@ref) child is materialized as a `MaterializedNode{Float64}` whose `node` is the given
 system, with identity `vectors` and `peak_amplitudes`, all states kept, its operators as the ports
-`(mode, Port(kind, 0))` in their natural type (real data as a `Matrix{Float64}`, otherwise complex), and `children = Any[g]`;
-a real parent consumes it directly, and a complex parent converts its ports.
+`(mode, Port(kind, 0))` in their natural type (real data as a `Matrix{Float64}`, otherwise complex), and `children = Any[g]`.
+A real parent consumes it directly, and a complex parent converts its ports.
 
 `peak_component[j]` is the linear index, in the node's product basis, of kept state `j`'s peak
-point: at a leaf (all children bases) the positive-sector argmax used by `:positive_sector`, at a
+point. At a leaf (all children bases) it is the positive-sector argmax used by `:positive_sector`, at a
 branch the dominant coefficient `argmax |c|` (restricted to the positive sector on basis-child
 axes), whose physical point is resolved recursively through the children's `peak_component` (a
 basis child's index is its own point).
 `peak_amplitudes[p, j]` is the exact full-space amplitude of kept state `j` at the peak point of
-kept state `p`; a leaf's is `vectors[peak_component, :]`.
+kept state `p`. A leaf's is `vectors[peak_component, :]`.
 
 `retained` (a [`Retained`](@ref)) holds every computed energy and, when the node retains them, the eigenvectors its solver computed but did not keep.
 A node built by hand without it, a given system and an augmented child store their kept states only.
@@ -100,10 +100,10 @@ end
 """
     System
 
-A materialized tree: the root `MaterializedNode`, the `spec` it was built from (`nothing` when
+A materialized tree, holding the root `MaterializedNode`, the `spec` it was built from (`nothing` when
 built from a term list), the `terms` it was built from, the parameters `θ` it was evaluated at,
 the scalar `constant` added at the root, and the [`AugmentedChild`](@ref)ren it was built with, in the order given
-(read them with [`augmented`](@ref); empty when none were given).
+(read them with [`augmented`](@ref), empty when none were given).
 """
 struct System
     root::MaterializedNode
@@ -130,46 +130,46 @@ The first form expands `spec` with [`circuit_terms`](@ref) and [`constant_term`]
 delegates to the second, which takes a user-built (filtered, transformed) term list and a scalar
 `constant`.
 The second checks every `PeriodicGrid` against the harmonics `k` of every `expiphi(k)` factor on its
-mode in the term list (the spec's cosines and `extra_terms` alike): `k` must be an integer and
+mode in the term list (the spec's cosines and `extra_terms` alike). Each `k` must be an integer and
 divide the grid size (`check_sectors`).
 
-The constant is added at the root only: the `energies` of every child node exclude it.
+The constant is added at the root only, so the `energies` of every child node exclude it.
 `previous`, a `System` of the same tree, supplies each node's previous solution (same tree
 position) to the `:follow` phase convention, to selection rules, and to `LOBPCG` nodes as their
 initial block.
 That block is the previous kept vectors (their raw coefficients in the node's product basis),
-padded on the right with random columns to `compute` or truncated to it; a node whose `dims`
+padded on the right with random columns to `compute` or truncated to it. A node whose `dims`
 changed starts cold.
 Only the kept vectors seed it, so when `compute > keep` the remaining columns start random and the
 block is only partially warm.
-A node that retains (its `retain` option, see [`Node`](@ref)) also stores the vectors its solver computed but did not keep, and every node stores all its computed energies (the `retained` field of `MaterializedNode`); a retaining `Dense` node computes its full decomposition and stores the whole spectrum.
-The `follow` rule and the `:follow` phase compare physical overlaps: the previous kept vectors are
+A node that retains (its `retain` option, see [`Node`](@ref)) also stores the vectors its solver computed but did not keep, and every node stores all its computed energies (the `retained` field of `MaterializedNode`). A retaining `Dense` node computes its full decomposition and stores the whole spectrum.
+The `follow` rule and the `:follow` phase compare physical overlaps. The previous kept vectors are
 first transported into the current product basis through the overlaps of the previous and current
 child kept states, computed recursively (the identity on basis axes).
-This needs, at every such node and below it, the same product dims and equal bases on basis axes;
-otherwise an `ArgumentError` is thrown (overlaps across different primitive bases are not
+This needs, at every such node and below it, the same product dims and equal bases on basis axes.
+Otherwise an `ArgumentError` is thrown (overlaps across different primitive bases are not
 implemented, and equal dimensions alone do not establish the same basis).
-A parameter missing from `θ`, or one whose value is not of a `Real` type (all system parameters are real; pass a
+A parameter missing from `θ`, or one whose value is not of a `Real` type (all system parameters are real, so pass a
 complex amplitude as two real parameters), raises an `ArgumentError` naming it.
 
-Each `mode => basis` leaf child is checked against the mode's type: a compact mode (`:c`) needs
+Each `mode => basis` leaf child is checked against the mode's type. A compact mode (`:c`) needs
 a `ChargeBasis` or `PeriodicGrid`, an extended (`:e`) or harmonic (`:h`) mode a `PhaseGrid` or `FockBasis`.
-The spec form takes the types from the spec; the term-list form from `modetypes` (mode => type),
+The spec form takes the types from the spec, the term-list form from `modetypes` (mode => type),
 skipping modes absent from it (an empty dictionary skips the check).
 
 Every node is classified once, from the term list and the tree, as real or complex arithmetic (its `arithmetic`
-option; see [`Node`](@ref)); a node with `arithmetic = :real` whose structure does not guarantee a real Hamiltonian
+option, see [`Node`](@ref)). A node with `arithmetic = :real` whose structure does not guarantee a real Hamiltonian
 throws an `ArgumentError`.
 
 A term routed to a branch node with two or more factors inside the same child is applied through that child's joint
-port (`joint_ports` of `MaterializedNode`): the operator `V† (⊗ₐ Oₐ) V` of those factors, formed in the child's
+port (`joint_ports` of `MaterializedNode`), the operator `V† (⊗ₐ Oₐ) V` of those factors, formed in the child's
 product basis before its projection onto the kept states, never a product of separately projected single ports.
 A term with two or more factors on one mode throws an `ArgumentError`.
 
-`augmented`, a vector of [`AugmentedChild`](@ref) (from [`augment`](@ref)), presents some nodes of the tree through a basis of their own: such a node is not solved, and its `solved` is used as that child, with any port or joint port the tree needs that it lacks formed from its kept vectors.
+`augmented`, a vector of [`AugmentedChild`](@ref) (from [`augment`](@ref)), presents some nodes of the tree through a basis of their own. Such a node is not solved, and its `solved` is used as that child, with any port or joint port the tree needs that it lacks formed from its kept vectors.
 The terms are routed as usual, so the terms inside an augmented node are not used, and its ancestors' operators are built exactly as on a solved child.
-An augmented child is used as built, at the terms and `θ` that `augment` was given; it is the caller's job to rebuild it when they change.
-A `θ` that differs from the augmented child's in a parameter its stored (bare) terms depend on is an `ArgumentError`; the terms themselves are not checked, nor the parameters of the terms inside a branch child.
+An augmented child is used as built, at the terms and `θ` that `augment` was given. It is the caller's job to rebuild it when they change.
+A `θ` that differs from the augmented child's in a parameter its stored (bare) terms depend on is an `ArgumentError`. The terms themselves are not checked, nor the parameters of the terms inside a branch child.
 An augmented node, and every ancestor of it, runs in complex arithmetic.
 The `System` records the augmented children, which [`augmented`](@ref) returns.
 An augmented node that is not in the tree or is its root, a node given twice, an augmented node inside another one, `augmented` together with `previous`, and an augmented node or an ancestor of one with `arithmetic = :real` each throw an `ArgumentError`.
@@ -386,10 +386,10 @@ end
 
 The previous kept vectors expressed in the current product basis, `R̃ = (⊗_a S_a') prev.vectors`
 with `S_a = _child_overlap(prev.children[a], children[a])` on node axes and the identity on basis
-axes, so that `R̃' * V` are physical overlaps `⟨previous kept i | current j⟩` (exact: the children's
-discarded states do not enter an overlap with a current state).
+axes, so that `R̃' * V` are physical overlaps `⟨previous kept i | current j⟩`. This is exact, since the children's
+discarded states do not enter an overlap with a current state.
 `R̃` has the promoted element type of `prev.vectors` and the overlaps (real only when all of them are).
-Requires the checks of `_check_transportable`; `prev.vectors` is never written.
+Requires the checks of `_check_transportable`. `prev.vectors` is never written.
 """
 function _transport_previous(prev::MaterializedNode, children, dims)
     _check_transportable(prev, children, dims)
@@ -411,7 +411,7 @@ end
 """
     _child_overlap(prev::MaterializedNode, cur::MaterializedNode) -> Matrix
 
-The physical overlaps `⟨prev kept i | cur kept j⟩`: at a leaf `prev.vectors' * cur.vectors`, at a
+The physical overlaps `⟨prev kept i | cur kept j⟩`, at a leaf `prev.vectors' * cur.vectors`, at a
 branch `_transport_previous(prev, cur.children, cur.dims)' * cur.vectors`, in the promoted element type.
 Throws an `ArgumentError` when the dims or a basis child differ anywhere below.
 """
@@ -541,9 +541,9 @@ _compute_count(node::Node, dims) = node.compute == 0 ? prod(dims) : min(node.com
 """
     resolve(solver, info) -> Solver
 
-The solver that diagonalizes a node, given its `solver` field and `info = (; isleaf, dims, m)`:
-whether all its children are bases, its product dimensions, and the number of eigenpairs requested.
-Every solver resolves to itself; [`Auto`](@ref) resolves by the node's shape (see its docstring).
+The solver that diagonalizes a node, given its `solver` field and `info = (; isleaf, dims, m)`,
+which holds whether all its children are bases, its product dimensions, and the number of eigenpairs requested.
+Every solver resolves to itself. [`Auto`](@ref) resolves by the node's shape (see its docstring).
 `materialize` resolves each node once, before building its operator, and builds the operator's
 storage and scratch from the resolved solver.
 """
@@ -691,7 +691,7 @@ const _NODE_LOG = Base.ScopedValues.ScopedValue{Union{Nothing,Vector{Any}}}(noth
 
 Run `f()` (typically a `materialize` call) and return its result with one record per node solved inside it, in
 the order solved (children before their parent, so the root is last).
-Each record is a named tuple:
+Each record is a named tuple with
 `modes` (the node's modes), `dims` (its product-basis axis sizes), `dim` (their product), `compute` (eigenpairs
 asked for), `kept`, `solver` (the resolved solver's type name), `real` (real arithmetic),
 `operator_seconds` (building the node's operator from its children's ports and its terms),
@@ -699,7 +699,7 @@ asked for), `kept`, `solver` (the resolved solver's type name), `real` (real ari
 ports its ancestors need), and `iterations`, `n_matvec` and `warm` (a warm-started initial block) for a `LOBPCG`
 node, `nothing` otherwise.
 Given systems and basis children are not solved and have no record.
-Times are wall clock (`time_ns`); a device solve returns host arrays, so its time includes the device work.
+Times are wall clock (`time_ns`). A device solve returns host arrays, so its time includes the device work.
 """
 function node_timings(f)
     log = Any[]
@@ -865,9 +865,10 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
                 @warn "Branch node on modes $(modes(node)): kept state $j: its dominant product component's own " *
                       "peak amplitude vanishes ($d), so its phase is fixed by an amplitude of $(abs(α))" maxlog=10
             elseif abs(α) / d < _HYBRID_RATIO
-                @warn "Branch node on modes $(modes(node)): kept state $j has joint-peak amplitude $(abs(α)), " *
+                @info "Branch node on modes $(modes(node)): kept state $j has joint-peak amplitude $(abs(α)), " *
                       "ratio $(abs(α) / d) < $_HYBRID_RATIO to its dominant product component's (heavy " *
-                      "hybridization); its phase is fixed by a small amplitude" maxlog=10
+                      "hybridization), so its phase is fixed by a small amplitude. In a sweep, " *
+                      "phase=:follow with previous= keeps each state's phase consistent from point to point" maxlog=10
             end
             view(V, :, j) .*= _unphase(eltype(V), α)
         end
@@ -970,10 +971,10 @@ end
     operator(sys, node=root) -> KronFreeOperator
 
 The Hamiltonian of `node` in its product basis at `sys.θ`, rebuilt from the materialized children
-exactly as `materialize` built it (the root's includes the constant; its scratch and storage follow
-the node's solver, as resolved by `materialize`); it is real exactly when the node was materialized in real arithmetic.
+exactly as `materialize` built it (the root's includes the constant, and its scratch and storage follow
+the node's solver, as resolved by `materialize`). It is real exactly when the node was materialized in real arithmetic.
 An ancestor of an augmented node gets the operator it was diagonalized with, on the augmented child's states.
-An augmented node itself throws an `ArgumentError`: its stored states diagonalize its bare operator projected on its
+An augmented node itself throws an `ArgumentError`. Its stored states diagonalize its bare operator projected on its
 union basis, not an operator on its product basis, and [`augmented`](@ref) gives the `AugmentedChild` with that basis
 and the bare terms.
 A node inside an augmented node is the one of the bare solve given to [`augment`](@ref), and its operator is rebuilt
@@ -994,12 +995,12 @@ end
 """
     arithmetic(sys, node=root) -> Symbol
 
-The arithmetic `node` was materialized in: `:real` when it is stored as a `MaterializedNode{Float64}` (real
+The arithmetic `node` was materialized in, `:real` when it is stored as a `MaterializedNode{Float64}` (real
 eigenvectors), else `:complex`.
 """
 arithmetic(sys::System, node::Node=sys.root.node) = materialized(sys, node) isa MaterializedNode{Float64} ? :real : :complex
 
-"Kept energies of `node` (default: the root), absolute, GHz."
+"Kept energies of `node` (the root by default), absolute, GHz."
 energies(sys::System, node::Node=sys.root.node) = materialized(sys, node).energies
 
 "Kept eigenvectors of `node` in its product basis, one column per kept state, as stored (`Matrix{Float64}` for a node in real arithmetic)."
@@ -1008,7 +1009,7 @@ eigenvectors(sys::System, node::Node=sys.root.node) = materialized(sys, node).ve
 """
     port(sys, mode, p, node=root) -> Matrix{Float64} or Matrix{ComplexF64}
 
-The port `p` of `mode` in the kept eigenbasis of `node`, as stored: a `Matrix{Float64}` for a real-character port of a
+The port `p` of `mode` in the kept eigenbasis of `node`, as stored. It is a `Matrix{Float64}` for a real-character port of a
 node in real arithmetic, else a `Matrix{ComplexF64}` (see `MaterializedNode`).
 """
 function port(sys::System, mode::Symbol, p::Port, node::Node=sys.root.node)
@@ -1023,8 +1024,8 @@ end
     port(sys, key::AbstractVector{Tuple{Symbol,Port}}, node=root) -> Matrix{Float64} or Matrix{ComplexF64}
 
 The joint port of the factors `key`, `[(mode, port), ...]` on distinct modes of `node`, in its kept eigenbasis, as
-stored: `V† (⊗ₐ Oₐ) V`, formed before the projection (see `MaterializedNode`).
-A key of one factor is the single port `port(sys, mode, p, node)`; a longer one is looked up in any order of its
+stored, `V† (⊗ₐ Oₐ) V` formed before the projection (see `MaterializedNode`).
+A key of one factor is the single port `port(sys, mode, p, node)`. A longer one is looked up in any order of its
 factors, and throws an `ArgumentError` when that joint port was not formed for `node` (only the joint ports that terms
 routed to its ancestors apply are formed).
 """
@@ -1041,7 +1042,7 @@ end
 """
     port(sys, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
 
-The spec-form spelling `port(sys, :n, :phi_2)`: `kind` is one of `:n, :n2, :phi, :phi2,
+The spec-form spelling `port(sys, :n, :phi_2)`. `kind` is one of `:n, :n2, :phi, :phi2,
 :expiphi, :exp2pin`, and `k` the exponent coefficient of the exponential ports.
 """
 port(sys::System, kind::Symbol, mode::Symbol, node::Node=sys.root.node; k::Real=0.0) =
@@ -1051,7 +1052,7 @@ port(sys::System, kind::Symbol, mode::Symbol, node::Node=sys.root.node; k::Real=
     charge_port(sys, mode) -> Matrix{Float64} or Matrix{ComplexF64}
 
 The physical charge `n` of `mode` in the kept eigenbasis of the leaf that holds it, `V′ n V`, computed on demand from
-that leaf's kept vectors, in the port's natural type (as [`port`](@ref)): real for a real-character `n` (a `ChargeBasis`
+that leaf's kept vectors, in the port's natural type (as [`port`](@ref)). It is real for a real-character `n` (a `ChargeBasis`
 mode of a leaf in real arithmetic), complex for a grid's imaginary `n` or on a complex node.
 It equals `port(sys, mode, nport(), leaf)` when that port was formed.
 """

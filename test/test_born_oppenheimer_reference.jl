@@ -1,5 +1,6 @@
 # Gated (KRONFREE_SLOW_TESTS=1): the zero-pi Born–Oppenheimer reproduction of Di Paolo et al., arXiv:1811.07921v1, Appendix B.
 # The settings and inputs come from the reference fixture written by bench_archive/born_oppenheimer/zero_pi.jl
+# (removed from the repository; in its history up to commit da4597a)
 # (producer `independent BO numerics`); the published coefficients are compared against, never stored as results.
 using KronFreeCircuits.Experimental                                   # experimental: mean field, Born–Oppenheimer
 

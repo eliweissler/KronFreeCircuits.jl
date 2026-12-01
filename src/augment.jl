@@ -62,7 +62,7 @@ end
 """
     bare_child(parent, terms, θ, child) -> MaterializedNode
 
-The bare solve of `child`: the node as the root of its own tree, on its own terms only, with every node complex.
+The bare solve of `child`, the node as the root of its own tree, on its own terms only, with every node complex.
 It forms the ports and joint ports of `child_keys(parent, terms, child)`, so that its kept states can serve as a table.
 A branch child's own children are solved here once, and every `mean_field_child` of it reuses them.
 """
@@ -137,8 +137,8 @@ end
     union_basis(sources; m, drop = 1e-6, allow_fewer = false) -> (U, report)
 
 Merge `sources`, a vector of `BasisSource`, into one orthonormal basis `U` of `m` columns.
-The merge is level by level: the first offered column of each source in the order given, then the second of each, and so on, until `m` vectors are accepted.
-A candidate is orthogonalized against the accepted vectors by classical Gram–Schmidt applied twice, and accepted when the norm of the remainder is above `drop`; it is then normalized.
+The merge is level by level. It takes the first offered column of each source in the order given, then the second of each, and so on, until `m` vectors are accepted.
+A candidate is orthogonalized against the accepted vectors by classical Gram–Schmidt applied twice, and accepted, then normalized, when the norm of the remainder is above `drop`.
 A source that is capped or windowed stops offering at its limit, so an uncapped source fills the remainder.
 `report` is a `UnionReport` counting, for each source, the vectors accepted and the vectors offered and rejected.
 Ending with fewer than `m` vectors is an `ArgumentError` that prints the report, unless `allow_fewer = true`, which returns the vectors found.
@@ -199,8 +199,9 @@ end
 A child presented to its parent through a basis of its own choosing, the union basis `U`, instead of its ordinary solve.
 `node` is the child, and `basis` is `U` on the child's own product space, one orthonormal column per vector.
 `terms` are the child's bare terms, those `route` places at the child itself, with no mean-field terms.
-`θ` is the parameter point given to `augment`, at which `solved` was formed; `materialize` refuses the child at a `θ` that differs from it in a parameter that `terms` depend on.
-`solved` holds the child's bare operator projected on `basis` and diagonalized: its vectors are `basis * W`, lowest energy first, all `size(basis, 2)` of them.
+`θ` is the parameter point given to `augment`, at which `solved` was formed.
+`materialize` refuses the child at a `θ` that differs from it in a parameter that `terms` depend on.
+`solved` holds the child's bare operator projected on `basis` and diagonalized. Its vectors are `basis * W`, lowest energy first, all `size(basis, 2)` of them.
 `solved` forms the ports and joint ports that its parent's terms need inside the child, as `child_keys` lists them.
 `report` is the `UnionReport` of the merge that built `basis`.
 Pass it to `materialize` with `augmented` to use it in place of the child's ordinary solve.
@@ -219,14 +220,17 @@ end
 
 The child `child` of `parent` presented through the orthonormal basis `U` on its own product space.
 `bare` is the child's bare solve (`bare_child`), whose children span the product space and are not solved again.
-It must be the solve on which the columns of `U` are expressed: for vectors from `mean_field_solutions`, the same object that was passed to it as `bare` (another solve of the child can have other kept vectors in its children, and `U` would then be read on another product basis without any error).
+It must be the solve on which the columns of `U` are expressed.
+For vectors from `mean_field_solutions` that is the same object that was passed to it as `bare`.
+Another solve of the child can have other kept vectors in its children, and `U` would then be read on another product basis without any error.
 The child's bare operator `H`, on its own terms only and in complex arithmetic, is projected to `U' * H * U` and diagonalized densely.
 Every column is kept, so the child presents `size(U, 2)` states, and its `compute` and `keep` settings do not apply.
 The kept vectors are `U * W` with `W` the eigenvectors of the projection, with the child's phase convention and the ports and joint ports of `child_keys(parent, terms, child)`.
 `report` is stored with the result, as are a copy of `U` and `θ`.
 The result is used as built, at these `terms` and `θ`.
-`materialize` refuses it at a `θ` that differs from this one in a parameter the child's bare terms depend on; it does not check the terms themselves, nor the parameters of the terms inside a branch child (those of its bare solve), and it is the caller's job to rebuild the child when they change.
-A union basis that is not made of eigenvectors of the child can trigger the parent's "heavy hybridization" phase warning, which reports on the phase convention and is not an error.
+`materialize` refuses it at a `θ` that differs from this one in a parameter the child's bare terms depend on.
+It does not check the terms themselves, nor the parameters of the terms inside a branch child (those of its bare solve), and it is the caller's job to rebuild the child when they change.
+A union basis that is not made of eigenvectors of the child can trigger the parent's "heavy hybridization" phase message, an `@info` that reports on the phase convention and is not an error.
 An `ArgumentError` is thrown when `bare` is not a solve of `child`, when `U` does not have one row per state of the product space or has no column, and when `U' * U` differs from the identity by more than `1e-8`.
 """
 function augment(parent::Node, terms::Vector{Term}, θ::NamedTuple, child::Node, bare::MaterializedNode,

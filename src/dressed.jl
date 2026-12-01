@@ -4,10 +4,10 @@
 """
     bare_labels(sys, node=root; depth=1) -> Vector{Tuple}
 
-The bare label of every product state of `node`, in product-basis order (axis 1 fastest): the
-tuple of child indices.
+The bare label of every product state of `node`, the tuple of child indices, in product-basis
+order (axis 1 fastest).
 With `depth > 1`, a node child's index is replaced by that child's dominant bare label,
-computed with `depth - 1`; basis children keep their basis index.
+computed with `depth - 1`. Basis children keep their basis index.
 """
 function bare_labels(sys::System, node::Node=sys.root.node; depth::Int=1)
     depth >= 1 || throw(ArgumentError("depth must be at least 1"))
@@ -59,7 +59,7 @@ end
 """
     dressed_index(sys, node, label) -> Union{Int,Nothing}
 
-Index of the kept state with the largest overlap with the product state `label`; warns when
+Index of the kept state with the largest overlap with the product state `label`. Warns when
 that overlap is below 0.5, and returns `nothing` when the product state has (numerically) no
 weight on the kept states.
 """
@@ -80,14 +80,14 @@ dressed_index(sys::System, label::Tuple) = dressed_index(sys, sys.root.node, lab
 """
     dressed_state_string(sys, node=root, n; thresh=1e-3, digits=3, label=nothing, latex=false) -> String
 
-The dressed state `n` of `node` written as a sum of bare product states, for printing:
+The dressed state `n` of `node` written as a sum of bare product states, for printing.
 `println(dressed_state_string(sys, 0))` shows `|ψ₀⟩ = 0.981|0,0⟩ − 0.172|1,1⟩`.
 
-**Indices are physics indices counted from 0, not Julia indices from 1**: `n = 0` is the lowest kept dressed state,
+**Indices are physics indices counted from 0, not Julia indices from 1.** `n = 0` is the lowest kept dressed state,
 and each bare label `|i,j,…⟩` counts each child's kept states from 0 (the ground state of a child is 0). The same state
 in Julia indexing is `decompose(sys, node, n + 1)`, whose labels are these plus one.
 
-Terms with weight `|c|² ≥ thresh` are listed by descending weight, each amplitude rounded to `digits` digits; a complex
+Terms with weight `|c|² ≥ thresh` are listed by descending weight, each amplitude rounded to `digits` digits. A complex
 amplitude prints in parentheses, `(0.98+0.01i)`. `label` replaces `ψₙ` on the left-hand side, and `latex=true` returns
 LaTeX (`\\widetilde{|\\psi_{n}\\rangle} = 0.981\\,|0,0\\rangle - …`) without surrounding `\$`.
 """

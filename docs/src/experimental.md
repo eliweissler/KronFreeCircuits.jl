@@ -1,18 +1,19 @@
 # Experimental
 
-Features that work and are tested but whose interface is not settled live in `KronFreeCircuits.Experimental`, kept out of the main export list:
+Features that work and are tested but whose interface is not settled live in `KronFreeCircuits.Experimental`, outside the main export list.
 
 ```julia
 using KronFreeCircuits, KronFreeCircuits.Experimental
 ```
 
-The examples on this page are not run when the documentation is built: they take minutes, not seconds.
-The fixtures they load are in the package's `test/fixtures`, so run them from the package directory, `cd(pkgdir(KronFreeCircuits))`.
+!!! note
+    These examples take minutes and are not run by the docs build.
+    Run them from `pkgdir(KronFreeCircuits)`.
 
 ## Born–Oppenheimer reduction
 
 A slow mode can be promoted to a parameter, the fast modes diagonalized on a grid of its coordinate, and the resulting surface fitted to a one-mode reduced spec.
-The zero-pi of Di Paolo et al. (arXiv:1811.07921v1, Appendix B), with θ slow and φ fast:
+This is the zero-pi of Di Paolo et al. (arXiv:1811.07921v1, Appendix B), with θ slow and φ fast.
 
 ```julia
 using KronFreeCircuits, KronFreeCircuits.Experimental
@@ -28,19 +29,20 @@ save_spec("zero_pi_reduced.json", F.spec; metadata=F.metadata)              # a 
 ```
 
 `slow_spec(S[1])` gives the slow spec of one surface from its Fourier coefficients instead of a fit.
-Promotion is a spec-to-spec transformation; a charge coupling between slow and fast modes is rejected, and only the single lowest surface is used (no derivative couplings).
-The reproduction (`bench_archive/born_oppenheimer/zero_pi.jl`, results in `bench_archive/born_oppenheimer/results.md`) matches the published E_α and E_γ to 0.12% with E_Cφ derived from the plasma-frequency identity.
+Promotion is a spec-to-spec transformation.
+A charge coupling between slow and fast modes is rejected, and only the lowest surface is used, with no derivative couplings.
+This reproduction matches the published E_α and E_γ to 0.12%.
 
 ## Mean-field bases
 
-In a frame that mixes modes, a Josephson cosine straddles several children, so a bare leaf never sees a junction and its eigenstates are a poor basis for the parent.
-A child can instead be solved in the mean field of its siblings, and the mean-field states of several self-consistent solutions (one per well) can become the basis through which the child is presented to its parent.
-The parent's operator is unchanged: it is projected on the new basis, so only the truncation changes.
+In a frame that mixes modes, a Josephson cosine spans several children.
+A bare leaf then never sees the junction, and its eigenstates are a poor basis for the parent.
+Instead, solve each child in the mean field of its siblings, once per well, and give the parent the union of those states.
+The parent's Hamiltonian is unchanged.
+Only the truncation is.
 This is the self-consistent product-state method of the circuit-quantization paper's Appendix C.
 
-The basis augmentation it feeds (`augment`, `union_basis`, `BasisSource`, `AugmentedChild`, `augmented`) is core and public but not exported, so the example imports it by name.
-The loop is a few lines.
-The KITE in the paper's optimum frame (`test/fixtures/kite/optimum.json`, a spec of constants), with one leaf per mode keeping 20 states and two wells feeding each leaf's basis:
+Here is the KITE in the paper's optimum frame. Each mode has its own leaf, which keeps 20 states, and two wells feed each leaf's basis.
 
 ```julia
 using KronFreeCircuits, KronFreeCircuits.Experimental
@@ -49,8 +51,10 @@ using KronFreeCircuits: augment, union_basis, BasisSource
 spec = load_spec("test/fixtures/kite/optimum.json")
 θ = (;)
 terms = circuit_terms(spec)
-leaves = [Node([m => b]; solver=Dense(), compute=20, keep=lowest(20), arithmetic=:complex)
-          for (m, b) in suggest_bases(spec; charge_cutoff=16, max_points=120, extent_scale=1.5, when_capped=:allow)]
+bases = [ChargeBasis(16), PhaseGrid(-18.915907192616967, 18.915907192616967, 120),      # the paper's bases
+         PhaseGrid(-17.714011073078225, 17.714011073078225, 120)]
+leaves = [Node([m.name => b]; solver=Dense(), compute=20, keep=lowest(20), arithmetic=:complex)
+          for (m, b) in zip(spec.modes, bases)]
 root = Node(leaves; solver=LOBPCG(tol=1e-10), compute=8, keep=lowest(8))
 
 # the self-consistent loop from each start; the distinct solutions, lowest product energy first
@@ -72,27 +76,27 @@ sys = materialize(root, spec, θ; augmented=aug)
 energies(sys)
 ```
 
-The wrapper does the same in one call (the solutions within `window = 0.5` GHz of the lowest, at most four, each child's first `m` mean-field states per solution; `bare = true` adds the bare ladder and `cap` limits each solution's share):
+`mean_field_augment` does the same in one call.
 
 ```julia
 r = mean_field_augment(root, spec, θ; m=12, starts)    # (; children, solutions, used, energy, unconverged)
 sys = materialize(root, spec, θ; augmented=r.children)
 ```
 
-The same bare solves go to `mean_field_solutions` and to `augment`: the solutions' states are coordinates on the bare solve's children, so `U` must be read on that solve, not on a new one.
-Both give a largest error of the four lowest levels of 2.2679e-3 GHz against the paper's reference levels, the value of the table below (run on 2026-11-11).
-The solves print `fix_phases!` notes for the compact leaf's degenerate charge pairs and PhaseGrid edge warnings for kept states 18 to 20, which no union of 12 states reaches.
+Pass the same bare solves to `mean_field_solutions` and to `augment`.
+The solutions' states are coordinates on the bare solve's children, so `U` must be read on that solve, not on a new one.
+Both routes give the optimum frame's `m = 12` entry of the table below, 2.2679e-3 GHz.
 
-`suggest_bases` sizes each grid from the mode's zero-point width and junction energies, and caps it at `max_points`.
-A binding cap (the formula asks for more points) keeps the extent with a larger step, so the mode is under-resolved and an energy on that grid is no longer an upper bound of the resolved problem's: an optimizer can then go below the true ground level.
-By default it warns; `when_capped = :error` refuses, and `when_capped = :allow` caps silently, as here, where 120 points are the figure's own choice.
+The bases are the ones the paper's prototype used, recorded in `test/fixtures/kite/meanfield_reference.json`, so the table below compares like with like.
+For a new circuit [`suggest_bases`](@ref) proposes bases.
 
-The other pieces: `self_consistent` (one run of the loop, also from a previous solution as a warm start), `default_starts`, `mean_field_child`, `bare_child`, `mean_field_terms`, `product_energy`, `expectations`, `pinned_expectations` and `delocalized_expectations`, and `edge_weight` for a grid leaf's edge support.
-An augmented child (`AugmentedChild`) keeps its union basis, its bare terms and the `θ` it was built at, and `augmented(sys)` returns those a system was built with; `materialize` refuses it at a `θ` that differs in a parameter its bare terms depend on.
-Mean field acts one level deep, among the children of one node, and mean-field and augmented nodes run in complex arithmetic.
+`materialize` refuses an augmented child at a `θ` that differs in a parameter its bare terms depend on.
+Mean field acts one level deep, among the children of one node.
+Mean-field and augmented nodes run in complex arithmetic.
 `KronFreeCircuits.operator(sys, node)` throws for an augmented node, and derivatives through the mean-field bases are not provided.
 
-Figure 8(b) of the paper, reproduced by `bench_archive/kite_meanfield/levels.jl`: the largest error of the four lowest levels, in GHz, with two-well leaves, against the reference calculation's (ratio in brackets):
+Figure 8(b) of the paper, reproduced.
+Each entry is the largest error of the four lowest levels in GHz, with two-well leaves, and in brackets its ratio to the reference calculation's.
 
 | frame | m = 8 | m = 12 | m = 16 | m = 20 |
 |---|---|---|---|---|
@@ -101,12 +105,12 @@ Figure 8(b) of the paper, reproduced by `bench_archive/kite_meanfield/levels.jl`
 | optimum | 3.6677e-02 (1.0000) | 2.2679e-03 (1.0000) | 2.6093e-04 (1.0000) | 2.0717e-05 (1.0000) |
 
 In the normal-mode and optimum frames the levels match the reference calculation's to 1.5e-13 GHz.
-In the published frame the two wells' states coincide on one mode up to the loop's convergence residue, whose Gram–Schmidt remainders straddle the `1e-6` drop threshold, so the union depends on where the loop stopped and on round-off; that is the inferred cause of the ratios 0.9986 and 0.9726.
-`bench_archive/kite_meanfield/optimize.jl` optimizes the frame from the identity on the product energy and ends at a frame as good as the paper's optimum (two wells at −9.429473654505 GHz against −9.429473599561 on the same bases), after 150 iterations, the cap, without meeting its gradient tolerance.
-Both scripts, their runs and the measured details are in `bench_archive/kite_meanfield/README.md`.
+In the published frame the two wells' states coincide on one mode, so the union basis there depends on round-off, the likely cause of the ratios below 1.
 
+Optimizing the frame from the identity on the product energy ends at a frame as good as the paper's optimum (two wells at −9.429473654505 GHz against −9.429473599561, on the same bases).
+The optimizer stopped at its 150-iteration cap without meeting its gradient tolerance.
 
 ## DMRG
 
-`dmrg_levels(H::MPO; nlevels, weight, ...)` finds the lowest levels of an MPO by DMRG, a thin wrapper on ITensorMPS that is available once `using ITensorMPS` loads the package extension.
-Building the MPO from a tree is the caller's; see its docstring in the [API reference](@ref "Experimental module").
+`dmrg_levels(H::MPO; nlevels)` wraps ITensorMPS DMRG for the lowest levels of an MPO, and loads with `using ITensorMPS`.
+You build the MPO yourself, as its docstring in the [API reference](@ref "Experimental module") describes.

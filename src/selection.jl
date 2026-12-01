@@ -15,7 +15,7 @@ end
 """
     SelectionContext(energies, vectors, ports, previous[, reference])
 
-What a selection rule may inspect after a node is diagonalized: the computed `energies`,
+What a selection rule may inspect after a node is diagonalized. It holds the computed `energies`,
 the eigenvector columns `vectors`, the port matrices in the eigenbasis keyed by `(mode, port)`,
 `previous`, the node's previous `MaterializedNode` (or `nothing`), and `reference`, the previous
 kept vectors expressed in the current product basis (or `nothing`).
@@ -24,10 +24,10 @@ physical overlaps, so that `reference' * vectors` are physical overlaps even whe
 re-diagonalized.
 The four-argument form takes `previous.vectors` (raw coefficients) as the reference, which is the
 physical overlap only when the children's bases are unchanged.
-`vectors` and the ports are stored real (`Matrix{Float64}`) or complex (`Matrix{ComplexF64}`), as the node stores them;
-other matrix types (a `Matrix{ComplexF32}`, an `Adjoint`) are converted to the one of their element type's kind, and
+`vectors` and the ports are stored real (`Matrix{Float64}`) or complex (`Matrix{ComplexF64}`), as the node stores them.
+Other matrix types (a `Matrix{ComplexF32}`, an `Adjoint`) are converted to the one of their element type's kind, and
 matrices already of a stored type are not copied.
-`reference` may be of either element type; overlaps promote.
+`reference` may be of either element type, and overlaps promote.
 """
 struct SelectionContext
     energies::Vector{Float64}
@@ -83,12 +83,12 @@ end
 """
     follow(reference=nothing; minoverlap=0.5)
 
-Adiabatic following: keep one current eigenstate per reference column, in reference order.
+Adiabatic following. The rule keeps one current eigenstate per reference column, in reference order.
 The reference is the node's previous kept eigenvectors when a previous materialization exists,
 transported into the current product basis through the children's physical overlaps (see
-[`SelectionContext`](@ref)); the explicit `reference` matrix (columns in the node's product basis)
+[`SelectionContext`](@ref)). The explicit `reference` matrix (columns in the node's product basis)
 is used only when there is none.
-Assignment is global greedy by overlap: all (reference, current) pairs are taken in order of
+Assignment is global greedy by overlap. All (reference, current) pairs are taken in order of
 decreasing `|⟨ref|cur⟩|`, a pair being assigned when both states are still free.
 A warning lists the reference states whose assigned overlap is below `minoverlap`.
 A node with this rule defaults to the `:follow` phase convention.
@@ -111,10 +111,10 @@ end
 Keep the computed eigenstates whose energy lies within `window` of the lowest computed energy, `E_i - E_1 <= window`,
 in ascending order, at most `max` of them when `max > 0`.
 An energy window spends a node's kept states where its spectrum is dense and saves them where it is sparse, and it makes
-the kept count of different nodes comparable (the same window everywhere); the count is then set by the physics, not by
+the kept count of different nodes comparable (the same window everywhere). The count is then set by the physics, not by
 the user, and `compute` only has to be large enough to close the window.
-When the highest computed state still lies inside the window (and no `max` has been reached) the window is not closed:
-the rule warns that `compute` should be raised, and keeps every computed state.
+When the highest computed state still lies inside the window (and no `max` has been reached) the window is not closed.
+The rule then warns that `compute` should be raised, and keeps every computed state.
 """
 within(window::Real; max::Integer=0) = Within(window, max)
 
@@ -205,7 +205,7 @@ end
 """
     validate_selection(idx, compute, rule)
 
-Check that `idx` is nonempty, has no duplicates, and lies in `1:compute`; return `idx`.
+Check that `idx` is nonempty, has no duplicates, and lies in `1:compute`, and return `idx`.
 """
 function validate_selection(idx, compute::Int, rule)
     name = string(typeof(rule))

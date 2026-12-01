@@ -178,7 +178,7 @@ end
     ref = KronFreeCircuits.JSON3.read(read(fixture("kite/meanfield_reference.json"), String)).optimum
     spec = load_spec(fixture("kite/optimum.json"))
     leaves = [Node([m => b]; solver=Dense(), compute=3, keep=lowest(3), arithmetic=:complex)
-              for (m, b) in suggest_bases(spec; charge_cutoff=16, max_points=120, extent_scale=1.5, when_capped=:allow)]
+              for (m, b) in kite_reference_bases(spec, ref)]
     root = Node(leaves; compute=4, keep=lowest(4))
     names = [m.name for m in spec.modes]
     starts = [Dict{Symbol,Float64}(zip(names, (0.0, 0.0, 0.0))), Dict{Symbol,Float64}(zip(names, (π, -π/2, π)))]

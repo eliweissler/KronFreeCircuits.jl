@@ -10,6 +10,7 @@ Writes results/fig3_comparison.png.
 """
 import glob
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -20,7 +21,8 @@ import matplotlib.pyplot as plt
 
 HERE = Path(__file__).resolve().parent
 R = HERE / "results"
-OLD = HERE.parent.parent / "bench_archive" / "array_fluxonium" / "results" / "dmrg_N40_zsweep.txt"
+# The 2026-11-10/11 spike's DMRG sweep (never committed), overlaid when ARRAY_SPIKE_ZSWEEP names its dmrg_N40_zsweep.txt.
+OLD = Path(os.environ.get("ARRAY_SPIKE_ZSWEEP", "/nonexistent"))
 
 logs = sorted(glob.glob(str(R / "sweep-*-z*.log")))
 tag = sys.argv[1] if len(sys.argv) > 1 else re.search(r"sweep-(.*)-z", logs[-1]).group(1)

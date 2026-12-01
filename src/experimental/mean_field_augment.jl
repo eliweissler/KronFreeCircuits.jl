@@ -5,7 +5,8 @@
                        starts = default_starts(parent), allow_fewer = false, kwargs...)
         -> (; children, solutions, used, energy, unconverged)
 
-The augmented children of every child of `parent`, built from its mean-field solutions: a convenience over the pieces that adds no behaviour of its own.
+The augmented children of every child of `parent`, built from its mean-field solutions.
+It is a convenience over the pieces and adds no behaviour of its own.
 It runs `mean_field_solutions(parent, spec, θ; starts, bare, kwargs...)`, with `bare` the bare solves below, passing on every keyword not named here.
 It uses the solutions whose energy is within `window` of the lowest (inclusive), in order, at most `max_solutions` of them.
 `window` is an energy in the spec's unit, and its default `0.5` assumes energies of order one (GHz).
@@ -18,7 +19,7 @@ A used solution in which a child kept fewer than `min(m, cap)` mean-field states
 `children` holds the `AugmentedChild` of each child of `parent`, in order, and `solutions` every solution found.
 `used` holds the indices in `solutions` of the solutions used.
 `energy` is the lowest product energy, `solutions[1].energy`.
-`unconverged` counts the used solutions that did not converge; they are used like the others, with no warning.
+`unconverged` counts the used solutions that did not converge. They are used like the others, with no warning.
 An `m < 1`, a `window < 0`, a `max_solutions < 1` and a `cap < 1` are `ArgumentError`s.
 """
 function mean_field_augment(parent::Node, spec::Spec, θ::NamedTuple; m::Int, window::Real = 0.5, max_solutions::Int = 4,

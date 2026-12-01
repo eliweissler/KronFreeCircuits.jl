@@ -3,7 +3,7 @@
 """
     Basis
 
-A single-mode basis: [`ChargeBasis`](@ref), [`PhaseGrid`](@ref), [`PeriodicGrid`](@ref) or [`FockBasis`](@ref).
+A single-mode basis, one of [`ChargeBasis`](@ref), [`PhaseGrid`](@ref), [`PeriodicGrid`](@ref) or [`FockBasis`](@ref).
 A basis hands out the ports it serves as [`LocalOp`](@ref KronFreeCircuits.LocalOp)s.
 """
 abstract type Basis end
@@ -47,13 +47,13 @@ PhaseGrid(a::Real, b::Real, N::Integer; order::Integer=8) = PhaseGrid(a, b, N, o
 Compact-mode phase grid on `[-π, π)` without the endpoint, `φ_i = -π + 2π i/N` for
 `i = 0..N-1`, spacing `Δ = 2π/N`, with central finite-difference stencils of the given `order`
 (2, 4, 6 or 8) that wrap around the circle (periodic boundary condition, the *periodic gauge*).
-The basis carries no offset charge and its operators are parameter-free: the offset charge enters
+The basis carries no offset charge and its operators are parameter-free. The offset charge enters
 only through the coefficients of the canonical quadratic form `4 (n - n_g)ᵀ E_C (n - n_g)` (see
 [`circuit_terms`](@ref)), exactly as on every other basis.
 `sectors` adds the requirement that `N` be divisible by it, beyond the harmonics declared on the
 mode (see `check_sectors`).
 
-Ports:
+The basis serves these ports.
 
 | port | operator |
 |:-----|:---------|
@@ -63,8 +63,13 @@ Ports:
 
 Plane waves `e^{ikφ}` with integer `k` are exact eigenvectors of both stencils, with symbols
 `σ₁(k) = Σ_j w¹_j sin(jkΔ)/Δ ≈ k` and `σ₂(k) = -Σ_j w²_j cos(jkΔ)/Δ² ≈ k²`, so the free rotor's
-discrete spectrum is `4 E_C (σ₂(k) - 2 n_g σ₁(k) + n_g²)`; at `n_g = ½` the pairs `(k, 1 - k)` are
-degenerate only to `O(Δ^order)`.
+discrete spectrum is `4 E_C (σ₂(k) - 2 n_g σ₁(k) + n_g²)`. At `n_g = ½` the pairs `(k, 1 - k)` are
+degenerate only to `O(Δ^order)`. At order 8 the free rotor's pairs split by 1.1e-8 at `N = 32` and 4.4e-11
+at `N = 64`, and only by round-off at `N = 128`.
+
+In this gauge a gate drive `n_g(t) = n_g + n_g^{AC}(t)` adds `-4 Σ_j (E_C[i,j] + E_C[j,i]) n_g,j^{AC}(t) n̂_i`
+on each mode `i`, up to a c-number. For a single mode that is `-8 E_C n_g^{AC}(t) n̂`, so the kept-basis
+`nport()` matrix is the drive operator.
 `:phi` and `:phi2` are not served because `φ` is multivalued on a circle, and `:exp2pin` is a
 later item.
 """
@@ -299,14 +304,14 @@ polynomial overflows and `e^{-|α|²/2}` underflows, and the polynomial also ove
 polynomial is taken from GSL's Tricomi function with an extended exponent,
 `L_m^{(a)}(x) = (-1)^m U(-m, a + 1, x) / m!` with `U = val · 10^e10` (`gsl_sf_hyperg_U_int_e10_e`), and the magnitude
 `√(m!/(m+a)!) |α|^a e^{-|α|²/2} L_m^{(a)}(|α|²)` is formed as
-`(-1)^m sign(val) · exp(a log|α| - |α|²/2 - (log m! + log (m+a)!)/2 + e10 log 10 + log|val|)`:
-the logarithms are summed before the exponential, so nothing overflows, and an element below the `Float64` range comes
+`(-1)^m sign(val) · exp(a log|α| - |α|²/2 - (log m! + log (m+a)!)/2 + e10 log 10 + log|val|)`.
+The logarithms are summed before the exponential, so nothing overflows, and an element below the `Float64` range comes
 out as zero. The sum of logarithms limits the relative accuracy of an element to about `eps` times its largest term
 (`1e-13` at `N = 400`, `1e-12` at `N = 1100`), and the cost is `O(N³)` (`0.04 s` at `N = 400`, `0.7 s` at `N = 1100`).
 A `|α| ≥ 2^20` that is a finite `Float64` gives the zero matrix (every element is below the range for any `N` that fits in
 memory).
 
-The evaluation is in `Float64`: an `α` of another type is converted first, a real one to `Float64` and any other to
+The evaluation is in `Float64`. An `α` of another type is converted first, a real one to `Float64` and any other to
 `ComplexF64`, so that `displacement(N, α)` is the matrix of the converted argument for every numeric type (an integer, a
 rational, an irrational constant, single or extended precision) and a real or an imaginary `α` keeps its exact phases.
 

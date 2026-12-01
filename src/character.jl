@@ -4,7 +4,7 @@
 """
     PortCharacter(kind, partner)
 
-How conjugation acts on a port operator: `kind` is `:real` (`conj(O) = O`), `:imaginary` (`conj(O) = -O`),
+How conjugation acts on a port operator. `kind` is `:real` (`conj(O) = O`), `:imaginary` (`conj(O) = -O`),
 `:paired` (`conj(O_p) = O_partner`, `partner ≠ p`) or `:general` (no relation).
 `partner` is the port itself except for `:paired`.
 """
@@ -13,7 +13,7 @@ struct PortCharacter
     partner::Port
 end
 
-"The conjugation sign of a character: `-1` for `:imaginary`, else `+1`."
+"The conjugation sign of a character, `-1` for `:imaginary`, else `+1`."
 σ(c::PortCharacter)::Int = c.kind === :imaginary ? -1 : 1
 
 _real_char(p::Port) = PortCharacter(:real, p)
@@ -239,12 +239,12 @@ Which nodes of the tree run in real arithmetic (`true`), decided bottom-up from 
 the values in `θ` (see the manual's "Real arithmetic" page).
 A node is real when its `arithmetic` is not `:complex`, every node below it is real, every factor of its `routed` terms
 has a real, imaginary or paired character in its mode's leaf, every coefficient passes a syntactic real-analyticity gate
-(no `abs` or `sign`; no `sqrt`, `log` or non-integer-literal `^` of a possibly complex argument), and for every factor key
-`K` the summed coefficient satisfies `C_{π(K)} = σ_K conj(C_K)` at three fixed pseudo-random parameter points;
-`constant` joins the root's empty key.
+(no `abs` or `sign`, and no `sqrt`, `log` or non-integer-literal `^` of a possibly complex argument), and for every
+factor key `K` the summed coefficient satisfies `C_{π(K)} = σ_K conj(C_K)` at three fixed pseudo-random parameter
+points. `constant` joins the root's empty key.
 A value of `θ` that is not of a `Real` type throws an `ArgumentError` naming the parameter.
 A node with `arithmetic = :real` that tests complex throws an `ArgumentError` naming its modes and the reason (the first
-term whose conjugate image is missing); on `:auto` the reason is logged at debug level.
+term whose conjugate image is missing). On `:auto` the reason is logged at debug level.
 """
 function classify(root::Node, routed::IdDict, constant::Coefficient, @nospecialize(θ::NamedTuple))
     _check_real_parameters(θ)
@@ -326,12 +326,12 @@ end
 """
     _real_axisterms(c, factors) -> Vector{AxisTerm{Float64}}
 
-The real terms of `Re(c ⊗_a O_a)` for `factors = [(axis, O_a, character), ...]`: `Re(c · i^{|S|}) ⊗_{a∈S} I_a ⊗_{a∉S} R_a`
+The real terms of `Re(c ⊗_a O_a)` for `factors = [(axis, O_a, character), ...]`, namely `Re(c · i^{|S|}) ⊗_{a∈S} I_a ⊗_{a∉S} R_a`
 over the subsets `S` of the `:imaginary` (always in `S`) and `:paired` factors, with `R_a`, `I_a` the real and
-imaginary components (`realpart`, `imagpart`) of `O_a`; terms with a zero coefficient are dropped.
-No terms are merged here: a node merges the real terms of all its routed terms by `(axis, mode, canonical port,
+imaginary components (`realpart`, `imagpart`) of `O_a`. Terms with a zero coefficient are dropped.
+No terms are merged here. A node merges the real terms of all its routed terms by `(axis, mode, canonical port,
 component)` keys, the mode included because a node child's axis carries several modes (`_real_node_terms`).
-A `:general` factor is an internal error: classification admits none on a real node.
+A `:general` factor is an internal error, since classification admits none on a real node.
 """
 _real_axisterms(c::Number, factors::Vector{Tuple{Int,LocalOp,PortCharacter}}) =
     AxisTerm{Float64}[AxisTerm(r.coeff, r.factors) for r in _real_expansion(c, factors)]

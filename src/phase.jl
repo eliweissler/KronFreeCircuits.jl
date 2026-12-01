@@ -5,8 +5,8 @@ Fix the global phase of each column of `V` in place and return `V`.
 `:positive_sector` makes the largest-modulus entry among `mask` real and positive
 (falling back to the global largest entry, with a warning, if the column has no weight on `mask`).
 `:follow` makes the overlap with the matching `reference` column real and positive.
-On real `V` both reduce to signs: the peak entry is made positive, and the column is multiplied by the
-sign of the real part of the overlap (`+1` when it is zero), so real vectors stay real; `reference` may be of either
+On real `V` both reduce to signs. The peak entry is made positive, and the column is multiplied by the
+sign of the real part of the overlap (`+1` when it is zero), so real vectors stay real. `reference` may be of either
 element type.
 """
 function fix_phases!(V::AbstractMatrix, convention::Symbol, mask::AbstractVector{Bool}, reference)
@@ -61,7 +61,7 @@ end
 
 The branch phase rule of `:positive_sector`.
 `C` is a kept vector of a branch node reshaped to the node's `dims`.
-`amps[a]` is a matrix, one per axis: for a node child its `peak_amplitudes` matrix (`amps[a][p, i]`
+`amps[a]` is a matrix, one per axis. For a node child it is its `peak_amplitudes` matrix (`amps[a][p, i]`
 is the full-space amplitude of the child's kept state `i` at the peak point of its kept state `p`),
 for a basis child the identity (its peak point is the basis index itself).
 The function selects row `a*` of `amps[a]` for the dominant component itself.

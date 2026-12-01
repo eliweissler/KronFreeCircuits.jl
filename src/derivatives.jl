@@ -8,9 +8,9 @@ _peak_amps(mn::MaterializedNode) = Any[c isa MaterializedNode ? c.peak_amplitude
 """
     _peak_map(mn, X, amps) -> Matrix
 
-The node's peak functionals applied to the columns of `X` (on the node's product basis):
+The node's peak functionals applied to the columns of `X` (on the node's product basis), that is
 `out[p, j] = Σ X[(i₁,…,iₙ), j] · amps[1][c₁(p), i₁] ⋯ amps[n][cₙ(p), iₙ]`, with `(c₁(p), …)` the product-basis index
-`mn.peak_component[p]` of kept state `p`'s peak; `amps[a] === nothing` is the identity on axis `a`.
+`mn.peak_component[p]` of kept state `p`'s peak. `amps[a] === nothing` is the identity on axis `a`.
 With `X = mn.vectors` and `amps = _peak_amps(mn)` it is the stored `mn.peak_amplitudes`.
 """
 function _peak_map(mn::MaterializedNode, X::AbstractMatrix, amps::Vector{Any})
@@ -89,7 +89,7 @@ selection-boundary test and the block search, and every output of that state is 
 with one warning per call naming the children whose derivatives are undefined.
 The result's `children` is `dx` itself.
 With `boundary = (; records, x, δx, r)` the selection-boundary test of `_selection_boundary!` is run for the parameter `x` and its records pushed to `records`.
-With a function `report`, `report(R, clashes)` is called with `R = H1 V` (on the host) and the `clashes` of `_apply_resolvent`: the near-degenerate block search reads them (`_first_order_flags!`).
+With a function `report`, `report(R, clashes)` is called with `R = H1 V` (on the host) and the `clashes` of `_apply_resolvent`. The near-degenerate block search reads them (`_first_order_flags!`).
 """
 function _node_first_order(mn::MaterializedNode{T}, H1::KronFreeOperator, res::Resolvent, dx::Vector{Any};
                            boundary=nothing, report=nothing) where {T}
@@ -157,7 +157,7 @@ The second derivative along `(x, λ)` of every port and joint port `P = V† O V
 a `NodeDerivative` or `nothing`).
 With `S(W, U; O) = W† O U` (`_sandwich`), `O_x` the operator with one child operator replaced by the child's
 `x`-derivative (summed over the entries), and `O_xλ` with one replaced by the child's second derivative or two distinct
-ones by the `x`- and the `λ`-derivative (summed over the entries and the ordered pairs):
+ones by the `x`- and the `λ`-derivative (summed over the entries and the ordered pairs), the second derivative is
 `S(V2, V; O) + S(V, V2; O) + S(Vx, Vλ; O) + S(Vλ, Vx; O) + S(Vx, V; O_λ) + S(V, Vx; O_λ) + S(Vλ, V; O_x) + S(V, Vλ; O_x) + S(V, V; O_xλ)`.
 """
 function _port_second_derivatives(mn::MaterializedNode, V2::AbstractMatrix, Vx::AbstractMatrix, Vλ::AbstractMatrix,
@@ -193,20 +193,20 @@ The second derivatives of the node `mn` along the pair `(x, λ)` (`x == λ` allo
 `Hxλ = ∂²H/∂x∂λ` (`KronFreeOperator`s on any storage), the node's resolvent `res`, its own first-order data `dX`, `dΛ`
 (whose `children` hold the children's) and its children's second-order data `dxλ`.
 With `W^x = ∂_xV − i V diag(a^x)` the part of each first derivative orthogonal to its state (likewise `W^λ`), per kept
-state `j`, `RHS = (Hx W^λ − W^λ diag(∂_xE)) + (Hλ W^x − W^x diag(∂_λE)) + Hxλ V`:
-the energies are `∂²E_j = Re⟨ψ_j|RHS_j⟩`;
-the part of `∂²ψ_j` orthogonal to `ψ_j` is `u_j`, the resolvent applied to `RHS_j` plus `i W^x_j a^λ_j + i W^λ_j a^x_j`;
+state `j`, `RHS = (Hx W^λ − W^λ diag(∂_xE)) + (Hλ W^x − W^x diag(∂_λE)) + Hxλ V`.
+The energies are `∂²E_j = Re⟨ψ_j|RHS_j⟩`.
+The part of `∂²ψ_j` orthogonal to `ψ_j` is `u_j`, the resolvent applied to `RHS_j` plus `i W^x_j a^λ_j + i W^λ_j a^x_j`,
 and `∂²ψ_j = u_j + (n_j + i b_j) ψ_j`, with `n_j = −Re⟨W^x_j|W^λ_j⟩ − a^x_j a^λ_j` from the normalization and `b_j`
-from the second derivative of the phase convention (`ℓ_j · ψ_j` real; zero on a real node).
+from the second derivative of the phase convention (`ℓ_j · ψ_j` real, and zero on a real node).
 The result's `gauge` is `b`, its `children` is `dxλ` itself.
 A kept state degenerate with a state its right-hand side couples to, or already `NaN` at first order, has `NaN`
 derivatives, with one warning per call.
 When a child's first- or second-order data is undefined, the columns of the right-hand side that are not finite and the
-node's own first-order `NaN` states are inherited from it (design P5): they are kept out of the resolvent, are `NaN`
+node's own first-order `NaN` states are inherited from it (design P5). They are kept out of the resolvent, are `NaN`
 (gauge included), and are reported by one warning naming those children, not as degeneracies of this node.
 With `boundary = (; records, key)` the clashes of kept states with unkept computed states at second order are recorded
 by `_selection_boundary!` (its clash records only) under the pass's key `key`, `_pairkey(x, λ)`, and pushed to `records`.
-With a function `report`, `report(RHS, clashes)` is called with the right-hand side (its first-order `NaN` columns zeroed) and the `clashes` of `_apply_resolvent`: the near-degenerate block search reads them (`_second_order_flags!`).
+With a function `report`, `report(RHS, clashes)` is called with the right-hand side (its first-order `NaN` columns zeroed) and the `clashes` of `_apply_resolvent`. The near-degenerate block search reads them (`_second_order_flags!`).
 """
 function _node_second_order(mn::MaterializedNode{T}, Hx::KronFreeOperator, Hλ::KronFreeOperator,
                             Hxλ::KronFreeOperator, res::Resolvent, dX::NodeDerivative, dΛ::NodeDerivative,
@@ -277,11 +277,11 @@ end
     _selection_boundary!(records, mn, res, R, clashes, x; δx=nothing, r=0.1, plain=true) -> records
 
 The selection-boundary test of the node `mn` along the parameter `x`, over each kept state `i` and each other known state `l` of its resolvent `res`, with `R = (∂H/∂x) V` and `clashes` from `_apply_resolvent`.
-At second order `x` is the pass's pair `_pairkey(x, λ)`, `R` the right-hand side of `_node_second_order` and `plain = false`: only the clashes below are recorded.
+At second order `x` is the pass's pair `_pairkey(x, λ)`, `R` the right-hand side of `_node_second_order` and `plain = false`, and only the clashes below are recorded.
 The coupling `|⟨ψ_l|R[:, i]⟩|` of a pair is zero by the per-column rule of `_apply_resolvent`, `≤ 1e-10 ‖R[:, i]‖`.
-With a scale `δx` the pair is recorded when its coupling is not zero and `coupling · δx > r |E_i − E_l|`; without one (`δx === nothing`) when `|E_i − E_l| ≤ 1e-6 max(|E_i − E_1|, |E_l − E_1|)`, with `E_1` the lowest known energy, and its `coupling` is `NaN`.
-In either case (and with `plain = false` alone) a clash of column `i` with an unkept state (a `0` in `clashes[i]`) is recorded with its coupling, the partner recomputed by the same rule; it replaces a plain record of the same pair.
-Each record is `(; node, parameter, kept, unkept, detuning, coupling)`, with `parameter` the `x` given (a parameter, or a pair at second order), `kept` a column of the node's vectors and `unkept` the state's index among the node's computed pairs; one `@warn` reports them all.
+With a scale `δx` the pair is recorded when its coupling is not zero and `coupling · δx > r |E_i − E_l|`. Without one (`δx === nothing`) when `|E_i − E_l| ≤ 1e-6 max(|E_i − E_1|, |E_l − E_1|)`, with `E_1` the lowest known energy, and its `coupling` is `NaN`.
+In either case (and with `plain = false` alone) a clash of column `i` with an unkept state (a `0` in `clashes[i]`) is recorded with its coupling, the partner recomputed by the same rule. It replaces a plain record of the same pair.
+Each record is `(; node, parameter, kept, unkept, detuning, coupling)`, with `parameter` the `x` given (a parameter, or a pair at second order), `kept` a column of the node's vectors and `unkept` the state's index among the node's computed pairs. One `@warn` reports them all.
 """
 function _selection_boundary!(records::Vector, mn::MaterializedNode, res::Resolvent, R::AbstractMatrix,
                               clashes::Vector{Vector{Int}}, x::Union{Symbol,Tuple{Symbol,Symbol}};
@@ -333,15 +333,15 @@ The derivatives of a materialized tree, returned by [`derivatives`](@ref) and re
 With `order = 2`, `second[_pairkey(x, λ)]` is the root's second-order data along the pair `(x, λ)`, for `x == λ` each
 parameter of `wrt` and for `x ≠ λ` each pair of `mixed`, likewise nested, or `nothing` when no node depends on both.
 `blocks` holds the near-degenerate blocks, [`NearDegenerateBlock`](@ref)s, read through [`blocks`](@ref).
-`boundary` holds the selection-boundary records `(; node, parameter, kept, unkept, detuning, coupling)`: a kept state
-(`kept`, a column of the node's vectors) close to an unkept computed state (`unkept`, its index among the node's
-computed pairs), with `coupling` `NaN` when it was not computed; `parameter` is the parameter of a first-order pass,
+`boundary` holds the selection-boundary records `(; node, parameter, kept, unkept, detuning, coupling)`. Each is a kept
+state (`kept`, a column of the node's vectors) close to an unkept computed state (`unkept`, its index among the node's
+computed pairs), with `coupling` `NaN` when it was not computed. `parameter` is the parameter of a first-order pass,
 or the pair `_pairkey(x, λ)` of a second-order pass, which records only clashes (an exact degeneracy with a coupling).
 `linear_solves` holds one record `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)` per
-linear solve on the complement of a node's computed states: `residual` the largest true residual, relative to the
-column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`; `from_start` the columns converged from
-the start (no solve); `at_floor` the columns that stopped at the round-off floor, and `floor_residual` their largest true
-residual relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
+linear solve on the complement of a node's computed states. `residual` is the largest true residual, relative to the
+column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` counts the columns converged
+from the start (no solve), `at_floor` the columns that stopped at the round-off floor, and `floor_residual` is their
+largest true residual relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
 """
 struct Derivatives
     sys::System
@@ -360,97 +360,97 @@ end
                 linmaxiter=5000, given_independent=false) -> Derivatives
 
 The first derivatives, along each parameter of `wrt`, of every kept energy, kept vector, port and joint port of every
-node of the materialized tree `sys`, by perturbation theory carried upward through the tree; with `order = 2` also the
-second derivatives along each parameter of `wrt` alone and along each pair of `mixed`.
-They are the derivatives of the calculation as performed: the selection of kept states, the bases, the solvers, the
+node of the materialized tree `sys`, by perturbation theory carried upward through the tree. With `order = 2` it also
+gives the second derivatives along each parameter of `wrt` alone and along each pair of `mixed`.
+They are the derivatives of the calculation as performed. The selection of kept states, the bases, the solvers, the
 real or complex arithmetic of every node and its discrete phase choice (its peak indices, `peak_component`) are held
 fixed, and nothing is re-solved.
-Each node's `∂H/∂x` has three contributions: the derivatives of the coefficients of the terms routed to it (and, at the
+Each node's `∂H/∂x` has three contributions, the derivatives of the coefficients of the terms routed to it (and, at the
 root, of the constant), its children's port and joint-port derivatives, and its children's energy derivatives.
-The element types are those of the stored quantities: `Float64` energies, and vectors and ports of the types
+The element types are those of the stored quantities, `Float64` energies, and vectors and ports of the types
 [`materialized`](@ref) stores them in.
 A node whose subtree (and, at the root, the constant) does not depend on a parameter is not visited and reads as zeros.
 At second order a node's `∂²H/∂x∂λ` has the same three contributions by the product rule, and a node whose subtree
 does not depend on both parameters reads as zeros.
 
-Cost: one first-order pass per parameter and, with `order = 2`, one second-order pass per parameter and per mixed
-pair, each about one resolvent application (a linear solve at an iterative node) per kept state per node it visits.
-A second-order pass rebuilds the operators `∂H/∂x`, `∂H/∂λ` and `∂²H/∂x∂λ` at each node; only the first-order data
+The cost is one first-order pass per parameter and, with `order = 2`, one second-order pass per parameter and per
+mixed pair, each about one resolvent application (a linear solve at an iterative node) per kept state per node it visits.
+A second-order pass rebuilds the operators `∂H/∂x`, `∂H/∂λ` and `∂²H/∂x∂λ` at each node. Only the first-order data
 and each node's resolvent are kept between passes.
 Every parameter's first-order data for the whole tree is kept in the returned object, so its memory grows with the
-number of parameters; `order = 2` runs the single-parameter second-order pass for every parameter of `wrt`.
+number of parameters. `order = 2` runs the single-parameter second-order pass for every parameter of `wrt`.
 The pass reads `node.solver` and `node.compute` from the tree, so the tree must not be modified between
 [`materialize`](@ref) and `derivatives`.
 
-Keywords:
-- `wrt`: a parameter name or a collection of names, each a key of `sys.θ`; duplicates are removed.
+Keywords
+- `wrt` is a parameter name or a collection of names, each a key of `sys.θ`. Duplicates are removed.
   A name that nothing in the system depends on (no term, no augmented child's bare term, not the constant) is an
   `ArgumentError` when the system's spec does not declare it, and otherwise gives zeros with one warning
-  ("nothing in this system depends on :x; its derivatives are zero").
-- `order`: `1` (first derivatives) or `2` (also the second derivative along each parameter of `wrt` alone).
-- `mixed`: the pairs of parameters whose mixed second derivatives are wanted, a collection of pairs such as
-  `((:E_J, :varphi_ext),)`, each of two different parameters of `wrt`; a pair given in either order is the same pair.
-  `mixed = :all` asks for every pair of `wrt` (the full Hessian with `order = 2`; n(n − 1)/2 second-order passes for n
-  parameters). A nonempty `mixed` needs `order = 2`.
-- `scale`: a `NamedTuple` of typical displacements `δx` of parameters in `wrt`, positive and finite, for the
+  (`"nothing in this system depends on :x; its derivatives are zero"`).
+- `order` is `1` (first derivatives) or `2` (also the second derivative along each parameter of `wrt` alone).
+- `mixed` lists the pairs of parameters whose mixed second derivatives are wanted, a collection of pairs such as
+  `((:E_J, :varphi_ext),)`, each of two different parameters of `wrt`. A pair given in either order is the same pair.
+  `mixed = :all` asks for every pair of `wrt` (the full Hessian with `order = 2`, at n(n − 1)/2 second-order passes for
+  n parameters). A nonempty `mixed` needs `order = 2`.
+- `scale` is a `NamedTuple` of typical displacements `δx` of parameters in `wrt`, positive and finite, for the
   near-degeneracy test `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx > r |E_i − E_l|`.
-- `r`: the ratio of that test, positive.
+- `r` is the ratio of that test, positive.
   At every visited node, the pairs of kept states it flags along a parameter, and the pairs exactly degenerate (within
   `degenerate_tol`) with a nonzero coupling, at first order or at second order through other states, are grouped into
-  blocks, read through [`blocks`](@ref); each carries the effective Hamiltonian that [`block_levels`](@ref)
+  blocks, read through [`blocks`](@ref). Each carries the effective Hamiltonian that [`block_levels`](@ref)
   diagonalizes at a finite displacement (see [`NearDegenerateBlock`](@ref)).
   The point derivatives are not changed by the blocks.
   Forming a block's second-order pieces costs two resolvent applications (linear solves at an iterative node) per
   pass, on as many columns as the block has states.
-  The pass also runs the selection-boundary test at every visited node: a kept state close to an unkept computed state (by
+  The pass also runs the selection-boundary test at every visited node. A kept state close to an unkept computed state (by
   the test above when `scale` has an entry for the parameter, else when their detuning is at most `1e-6` times their
   distance from the node's lowest computed energy), or degenerate with one it couples to, is recorded in `boundary`
   with one warning per node and parameter, since the derivative at a fixed selection is fragile there.
   States beyond a node's `compute` were never computed and cannot be tested.
   A kept state that clashes (is degenerate with a state its right-hand side couples to) only at second order has `NaN`
-  second derivatives with a warning; a clash with an unkept computed state is also recorded in `boundary`, with the
+  second derivatives with a warning. A clash with an unkept computed state is also recorded in `boundary`, with the
   pair `_pairkey(x, λ)` of the pass as its `parameter`.
-- `degenerate_tol`: the detuning (GHz) at or below which two states are exactly degenerate, nonnegative; a kept
+- `degenerate_tol` is the detuning (GHz) at or below which two states are exactly degenerate, nonnegative. A kept
   state degenerate with a state it couples to has `NaN` derivatives.
   A child whose derivative is `NaN` makes the derivatives of its ancestors' states that involve it `NaN` (design P5),
   with one warning per node and pass naming the child, and no error, degeneracy warning or block at the ancestors on
-  that account; the child's own block stays available.
-- `lintol`, `linmaxiter`: the relative tolerance (positive) and iteration limit (positive) of the linear solve at a
-  node without its complete spectrum (an iterative node): the part of each state derivative orthogonal to the node's
+  that account. The child's own block stays available.
+- `lintol` and `linmaxiter` are the relative tolerance (positive) and iteration limit (positive) of the linear solve at
+  a node without its complete spectrum (an iterative node). The part of each state derivative orthogonal to the node's
   computed states solves `(E_j − H) w_j = (∂H/∂x) ψ_j` on their orthogonal complement by a Jacobi-preconditioned
   conjugate gradient.
   Its right-hand side is `(∂H/∂x) ψ_j` with its components on the computed states subtracted, and each column's
   residual must reach `lintol` times that complement part's own norm `‖Q (∂H/∂x) ψ_j‖`.
   For a parameter internal to a weakly coupled child that right-hand side lies almost inside the computed states, and
-  its complement part can be so small that this target is below round-off (about `eps ‖(∂H/∂x) ψ_j‖`): such a column
+  its complement part can be so small that this target is below round-off (about `eps ‖(∂H/∂x) ψ_j‖`). Such a column
   stops at the round-off floor, when its true residual has stopped decreasing and is at most `1000 eps` times the whole
-  right-hand side, and is recorded as such; a column whose complement part is already below that cap is converged from
+  right-hand side, and is recorded as such. A column whose complement part is already below that cap is converged from
   the start (no solve).
   Each solve's true residual is checked and recorded in `linear_solves` (`residual`, `from_start`, `at_floor`,
-  `floor_residual`); a column that misses both its target and the round-off cap is an error.
+  `floor_residual`). A column that misses both its target and the round-off cap is an error.
   A column at the floor or converged from the start is accurate to about `1000 eps ‖(∂H/∂x) ψ_j‖ / gap` in absolute
-  terms, `gap` the distance from `E_j` to the lowest state outside the computed ones; this exceeds 1e-6 of `‖∂ψ_j‖`
+  terms, `gap` the distance from `E_j` to the lowest state outside the computed ones. This exceeds 1e-6 of `‖∂ψ_j‖`
   when `‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7` (on the two-transmon test tree, a parameter internal to one transmon at
   couplings below about 3e-5).
-  The iteration count grows roughly linearly with a grid leaf's point count (measured: 744, 1505 and 3055 iterations
-  at 3001, 6001 and 12001 points at the default settings), so `linmaxiter` may need raising for very fine grids.
+  The iteration count grows roughly linearly with a grid leaf's point count (744, 1505 and 3055 iterations
+  measured at 3001, 6001 and 12001 points at the default settings), so `linmaxiter` may need raising for very fine grids.
   A node with `retain = :never` projects out its kept states alone, which must then be its lowest computed ones, and
   records no selection-boundary pairs (its unkept computed states are not known).
-- `given_independent`: declares the `GivenSystem` children independent of every parameter.
+- `given_independent` declares the `GivenSystem` children independent of every parameter.
   Their energies and operators are numbers whose dependence on the parameters is unknown, so without it a tree with a
-  `GivenSystem` child is an `ArgumentError`; with it they have no derivative data, like a basis, and read as zeros.
+  `GivenSystem` child is an `ArgumentError`. With it they have no derivative data, like a basis, and read as zeros.
 
 An augmented child (see [`augment`](@ref)) is differentiated as its bare operator projected on its fixed stored basis.
 Its stored states are the whole spectrum of that projected problem, so its resolvent is the sum over them, with no
 linear solve, no re-diagonalization and no selection boundary.
-Its `∂H/∂x` is the derivative of its bare operator: of the coefficients of its stored bare terms (not of the terms the
-tree routes to it) and, when its children are nodes, their port and energy derivatives, computed by the ordinary pass
-on the terms the tree routes to them; its gauge is its own phase rule, and the basis coefficients do not move.
+Its `∂H/∂x` is the derivative of its bare operator, that is of the coefficients of its stored bare terms (not of the
+terms the tree routes to it) and, when its children are nodes, their port and energy derivatives, computed by the
+ordinary pass on the terms the tree routes to them. Its gauge is its own phase rule, and the basis coefficients do not move.
 This is the derivative of the calculation with the basis held fixed, not of a re-run of the mean-field loop that chose it.
 An augmented child built at a `θ` that differs from `sys.θ` in a parameter that a term inside it depends on (its bare
 terms or the terms of any node below it) is an `ArgumentError`.
 
-A Born–Oppenheimer reduced spec is an ordinary spec: a `slow_spec` carries no dependence on the fast parameters, and a
+A Born–Oppenheimer reduced spec is an ordinary spec. A `slow_spec` carries no dependence on the fast parameters, and a
 `fit_surfaces` spec carries the fitted-over parameters through its fit model, so derivatives with respect to them are
 derivatives of the fit.
 
@@ -674,7 +674,7 @@ end
     _node_derivative(root_data, sys, node) -> NodeDerivative or nothing
 
 The derivative data of `node` within the root's `root_data`, found by walking the materialized tree and the derivative
-tree together; `nothing` when `node` (or an ancestor) was not visited.
+tree together, or `nothing` when `node` (or an ancestor) was not visited.
 """
 function _node_derivative(root_data, sys::System, node::Node)
     stack = Tuple{MaterializedNode,Any}[(sys.root, root_data)]
@@ -697,7 +697,7 @@ end
 """
     energies(d::Derivatives, x, node=root) -> Vector{Float64}
 
-The first derivatives along the parameter `x` of the kept energies of `node`, absolute (GHz per unit of `x`): the
+The first derivatives along the parameter `x` of the kept energies of `node`, absolute (GHz per unit of `x`). The
 root's include the derivative of the constant, a child's do not.
 They are derivatives of the calculation as performed, with the selection, bases, solvers, arithmetic and peak indices
 held fixed (see [`derivatives`](@ref)).
@@ -712,7 +712,7 @@ end
 
 The first derivatives along `x` of the kept eigenvectors of `node` in its product basis, one column per kept state, in
 the element type of the stored vectors, with the selection, bases, solvers, arithmetic and peak indices held fixed
-(see [`derivatives`](@ref)); on a complex node they include the term that keeps the phase convention.
+(see [`derivatives`](@ref)). On a complex node they include the term that keeps the phase convention.
 """
 function eigenvectors(d::Derivatives, x::Symbol, node::Node=d.sys.root.node)
     nd = _node_derivative(_first_data(d, x), d.sys, node)
@@ -747,7 +747,7 @@ end
     port(d::Derivatives, x, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
 
 The spec-form spelling `port(d, :E_J, :n, :phi_1)` of the first derivative along `x` of a port, as
-`port(sys, kind, mode, node; k)`: `kind` is one of `:n, :n2, :phi, :phi2, :expiphi, :exp2pin`, and `k` the exponent
+`port(sys, kind, mode, node; k)`. `kind` is one of `:n, :n2, :phi, :phi2, :expiphi, :exp2pin`, and `k` the exponent
 coefficient of the exponential ports.
 """
 port(d::Derivatives, x::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=0.0) =
@@ -766,8 +766,8 @@ end
 
 The second derivatives `∂²E/∂x∂λ` of the kept energies of `node` (`x == λ` for the second derivative along one
 parameter), absolute as at first order, with the selection, bases, solvers, arithmetic and peak indices held fixed (see
-[`derivatives`](@ref)); symmetric in `(x, λ)`.
-The pair must have been computed: `x == λ` with `order = 2`, else `(x, λ)` in `mixed`.
+[`derivatives`](@ref)). They are symmetric in `(x, λ)`.
+The pair must have been computed, `x == λ` with `order = 2`, else `(x, λ)` in `mixed`.
 """
 function energies(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node)
     nd = _node_derivative(_second_data(d, x, λ), d.sys, node)

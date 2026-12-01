@@ -59,9 +59,9 @@ end
 """
     SavedSolver(name, fields)
 
-Stands in, in a system read by [`load_system`](@ref), for a custom solver whose type was not passed in `solvers`:
-`name` is the solver's type name and `fields` its saved settings (`field => value`; a setting that could not be saved
-holds only its type). The node's results, ports and derivatives are those saved; solving with it throws.
+Stands in, in a system read by [`load_system`](@ref), for a custom solver whose type was not passed in `solvers`.
+`name` is the solver's type name and `fields` its saved settings as `field => value` pairs. A setting that could not be
+saved holds only its type. The node's results, ports and derivatives are those saved, and solving with it throws.
 """
 struct SavedSolver <: Solver
     name::String

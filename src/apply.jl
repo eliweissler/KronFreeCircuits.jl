@@ -21,7 +21,7 @@ _axis_layout(X::AbstractArray, k::Int) = (prod(size(X)[1:k-1]), size(X, k))
 """
     apply_axis!(Y, op::LocalOp, X, k) -> Y
 
-Overwrite `Y` with `op` applied along axis `k` of `X`:
+Overwrite `Y` with `op` applied along axis `k` of `X`, that is
 `Y[…, i, …] = Σ_j A[i, j] X[…, j, …]` with `A = dense(op)` acting on axis `k`.
 `X` and `Y` have identical size, `size(X, k) == dimension(op)`, and may carry any number of
 further axes (e.g. a trailing block axis).  `Y` must not alias `X`.
@@ -151,7 +151,7 @@ _apply_factor!(Y::AbstractArray, op::ShiftOp, ::Nothing, X::AbstractArray, k::In
     AxisTerm(coeff, factors)
 
 One product term `coeff * ⊗_k A_k`, with `factors = [(axis, op), ...]` listing the axes it
-touches in strictly increasing order (at most one factor per axis); identity elsewhere.
+touches in strictly increasing order (at most one factor per axis), and the identity elsewhere.
 The coefficient keeps its own type (`AxisTerm{typeof(coeff)}`).
 """
 struct AxisTerm{T<:Number}
@@ -178,24 +178,24 @@ end
 `H = Σ_t c_t ⊗_k A_{t,k} + constant * I` on the tensor-product space with axis sizes `dims`
 (axis 1 fastest), applied without forming Kronecker products.
 Terms whose factors are all `DiagonalOp` are fused with `constant` into one state-shaped vector
-`H.diag`, applied by a single broadcast; the remaining terms are kept in `H.terms` as records
+`H.diag`, applied by a single broadcast. The remaining terms are kept in `H.terms` as records
 holding, per factor, `(axis, op, data)` with `data` the array the application reads.
-The fused terms are kept in `H.diagterms` (the constant as a zero-factor term) for introspection;
-the application reads only `H.diag`.
+The fused terms are kept in `H.diagterms` (the constant as a zero-factor term) for introspection.
+The application reads only `H.diag`.
 Derived quantities (`sparse(H)`, `gershgorin_bound`, `separable_eigenbases`, `product_seed`) are
-computed on request and memoized; nothing is assembled at construction.
-Every array `H` owns (`diag`, factor data, scratch) is stored on `on` at construction (`adapt(on, …)`;
-the scratch is allocated like the adapted `diag`).
+computed on request and memoized. Nothing is assembled at construction.
+Every array `H` owns (`diag`, factor data, scratch) is stored on `on` at construction (`adapt(on, …)`,
+with the scratch allocated like the adapted `diag`).
 `DenseOp` factors are applied as ITensor contractions over `H.inds` (one index per axis) and
-`H.blockinds` (one block-axis index per width, cached on first use); the other factors keep
+`H.blockinds` (one block-axis index per width, cached on first use). The other factors keep
 their kernels and broadcasts.
 Two work buffers reserve `block_capacity` columns at construction. Calls reuse their active
 prefix, growing storage only when the requested block exceeds capacity. Reserve the solver's
 maximum block width before iteration to avoid state-sized scratch reallocations.
-`mul!(y, H, x)` writes into caller-owned output; `H * x` allocates its output on `on`.
+`mul!(y, H, x)` writes into caller-owned output, and `H * x` allocates its output on `on`.
 The scratch belongs to `H`, so simultaneous applications require separate operators/workspaces.
 
-`ishermitian(H)` returns `hermitian`, a claim the constructor stores without checking: callers are responsible for
+`ishermitian(H)` returns `hermitian`, a claim the constructor stores without checking. Callers are responsible for
 building `terms` that sum to a Hermitian operator when they leave it `true` (every Hamiltonian), and set it `false` for
 one that is not (a port such as `e^{iφ}`, see [`port_operator`](@ref)).
 """
@@ -501,7 +501,7 @@ const _MATRIX_BLOCK = 256
 
 The explicit `n × n` matrix, built by applying `H` to blocks of at most 256 identity columns,
 so the peak memory beyond the result is a few `n × 256` blocks.
-Host operators only: an operator stored on a device throws `ArgumentError`.
+This works for host operators only. An operator stored on a device throws `ArgumentError`.
 """
 function Base.Matrix(H::KronFreeOperator)
     H.diag isa Array || throw(ArgumentError("Matrix(H) is host-only, but H is stored as $(typeof(H.diag)); " *
@@ -537,13 +537,13 @@ end
 """
     sparse(H::KronFreeOperator; maxnnz=10^8) -> SparseMatrixCSC
 
-The sparse matrix of `H`: the Kronecker sum `Σ_t c_t ⊗_k A_{t,k}` of the terms kept in the
+The sparse matrix of `H`, the Kronecker sum `Σ_t c_t ⊗_k A_{t,k}` of the terms kept in the
 contraction sum (each factor's sparse matrix built from its data, identity on absent axes, axis 1
 fastest, i.e. `kron(A_N, …, A_1)`) plus the fused diagonal `H.diag`, with exact zeros dropped.
 Before anything is assembled, the nonzeros are estimated as `prod(dims)` (the diagonal) plus
-`Σ_t Π_k nnz(A_{t,k}) · Π_{absent} d` over the terms with nonzero coefficient; an estimate above
+`Σ_t Π_k nnz(A_{t,k}) · Π_{absent} d` over the terms with nonzero coefficient. An estimate above
 `maxnnz` throws `ArgumentError`, so a branch with dense port factors cannot ask for it.
-Memoized in `H.sparse`; the memo is a host matrix whatever `H.on` is, and a later call returns it
+Memoized in `H.sparse`. The memo is a host matrix whatever `H.on` is, and a later call returns it
 regardless of `maxnnz`.
 """
 function SparseArrays.sparse(H::KronFreeOperator; maxnnz::Integer=10^8)
@@ -577,7 +577,7 @@ end
 """
     gershgorin_bound(H::KronFreeOperator) -> Float64
 
-A rigorous upper bound on the largest eigenvalue of the Hermitian operator `H`:
+A rigorous upper bound on the largest eigenvalue of the Hermitian operator `H`,
 `maximum(real(H.diag)) + Σ_t |c_t| Π_k infnorm(A_{t,k})` over the terms kept in the contraction sum
 (plus `maximum(abs ∘ imag, H.diag)`, zero for a Hermitian fused diagonal).
 It holds because `H − Re(diag)` is Hermitian, so its 2-norm is at most its ∞-norm, and the ∞-norm
@@ -597,11 +597,11 @@ end
 
 Per axis `k`, the eigendecomposition `U[k] * Diagonal(λ[k]) * U[k]'` of the `d_k × d_k` sum of
 every term with exactly one factor, on axis `k` (`c_t · dense(A)`, terms fused into the diagonal
-included); the constant `H` was built with is added to axis 1. Terms on two or more axes, diagonal or
+included). The constant `H` was built with is added to axis 1. Terms on two or more axes, diagonal or
 not, are coupling and are ignored. An axis whose single-axis sum is diagonal (in particular one with
-no single-axis term) keeps the identity as `U[k]` and the diagonal, unsorted, as `λ[k]`; otherwise
+no single-axis term) keeps the identity as `U[k]` and the diagonal, unsorted, as `λ[k]`. Otherwise
 `λ[k]` is ascending from `eigen!`. A single-axis sum that is not Hermitian to round-off means `H` is
-not Hermitian and throws `ArgumentError`. Memoized in `H.separable`; host data.
+not Hermitian and throws `ArgumentError`. Memoized in `H.separable`, as host data.
 """
 function separable_eigenbases(H::KronFreeOperator)
     H.separable[] === nothing || return H.separable[]
@@ -644,7 +644,7 @@ end
 """
     product_seed(H::KronFreeOperator, k::Integer) -> Matrix
 
-`k` orthonormal product states on the host, of size `(prod(dims), k)`: the columns
+`k` orthonormal product states on the host, of size `(prod(dims), k)`. They are the columns
 `⊗_a U_a[:, i_a]` (axis 1 fastest) of `separable_eigenbases(H)` with the `k` smallest summed energies
 `Σ_a λ_a[i_a]` (`partialsortperm` over the length-`prod(dims)` Kronecker sum of the `λ_a`, which is
 smaller than the result), each column built by `kron` of the small per-axis vectors.

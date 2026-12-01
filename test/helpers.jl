@@ -108,6 +108,17 @@ function reference(name::String)
     return (energies=Vector{Float64}(entry.energies), params=params)
 end
 
+# The bases of a KITE frame of test/fixtures/kite as the reference calculation recorded them (its `grid` entry), the
+# prototype's `default_bases(h, charge_cutoff=16, max_points=120, extent_scale=1.5)`, as `mode => basis` pairs in the
+# order of `spec.modes`. A comparison with the reference uses these, not `suggest_bases`, whose grids have moved on.
+function kite_reference_bases(spec, ref)
+    g = ref.grid
+    ext = [m.name for m in spec.modes if m.type !== :c]
+    length(ext) == length(g.extents) == length(g.points) || error("the recorded grid does not match the modes of the spec")
+    grids = Dict(zip(ext, (PhaseGrid(-e, e, n) for (e, n) in zip(g.extents, g.points))))
+    return [m.name => (m.type === :c ? ChargeBasis(g.charge_cutoff) : grids[m.name]) for m in spec.modes]
+end
+
 two_transmons_params(; g) = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=g)
 three_transmons_params(; g) = (two_transmons_params(; g)..., E_J3=20.0, E_C3=0.8, n_g3=0.1)
 zero_pi_params() = (E_J=10.0, E_L=0.04, E_CJ=20.0, E_CS=0.5, varphi_ext=2π * 0.23, n_g=0.1)

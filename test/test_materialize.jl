@@ -133,8 +133,8 @@ end
         kw = Node([mk(1), mk(2)]; keep=connected(; core=[1], port=(:n, :phi_1), thresh=0.05))
         pos = Node([mk(1), mk(2)]; keep=connected([1], (:phi_1, nport()), 0.05))
         # the 64 kept states include high, strongly interfering ones (diagnostic ratio down to 0.14)
-        skw = @test_logs (:warn, r"Branch node") match_mode=:any materialize(kw, spec, θ)
-        spos = @test_logs (:warn, r"Branch node") match_mode=:any materialize(pos, spec, θ)
+        skw = @test_logs (:info, r"Branch node") match_mode=:any materialize(kw, spec, θ)
+        spos = @test_logs (:info, r"Branch node") match_mode=:any materialize(pos, spec, θ)
         @test materialized(skw, kw).kept == materialized(spos, pos).kept && length(materialized(skw, kw).kept) > 1
         @test energies(skw) ≈ energies(spos)
         @test port(skw, :n, :phi_1) ≈ port(spos, :phi_1, nport())

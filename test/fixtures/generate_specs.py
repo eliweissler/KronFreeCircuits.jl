@@ -175,6 +175,37 @@ def transmons(count):
     return Fixture(name, res, [f"phi_{k}" for k in range(1, count + 1)], comment, subs=subs)
 
 
+def transmon_resonator():
+    """A grounded transmon (node 1) coupled by a capacitor Cc to a grounded LC resonator (node 2).
+
+    As in transmons(), E_C, E_Cr and g are the entries of the charging matrix [[E_C, g/8], [g/8, E_Cr]],
+    so the coupling term is g n_q n_r. The element capacitances are C = ghz_to_farad(x) with
+    D = E_C E_Cr - g^2/64, x_q = D/(E_Cr - g/8), x_r = D/(E_C - g/8) and x_c = 8 D/g,
+    physical for 0 < g/8 < min(E_C, E_Cr).
+    The resonator inductor has inductive energy E_Lr (L = ghz_to_henry(E_Lr)). With no junction on it,
+    phi_r is a harmonic mode (type h), and omega_r = sqrt(8 E_Cr E_Lr) at g = 0.
+    """
+    xq, xr, xc = pos("x_q x_r x_c")
+    EJ, ELr = pos("E_J E_Lr")
+    EC, ECr, g = real("E_C E_Cr g")
+    D = EC * ECr - g**2 / 64
+    circuit = Circuit([Branch("J", 1, 0, C=cq.ghz_to_farad(xq), EJ=EJ),
+                       Branch("Cr", 2, 0, C=cq.ghz_to_farad(xr)),
+                       Branch("Lr", 2, 0, L=cq.ghz_to_henry(ELr)),
+                       Branch("Cc", 1, 2, C=cq.ghz_to_farad(xc))], ground=0)
+    fluxes = {name: 0 for name in Loops.from_circuit(circuit).names}
+    loops = Loops.from_tree(circuit, default_tree(circuit), fluxes)
+    res = quantize(circuit, loops, sym.eye(2), ("c", "h"))
+    subs = {xq: D / (ECr - g / 8), xr: D / (EC - g / 8), xc: 8 * D / g, real("n_g1"): real("n_g")}
+    return Fixture("transmon_resonator", res, ["phi_q", "phi_r"], [
+        "Grounded junction J (node 1, EJ = E_J) and grounded LC resonator Cr, Lr (node 2), coupled by Cc between nodes 1 and 2."
+        " Z_full = identity, modes (c, h).",
+        "Element capacitances C = ghz_to_farad(x) with x_q = D/(E_Cr - g/8), x_r = D/(E_C - g/8), x_c = 8 D/g,"
+        " D = E_C E_Cr - g^2/64, so the charging matrix is [[E_C, g/8], [g/8, E_Cr]] (see transmon_resonator()).",
+        "Lr = ghz_to_henry(E_Lr). All loops carry zero flux. subs n_g1 -> n_g.",
+    ], subs=subs)
+
+
 # --- fluxonium ---------------------------------------------------------------
 
 
@@ -518,6 +549,7 @@ BUILDERS = {
     "transmon": transmon,
     "two_transmons": lambda: transmons(2),
     "three_transmons": lambda: transmons(3),
+    "transmon_resonator": transmon_resonator,
     "fluxonium": fluxonium,
     "zero_pi": zero_pi,
     "full_zero_pi": full_zero_pi,

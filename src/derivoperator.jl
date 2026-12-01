@@ -3,7 +3,7 @@
 """
     NodeDerivative{T}
 
-The derivative data of one node along one parameter (first order) or one pair of parameters (second order); it mirrors
+The derivative data of one node along one parameter (first order) or one pair of parameters (second order). It mirrors
 `MaterializedNode`, with `T` the node's element type.
 `energies` are the derivatives of the kept energies, `vectors` those of the kept vectors (`prod(dims) × nkept`).
 `gauge[j]` is `Im⟨ψ_j|∂ψ_j⟩` of kept state `j` (zero on a real node).
@@ -39,9 +39,10 @@ end
 `∂H/∂x` of the node `mn` on its product basis at `θ`, in the node's arithmetic (`Float64` when `mn` is real).
 `terms` are the terms acting at this node, `dx[a]` the derivative data of the child on axis `a` (a `NodeDerivative`) or
 `nothing`, and `constant` the root's scalar (zero below the root).
-Three contributions, each selected by `parts`: the coefficients' derivatives on the routed terms (`:coefficients`); for
-each term and each of its axes whose child has derivative data, the term with that child's port or joint port replaced
-by its derivative (`:ports`); the children's energy derivatives on the diagonal (`:energies`).
+It has three contributions, each selected by `parts`. They are the coefficients' derivatives on the routed terms
+(`:coefficients`), then for each term and each of its axes whose child has derivative data, the term with that child's
+port or joint port replaced by its derivative (`:ports`), and the children's energy derivatives on the diagonal
+(`:energies`).
 On a real node each variant is the real expansion of `Re(value ⊗ ops)`, with nothing merged across terms.
 The operator is built from the terms themselves, never from the forward operator, whose real form drops the terms
 whose coefficient vanishes at `θ`.
@@ -76,13 +77,13 @@ end
 `∂²H/∂x∂λ` of the node `mn` on its product basis at `θ` (`x == λ` allowed), in the node's arithmetic.
 `dx[a]`, `dλ[a]` are the first-order derivative data of the child on axis `a` along `x` and `λ`, `dxλ[a]` its
 second-order data along the pair (each a `NodeDerivative` or `nothing`), and `constant` the root's scalar.
-By the product rule, for a term with coefficient `c` and child operators `ops`: `c_xλ` on `ops` (`:coefficients`);
-`c_x` on `ops` with one entry replaced by the child's `λ`-derivative and `c_λ` with one replaced by its `x`-derivative,
+By the product rule, a term with coefficient `c` and child operators `ops` contributes `c_xλ` on `ops`
+(`:coefficients`), then `c_x` on `ops` with one entry replaced by the child's `λ`-derivative and `c_λ` with one replaced by its `x`-derivative,
 `c` with one entry replaced by the child's second derivative, and `c` with two distinct entries replaced by the
-`x`- and the `λ`-derivative (every ordered pair) (`:ports`); the children's second energy derivatives on the
+`x`- and the `λ`-derivative (every ordered pair) (`:ports`). The children's second energy derivatives sit on the
 diagonal (`:energies`).
 With `x == λ` (and `dx`, `dλ` the same data) the cross terms appear twice, which is the factor 2 of the product rule.
-A variant whose coefficient value is zero is left out; on a real node each variant is real-expanded as at first order.
+A variant whose coefficient value is zero is left out. On a real node each variant is real-expanded as at first order.
 """
 function _derivative_operator(mn::MaterializedNode, terms::Vector{Term}, θ::NamedTuple, x::Symbol, λ::Symbol,
                               dx::Vector{Any}, dλ::Vector{Any}, dxλ::Vector{Any};
@@ -193,8 +194,8 @@ end
     _sandwich(mn, W, V, K, ops) -> NodeMatrix
 
 `W† (⊗ₐ Oₐ) V` on the product basis of the node `mn`, for the factor key `K` at `mn` (one factor or several), in the
-key's natural type there: `Matrix{Float64}` for a real-character key of a real node, else `Matrix{ComplexF64}`.
-`ops` has the form `_axis_ops(mn.node, mn.children, K)` returns, one `(axis, op, sub-key)` per child the key touches; a
+key's natural type there, `Matrix{Float64}` for a real-character key of a real node, else `Matrix{ComplexF64}`.
+`ops` has the form `_axis_ops(mn.node, mn.children, K)` returns, one `(axis, op, sub-key)` per child the key touches. A
 caller replaces an entry's `op` by `DenseOp` of a child's derivative to differentiate the operator.
 With `W = V = mn.vectors` it is the stored port or joint port of `K`.
 On a real node `W` and `V` are real, and the real and imaginary components are formed separately (`_real_sandwich`, which also forms a real node's joint ports).

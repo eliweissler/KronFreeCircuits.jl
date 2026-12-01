@@ -1,17 +1,17 @@
-# Tutorial: two coupled soft zero-pi qubits
+# Two coupled soft zero-pi qubits
 
-This tutorial solves the two capacitively coupled soft zero-pi qubits of Liu, Weissler and Combes, *Two-qubit gates for the soft 0-π qubit*, [arXiv:2609.16630](https://arxiv.org/abs/2609.16630).
-It builds a three-level tree, reads the coupled spectrum and the static ZZ rate, checks how both converge with the truncation, and sweeps the coupling capacitance through the level crossings the paper discusses.
-Following the paper, the circuit has no disorder, so only the θ and φ modes of each qubit take part.
+We solve the two capacitively coupled soft zero-pi qubits of Liu, Weissler and Combes, *Two-qubit gates for the soft 0-π qubit*, [arXiv:2609.16630](https://arxiv.org/abs/2609.16630).
+As in the paper there is no disorder, so only θ and φ of each qubit matter.
 
 ## The circuit
 
-The paper's circuit (a) is two symmetric zero-pi qubits, each with two junctions, two superinductors, two large capacitors and a capacitance `C_0` from each node to ground, coupled through two coupler islands that connect to all four nodes of each qubit.
-The paper's figure shows it as circuit (a), beside a circuit (b) with fewer capacitors that this tutorial does not use; the ground capacitors `C_0` are not drawn:
+We use circuit (a) of the paper.
+It has two symmetric zero-pi qubits, each node with a ground capacitance `C_0`, coupled through two islands that connect to all four nodes of each qubit.
+The paper's figure omits `C_0`.
 
-![Two coupled soft zero-pi qubits, (a) with a pure n_θ1 n_θ2 interaction and (b) with a mixed interaction; the qubits are blue and orange and the coupling circuit green. From Liu, Weissler and Combes, arXiv:2609.16630, Fig. 6.](../assets/paper/circuit_2qubits.svg)
+![Two coupled soft zero-pi qubits, (a) with a pure n_θ1 n_θ2 interaction and (b) with a mixed interaction. The qubits are blue and orange and the coupling circuit green. From Liu, Weissler and Combes, arXiv:2609.16630, Fig. 6.](../assets/paper/circuit_2qubits.svg)
 
-This [circuit-quantization](https://github.com/eliweissler/circuit-quantization) script builds it in the parameters of the paper's Table I, quantizes it in each qubit's θ, φ, ζ (the remaining directions are free and eliminated) and writes the spec:
+This [circuit-quantization](https://github.com/eliweissler/circuit-quantization) script builds it in the parameters of the paper's Table I, quantizes it in each qubit's θ, φ, ζ (the remaining directions are free and eliminated) and writes the spec.
 
 ```python
 import sympy as sym
@@ -72,36 +72,38 @@ cq.draw_circuit_diagram(circuit, "two_soft_zero_pi.svg", layout=layout, grounds=
                         flux_labels={r"$\Phi_{L1b}$": (-1.68, 0.5), r"$\Phi_{L2b}$": (1.68, 0.5)})
 ```
 
-The drawing it makes, with the layout of circuit-quantization's [coupled zero-pi example](https://circuit-quantization.readthedocs.io/en/latest/examples/coupled_zero_pi.html), including the ground capacitors:
+The script's drawing, laid out as in circuit-quantization's [coupled zero-pi example](https://circuit-quantization.readthedocs.io/en/latest/examples/coupled_zero_pi.html), shows the ground capacitors.
 
 ![Two coupled soft zero-pi qubits on nodes 1-4 and 5-8, each node with a ground capacitor, coupled through islands 9 and 10](../assets/circuits/two_soft_zero_pi.svg)
 
-The script writes the spec that this page loads (`test/fixtures/generated/two_soft_zero_pi.json` in the repository), here with each matrix row on one line:
+This is the spec it writes (`test/fixtures/generated/two_soft_zero_pi.json`), with each matrix row on one line.
 
 ```@example tzp
 using KronFreeCircuits, CairoMakie
 CairoMakie.activate!(type="png") # hide
-figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "tutorials")) # hide
+figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "examples")) # hide
 
 json = read("two_soft_zero_pi.json", String)
 print(replace(json, r"\[[^\[\]{}]*\]" => row -> replace(row, r"\s+" => " ")))
 ```
 
-The θ block of `E_C` carries the coupling, and both diagonal entries are renormalized by the coupling capacitors; the junctions give `E_Jq cos(±θ_q + φ_q)`, and each qubit's flux enters as `flux_linear` (circuit-quantization's default flux assignment, a gauge equivalent to the paper's `cos(φ − φ_ext/2)`; this page works at zero flux).
+The coupling is the off-diagonal θ entry of `E_C`, and the coupler also renormalizes the diagonal.
+The junctions give `E_Jq cos(±θ_q + φ_q)`.
+The flux is in the same gauge as in the [soft zero-pi tutorial](@ref "A soft zero-pi qubit"), and we work at zero flux.
 
 ```@example tzp
 spec = load_spec("two_soft_zero_pi.json")
 [(m.name, m.type) for m in spec.modes]
 ```
 
-Each qubit (`1` or `2`) has three modes, named with its number:
+Each qubit (`1` or `2`) has three modes, named with its number.
 
-- `theta`, compact (`:c`): half the difference of the two junction phases, which are `θ + φ` and `−θ + φ`; its offset charge is `n_g1` (or `n_g2`);
-- `phi`, extended (`:e`): the junctions' common phase, which the inductors confine;
-- `zeta`, harmonic (`:h`): an oscillator that decouples exactly in the symmetric circuit.
+- `theta`, compact (`:c`), is half the difference of the two junction phases `θ + φ` and `−θ + φ`, with offset charge `n_g1` (or `n_g2`).
+- `phi`, extended (`:e`), is the junctions' common phase, which the inductors confine.
+- `zeta`, harmonic (`:h`), is an oscillator that decouples exactly in the symmetric circuit.
 
-The parameters are the paper's Table I, in GHz: qubit 1 is the device of Gyenis et al. (see [Tutorial: a soft zero-pi qubit](@ref)), and qubit 2 has its `E_J` lowered by 10%.
-`E_Ctheta` and `E_Cphi` are the charging energies of the uncoupled qubit, `E_Cc` that of each coupling capacitor and `E_C0` that of each ground capacitor:
+The parameters are the paper's Table I, in GHz.
+Qubit 1 is the Gyenis et al. device of [A soft zero-pi qubit](@ref), and qubit 2 has 10% lower `E_J`.
 
 ```@example tzp
 θ = (E_Ctheta=0.092, E_Cphi=1.14, E_Cc=1.0, E_C0=1.491, E_L=0.377, E_J1=6.013, E_J2=5.412,
@@ -109,8 +111,8 @@ The parameters are the paper's Table I, in GHz: qubit 1 is the device of Gyenis 
 nothing # hide
 ```
 
-The coupler renormalizes each qubit's charging energies and adds the coupling `g n_θ1 n_θ2`, with `g = 8 E_C[θ1, θ2]`.
-The spec reproduces the paper's values: E_C^θ drops by about 4% and E_C^φ by about 50%, and g ≈ 0.031 GHz:
+The coupler adds `g n_θ1 n_θ2` with `g = 8 E_C[θ1, θ2]` ≈ 0.031 GHz.
+It lowers E_C^θ by about 4% and E_C^φ by about 50%, as in the paper.
 
 ```@example tzp
 EC = [real(spec.E_C[i, j](θ)) for i in 1:4, j in 1:4]          # theta1, phi1, theta2, phi2
@@ -128,9 +130,7 @@ EC = [real(spec.E_C[i, j](θ)) for i in 1:4, j in 1:4]          # theta1, phi1, 
   leaf          leaf           leaf          leaf
 ```
 
-- The `(θ, φ)` leaf diagonalizes the two strongly coupled modes of one qubit together, θ in a charge basis and φ on a phase grid, and keeps its `k` lowest states.
-- Without disorder `ζ` is exactly decoupled. Its leaf keeps only its ground state, which removes it from the spectrum as the paper's two-mode model does.
-- Each qubit node combines its two leaves, and the root couples the qubits.
+Each ζ leaf keeps only its ground state, which removes ζ as in the paper's two-mode model.
 
 ```@example tzp
 function zpf(spec, mode, θ)                       # zero-point phase width of a harmonic mode
@@ -148,12 +148,12 @@ end
 nothing # hide
 ```
 
-Each leaf has 41 × 401 = 16 441 product states, and the root `k²`.
-A root larger than 1000 states is solved iteratively, so it states how many eigenpairs to `compute`.
+Each leaf has 41 × 401 = 16 441 product states and the root has `k²`.
+Above 1000 states the root is solved iteratively, so it needs a `compute`.
 
 ## The spectrum
 
-With `k = 20` states per qubit:
+With `k = 20` states per qubit, `node_timings` shows each node's size, solver and kept count.
 
 ```@example tzp
 root, qubits = tree(20)
@@ -161,15 +161,16 @@ sys, records = KronFreeCircuits.node_timings(() -> materialize(root, spec, θ))
 [(modes=r.modes, dim=r.dim, solver=r.solver, kept=r.kept) for r in records]
 ```
 
-Qubit 1's own levels, read at its node, include the renormalization by the coupler:
+Qubit 1's own levels, read at its node, include the renormalization by the coupler.
 
 ```@example tzp
 E1 = energies(sys, qubits[1])
 round.(E1[1:11] .- E1[1]; digits=4)
 ```
 
-The logical states are `|0_L⟩ = |0⟩`, the ground state of the θ = 0 valley, and `|1_L⟩ = |2⟩`, the lowest state of the θ = π valley; `|1⟩` is a θ excitation in the θ = 0 valley.
-`dressed_state_string` shows each dressed state's content in the two qubits' kept states, with physics indices from 0:
+The logical states are `|0_L⟩ = |0⟩`, the ground state of the θ = 0 valley, and `|1_L⟩ = |2⟩`, the lowest state of the θ = π valley.
+`|1⟩` is a θ excitation in the θ = 0 valley.
+`dressed_state_string` shows each dressed state's content in the two qubits' kept states.
 
 ```@example tzp
 for n in 0:4
@@ -177,14 +178,15 @@ for n in 0:4
 end
 ```
 
-The non-logical `|1⟩` excitations of the two qubits are close in energy, and the coupling mixes them; the logical states have disjoint support, and `|0,2⟩` is barely dressed.
+The non-logical `|1⟩` excitations of the two qubits are close in energy, and the coupling mixes them.
+The logical states have disjoint support, and `|0,2⟩` is barely dressed.
 
 ## Static ZZ and truncation
 
-The static ZZ rate compares qubit 1's logical transition with qubit 2 in `|0⟩` and in `|2⟩`:
+The static ZZ rate compares qubit 1's logical transition with qubit 2 in `|0⟩` and in `|2⟩`.
 `Γ_ZZ = |(E_{2,2} − E_{0,2}) − (E_{2,0} − E_{0,0})|`.
 It comes from virtual transitions through higher qubit states, so it depends on how many states each qubit keeps.
-`dressed_index` finds the dressed state with the largest weight on a product of the qubits' kept states (1-based):
+`dressed_index` finds the dressed state with the largest weight on a product of the qubits' kept states (1-based).
 
 ```@example tzp
 function zz(sys, root)
@@ -205,7 +207,8 @@ Because the logical states have disjoint support, it is much smaller than for tr
 ## Sweeping the coupling capacitance
 
 The coupling capacitance sets g and also renormalizes each qubit's charging energies, so qubit 1's levels move as `C_c` grows.
-Inverting `g = 8 E_C[θ1, θ2]` for `E_Cc` gives a sweep in g; `previous=` starts each point from the last solution:
+Inverting `g = 8 E_C[θ1, θ2]` for `E_Cc` gives a sweep in g.
+`previous=` starts each point from the last solution.
 
 ```@example tzp
 a = 1 / θ.E_Ctheta
@@ -236,10 +239,5 @@ save(joinpath(figdir, "soft_zero_pi_crossing.png"), fig; px_per_unit=2); nothing
 
 ![Qubit 1 levels against the coupling g](soft_zero_pi_crossing.png)
 
-Levels `|8⟩` and `|9⟩` cross near g ≈ 0.01 GHz and `|7⟩` and `|8⟩` near g ≈ 0.02 GHz, as in the paper; the dashed line marks the operating point g ≈ 0.031 GHz.
-
-## Where next
-
-- [Tutorial: a soft zero-pi qubit](@ref) solves one of these qubits with junction asymmetry and all three modes, and plots its wavefunctions.
-- [Trees and truncation](../manual/trees.md) covers the selection rules: `within` keeps an energy window instead of a count, and `connected` keeps the states a coupling reaches.
-- [Solvers](../manual/solvers.md) covers how `Auto()` chooses a solver for each node.
+Levels `|8⟩` and `|9⟩` cross near g ≈ 0.01 GHz and `|7⟩` and `|8⟩` near g ≈ 0.02 GHz, as in the paper.
+The dashed line marks the operating point g ≈ 0.031 GHz.

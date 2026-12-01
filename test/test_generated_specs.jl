@@ -92,7 +92,8 @@ u(rng, a, b) = a + (b - a) * rand(rng)
     end
     @test sort(filter(f -> endswith(f, ".json"), readdir(fixture("generated")))) ==
           sort(["transmon.json", "two_transmons.json", "three_transmons.json", "fluxonium.json", "zero_pi.json",
-                "full_zero_pi.json", "two_zero_pi.json", "soft_zero_pi.json", "two_soft_zero_pi.json"])
+                "full_zero_pi.json", "two_zero_pi.json", "soft_zero_pi.json", "two_soft_zero_pi.json",
+                "transmon_resonator.json"])
 end
 
 @testset "generated vs hand: transmon" begin
@@ -276,6 +277,24 @@ end
         @test _close(energy([1.0, 1.0, 0.0]), θ.E_J * (1 + θ.dE_J / 2)) && _close(energy([-1.0, 1.0, 0.0]), θ.E_J * (1 - θ.dE_J / 2))
         @test all(c -> real(c.offset(θ)) == 0, s.cosines)
         decoupled_restriction(s, [1, 2], merge(θ, (varphi_ext=0.0,)))
+    end
+end
+
+@testset "generated: transmon_resonator" begin
+    # A transmon coupled by Cc to an LC resonator (generate_specs.py, transmon_resonator()), no hand fixture.
+    # The element capacitances are chosen so that the charging matrix is [E_C g/8; g/8 E_Cr].
+    s = load_spec(generated("transmon_resonator"))
+    @test [(m.name, m.type) for m in s.modes] == [(:phi_q, :c), (:phi_r, :h)]
+    @test Set(s.parameters) == Set([:E_J, :E_C, :n_g, :E_Cr, :E_Lr, :g])
+    rng = MersenneTwister(72)
+    for _ in 1:3
+        θ = (E_J=u(rng, 5, 30), E_C=u(rng, 0.1, 1), n_g=u(rng, -0.5, 0.5), E_Cr=u(rng, 0.05, 0.5), E_Lr=u(rng, 10, 100),
+             g=u(rng, 0.01, 0.3))
+        @test _close(real(s.E_C[1, 1](θ)), θ.E_C) && _close(real(s.E_C[2, 2](θ)), θ.E_Cr)
+        @test _close(real(s.E_C[1, 2](θ)), θ.g / 8) && _close(real(s.E_C[2, 1](θ)), θ.g / 8)
+        @test _close(real(s.E_L[2, 2](θ)), θ.E_Lr) && real(s.E_L[1, 1](θ)) == 0 && real(s.E_L[1, 2](θ)) == 0
+        @test _close(real(s.n_g[1](θ)), θ.n_g) && real(s.n_g[2](θ)) == 0
+        @test length(s.cosines) == 1 && _close(real(s.cosines[1].energy(θ)), θ.E_J)
     end
 end
 

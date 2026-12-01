@@ -5,9 +5,9 @@
 
 How `(s − H)⁻¹` is applied at one node, away from chosen kept states.
 `energies` and `vectors` are the node's kept energies and vectors, as stored (phase-fixed).
-`other_energies` and `other_vectors` are the other known eigenpairs of the node's eigenproblem: the retained unkept ones, or those of a re-diagonalization.
+`other_energies` and `other_vectors` are the other known eigenpairs of the node's eigenproblem, either the retained unkept ones or those of a re-diagonalization.
 `other_indices` are their positions in the node's ascending spectrum (indices among its computed pairs).
-`complement` is `nothing` when the kept and other states together span the whole space of the node's eigenproblem; otherwise it is the `_Complement`, the linear solve on the orthogonal complement of the known states.
+`complement` is `nothing` when the kept and other states together span the whole space of the node's eigenproblem. Otherwise it is the `_Complement`, the linear solve on the orthogonal complement of the known states.
 `degenerate_tol` (GHz) is the detuning at or below which two states are exactly degenerate.
 """
 struct Resolvent{T<:Union{Float64,ComplexF64}}
@@ -44,9 +44,9 @@ end
 The resolvent of the node `mn`.
 With `projected` (the kept states are declared the whole space, as at an augmented node), when `mn` holds its complete spectrum, or when it keeps every state of its space, the other states are the retained unkept ones (if any) and nothing else is needed.
 Otherwise a `Dense` node is re-diagonalized from its forward operator `H` (with one `@info` per node), and the other states are the eigenpairs at the positions not in `mn.kept`, projected off the stored kept vectors (so that a selection boundary that cuts an exactly degenerate pair does not count the pair twice).
-Any other node (an iterative one) gets a linear solve on the orthogonal complement of its known states, on its forward operator `H` (on its solver's storage), with the tolerance `lintol` and the iteration limit `linmaxiter`; each solve is recorded in `log`.
-Its known states are the kept and the retained unkept ones; a node that did not retain its unkept vectors (`retain = :never`) has its kept states alone, which must then be its lowest computed ones (else an `ArgumentError`).
-`truncate` leaves the complement out (the sum over the known states alone); it is wrong, and exists for one test.
+Any other node (an iterative one) gets a linear solve on the orthogonal complement of its known states, on its forward operator `H` (on its solver's storage), with the tolerance `lintol` and the iteration limit `linmaxiter`. Each solve is recorded in `log`.
+Its known states are the kept and the retained unkept ones. A node that did not retain its unkept vectors (`retain = :never`) has its kept states alone, which must then be its lowest computed ones (else an `ArgumentError`).
+`truncate` leaves the complement out (the sum over the known states alone). This is wrong and exists for one test.
 """
 function _resolvent(mn::MaterializedNode{T}, H::Union{Nothing,KronFreeOperator}=nothing; degenerate_tol::Real=1e-9,
                     projected::Bool=false, lintol::Real=1e-10, linmaxiter::Int=5000, log=nothing,
@@ -122,22 +122,22 @@ const _FLOOR_PATIENCE = 5
 
 `X[:, j]` solves `Q (H − shifts[j]) Q x = Q B[:, j]` with `x ⟂` the columns of `basis`, `Q = 1 − basis basis'`, by a preconditioned conjugate gradient on all columns in lockstep, each with its own scalars, preconditioned by the Jacobi diagonal `1 / hypot(D − shifts[j], eta)`.
 `basis` (orthonormal columns) and `B` live on `H`'s storage, `D` is `H`'s real diagonal there, and `X` is returned on that storage.
-`B` is best given already on the complement (its known-state components subtracted by the caller, as `_apply_resolvent` does); it is projected again here.
-`scale[j]` is the norm of the whole right-hand side of column `j` before its known-state components were subtracted (`‖R_j‖`); it defaults to the column norms of `B`.
+`B` is best given already on the complement (its known-state components subtracted by the caller, as `_apply_resolvent` does). It is projected again here.
+`scale[j]` is the norm of the whole right-hand side of column `j` before its known-state components were subtracted (`‖R_j‖`). It defaults to the column norms of `B`.
 
-Stopping rule. The target of column `j` is its own scale: a recurrence residual at most `tol ‖Q B_j‖`.
-A column that cannot reach it because of round-off is accepted at the round-off floor: the residual of the projection
+Stopping rule. The target of column `j` is its own scale, a recurrence residual at most `tol ‖Q B_j‖`.
+A column that cannot reach it because of round-off is accepted at the round-off floor. The residual of the projection
 cannot go below about `eps ‖R_j‖`, which exceeds `tol ‖Q B_j‖` when `Q B_j` is a small part of `R_j` (a parameter
 internal to a weakly coupled child).
 Once a column's recurrence residual is at or below the round-off cap `$(_FLOOR_CAP) eps ‖R_j‖` without meeting its
-target, its true residual (recomputed with a fresh application of `H`) is checked at every iteration; when it has not
+target, its true residual (recomputed with a fresh application of `H`) is checked at every iteration. When it has not
 improved by a factor of 2 over $(_FLOOR_PATIENCE) successive checks and is at most the cap, the column stops there and is
 listed in `at_floor`.
 The positivity check is not applied to a column whose recurrence residual is at or below the cap (round-off can make
-`⟨p, (H − s) p⟩` non-positive there); such a column stops, and its true residual must be at most the cap.
+`⟨p, (H − s) p⟩` non-positive there). Such a column stops, and its true residual must be at most the cap.
 A column with `‖Q B_j‖` at most the cap (zero included) is converged from the start with `x_j = 0` exactly, listed in `from_start`.
-After the loop every true residual is recomputed: a column that met its target must have one at most `10 tol ‖Q B_j‖`,
-or, failing that, at most the cap (it is then moved to `at_floor`); a column at the floor must have one at most the cap.
+After the loop every true residual is recomputed. A column that met its target must have one at most `10 tol ‖Q B_j‖`,
+or, failing that, at most the cap (it is then moved to `at_floor`). A column at the floor must have one at most the cap.
 `residuals[j]` is the true residual relative to `‖Q B_j‖` for a column that met its target (`0` for the others),
 `floor_residuals[j]` the true residual relative to `‖R_j‖` for a column at the floor (`0` for the others).
 Throws an error containing "did not converge" when a column misses both (in the loop, at `maxiter`, or in the final check),
@@ -260,11 +260,11 @@ end
 
 `W[:, j] = Σ_l ψ_l ⟨ψ_l|R[:, j]⟩ / (shifts[j] − E_l)`, over every state `l` of the node's space except the kept states (column indices of `res.vectors`) listed in `exclude[j]`.
 At a node with a `complement`, the part on the orthogonal complement of the known states is the solution of `Q (H − shifts[j]) Q x = −Q R[:, j]` (see [`_complement_solve`](@ref)).
-Its right-hand side is formed on the host as `R[:, j]` minus its components on every known state (kept and other), from the overlaps the sum above already uses: one cancellation, not a projection of a nearly parallel vector, since for a parameter internal to a child `R[:, j]` lies almost inside the span of the known states.
-Each column converges to `tol` on the complement's own scale `‖Q R[:, j]‖`, or, where round-off prevents that, to the round-off floor (at most `$(_FLOOR_CAP) eps ‖R[:, j]‖`; see [`_complement_solve`](@ref)); it is moved to the operator's storage for the solve and the result back to the host, and the solve is recorded in the complement's `log` as `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)`: `residual` the largest true residual relative to `‖Q R[:, j]‖` over the columns that met `tol`, `from_start` the columns converged from the start (their complement part at most the round-off cap, `x = 0`), `at_floor` the columns that stopped at the round-off floor and `floor_residual` their largest true residual relative to `‖R[:, j]‖`.
-A state `l` with `|shifts[j] − E_l| ≤ res.degenerate_tol` is left out of the sum when its overlap is zero, `|⟨ψ_l|R[:, j]⟩| ≤ 1e-10 ‖R[:, j]‖`, and is otherwise a clash of column `j`; every other term is included whatever its detuning.
-`clashes[j]` lists the clashing states of column `j`: a kept state by its column index, the other states (if any clash) by a single `0`.
-Column `j` is defined exactly when `clashes[j]` is empty and `R[:, j]` is finite; an undefined column of `W` is `NaN`.
+Its right-hand side is formed on the host as `R[:, j]` minus its components on every known state (kept and other), from the overlaps the sum above already uses. This is one cancellation, not a projection of a nearly parallel vector, since for a parameter internal to a child `R[:, j]` lies almost inside the span of the known states.
+Each column converges to `tol` on the complement's own scale `‖Q R[:, j]‖`, or, where round-off prevents that, to the round-off floor (at most `$(_FLOOR_CAP) eps ‖R[:, j]‖`, see [`_complement_solve`](@ref)). It is moved to the operator's storage for the solve and the result back to the host. The solve is recorded in the complement's `log` as `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)`. There `residual` is the largest true residual relative to `‖Q R[:, j]‖` over the columns that met `tol`, `from_start` lists the columns converged from the start (their complement part at most the round-off cap, `x = 0`), `at_floor` lists the columns that stopped at the round-off floor and `floor_residual` is their largest true residual relative to `‖R[:, j]‖`.
+A state `l` with `|shifts[j] − E_l| ≤ res.degenerate_tol` is left out of the sum when its overlap is zero, `|⟨ψ_l|R[:, j]⟩| ≤ 1e-10 ‖R[:, j]‖`, and is otherwise a clash of column `j`. Every other term is included whatever its detuning.
+`clashes[j]` lists the clashing states of column `j`, a kept state by its column index and the other states (if any clash) by a single `0`.
+Column `j` is defined exactly when `clashes[j]` is empty and `R[:, j]` is finite. An undefined column of `W` is `NaN`.
 A column of `R` that is not finite (a child's derivative is undefined) is left out of the sum and of the solve, has no clash, and is `NaN` in `W`.
 """
 function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Float64}, exclude::Vector{Vector{Int}})

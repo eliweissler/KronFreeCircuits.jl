@@ -1,8 +1,8 @@
 # Getting started
 
-This page solves a transmon, then two coupled transmons, and shows how to read energies, operators and states.
-The specs come from [`circuit-quantization`](https://github.com/eliweissler/circuit-quantization); [Building circuits](manual/circuits.md) explains how to make your own.
-The example specs ship with the package, in its `test/fixtures/generated` directory; change to it to run the examples in this documentation as written:
+The examples load specs that [`circuit-quantization`](https://github.com/eliweissler/circuit-quantization) wrote for a few test circuits.
+[Building circuits](manual/circuits.md) shows how to write your own.
+The specs ship in the package's `test/fixtures/generated`, so run the examples from there.
 
 ```julia
 cd(joinpath(pkgdir(KronFreeCircuits), "test", "fixtures", "generated"))
@@ -10,14 +10,11 @@ cd(joinpath(pkgdir(KronFreeCircuits), "test", "fixtures", "generated"))
 
 ## One transmon
 
-The transmon is a Josephson junction `J` from node 1 to ground (node 0), with its own capacitance `C_J`, shunted by a capacitor `Cs`:
+![A transmon, a junction J with capacitance C_J in parallel with a shunt capacitor Cs from node 1 to ground](assets/circuits/transmon.svg)
 
-![A transmon: junction J, with capacitance C_J, in parallel with a shunt capacitor Cs from node 1 to ground](assets/circuits/transmon.svg)
-
-The spec depends only on the total capacitance `C_J + Cs`, through the charging energy `E_C`.
-This figure, like the other circuit figures in this documentation, is drawn by circuit-quantization's `draw_circuit_diagram` from the circuit the spec was made from, with node positions placed by hand (`docs/draw_circuits.py`).
-
-A spec lists the circuit's modes and parameters:
+A transmon is a junction `J`, with capacitance `C_J`, shunted by `Cs` from node 1 to ground.
+Only the total `C_J + Cs` enters, through the charging energy `E_C`.
+The spec lists the modes and the parameters you must supply.
 
 ```@example start
 using KronFreeCircuits
@@ -26,10 +23,9 @@ spec = load_spec("transmon.json")
 spec.modes, spec.parameters
 ```
 
-The transmon has one compact mode, `phi_1`, the phase across the junction.
-A mode is named for its coordinate, not for the basis it is solved in: the same mode could be put on a phase grid instead of in the charge basis.
-A tree with a single leaf describes how to solve it: the mode's basis, how many states to keep, and which operators (ports) to form in the kept eigenbasis.
-Here the ports are the charge `n` (`nport()`) and `e^{iφ}` (`expiphi(1)`), from which `cos φ` follows:
+There is one compact mode, `phi_1`, the phase across the junction.
+A single leaf solves it.
+The leaf gives the mode a basis, says how many eigenstates to keep, and names the operators (ports) to form in the kept eigenbasis, here the charge `n` and `e^{iφ}`.
 
 ```@example start
 leaf = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6), ports=[(:phi_1, nport()), (:phi_1, expiphi(1))])
@@ -38,17 +34,16 @@ sys = materialize(leaf, spec, θ)
 energies(sys)
 ```
 
-`ChargeBasis(30)` holds the charges `-30..30`.
-`materialize` solves the tree at the parameter values `θ`, in GHz, and returns a `System`.
-The kept charge operator is a 6 × 6 matrix:
+`ChargeBasis(30)` holds the charges `-30..30`, and `materialize` solves the tree at `θ`, in GHz.
+Ports come back as matrices on the kept states.
 
 ```@example start
 n = port(sys, :phi_1, nport())
 round.(abs.(n); digits=3)
 ```
 
-`cos φ` is the Hermitian part of `e^{iφ}`.
-Its diagonal holds `⟨cos φ⟩` in each kept state, closest to 1 in the ground state, where the phase is most localized at the bottom of the cosine well:
+The diagonal of `cos φ = (e^{iφ} + e^{-iφ})/2` is `⟨cos φ⟩` in each kept state.
+It is closest to 1 in the ground state, which is the most localized in the cosine well.
 
 ```@example start
 using LinearAlgebra
@@ -57,18 +52,13 @@ cosφ = (E + E') / 2
 round.(real.(diag(cosφ)); digits=3)
 ```
 
-A leaf that is the whole tree needs only the ports you want to read.
-In a larger tree, the ports a parent needs to couple its children are added to the children automatically.
-
 ## Two coupled transmons
-
-Two transmons share a coupling capacitor `Cc` between nodes 1 and 2:
 
 ![Two transmons, junctions J1 and J2 shunted by Cs1 and Cs2 to ground, coupled by the capacitor Cc between nodes 1 and 2](assets/circuits/two_transmons.svg)
 
-The spec's `E_C1`, `E_C2` and `g` are entries of the circuit's charging matrix, `[E_C1 g/8; g/8 E_C2]`, so `Cc` couples the transmons through the term `g n_1 n_2`.
-Two transmons coupled through their charges have a tree with one leaf per transmon and a parent that couples them.
-Each leaf keeps its lowest 8 states, and the parent diagonalizes the 64-dimensional product of the kept states:
+The coupling capacitor `Cc` puts `g` off the diagonal of the charging matrix, `[E_C1 g/8; g/8 E_C2]`, which couples the transmons through `g n_1 n_2`.
+The tree has one leaf per transmon and a root that couples them.
+Each leaf keeps 8 states, so the root diagonalizes a 64-dimensional product space.
 
 ```@example start
 spec = load_spec("two_transmons.json")
@@ -80,41 +70,36 @@ sys = materialize(root, spec, θ)
 energies(sys)[1:6] .- energies(sys)[1]
 ```
 
-Each node solves with `Auto()` unless told otherwise; here every node is small, so `Auto()` picks exact dense diagonalization.
-[Solvers](manual/solvers.md) lists the others and when to use them.
+The ports a parent needs to couple its children are added to the children automatically, so `ports=` only names the ones you want to read.
+Every node defaults to `Auto()`, which picks dense diagonalization for nodes this small (see [Solvers](manual/solvers.md)).
 
 ### Reading states
 
-A dressed state of the parent is a superposition of products of its children's kept states.
-`decompose` gives that content for dressed state 2 (Julia indices from 1), largest first:
+`decompose` expands a dressed state in products of the children's kept states, largest weight first.
 
 ```@example start
 decompose(sys, root, 2)
 ```
 
-`dressed_state_string` prints the same state for a paper or a log, with physics indices that start at 0, both for the dressed state and for each child's states:
+Functions take Julia indices from 1.
+`dressed_state_string` writes the same state with physics labels from 0, for a log or a paper.
 
 ```@example start
 println(dressed_state_string(sys, 1))   # the same state as decompose(sys, root, 2)
 println(dressed_state_string(sys, 2))
 ```
 
-`dressed_index` goes the other way, from a bare product label to the dressed state that overlaps it most:
+`dressed_index` goes the other way.
+Given a bare label, such as `(2, 1)` for the first transmon excited and the second in its ground state, it returns the dressed state that overlaps it most.
 
 ```@example start
 dressed_index(sys, root, (2, 1)), dressed_index(sys, root, (1, 2))
 ```
 
-The labels are 1-based indices into each child's kept states, so `(2, 1)` is the first transmon's first excited state with the second transmon in its ground state.
-
-A child's own results are read by passing the child node:
+Pass a node to read its own results.
 
 ```@example start
 energies(sys, root.children[1]) .- energies(sys, root.children[1])[1]
 ```
 
-## What next
-
-- [Trees and truncation](manual/trees.md): selection rules other than `lowest`, ports, and given subsystems such as a resonator.
-- [Tutorial: a soft zero-pi qubit](@ref): a published device with all three of its modes, and its two-dimensional wavefunctions.
-- [Tutorial: two coupled soft zero-pi qubits](@ref): a larger tree whose leaves have two modes each, and the static ZZ rate.
+Next, [Trees and truncation](manual/trees.md) covers other selection rules and given subsystems such as a resonator, and [A soft zero-pi qubit](@ref) solves a published three-mode device.

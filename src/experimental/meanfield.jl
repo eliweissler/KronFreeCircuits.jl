@@ -64,7 +64,7 @@ end
 """
     pinned_expectations(keys, displacement) -> Expectations
 
-A starting table for a child that sits at the phases `displacement` (a `mode => φ⁰` dictionary; an absent mode has `φ⁰ = 0`).
+A starting table for a child that sits at the phases `displacement`, a `mode => φ⁰` dictionary in which an absent mode has `φ⁰ = 0`.
 A key's value is the product over its factors of `exp(i k φ⁰)` for `expiphi(k)`, `φ⁰` for `phi`, `φ⁰^2` for `phi2`, `0` for `n` and `n2`, and `1` for `exp2pin`.
 """
 function pinned_expectations(keys::Vector{_FactorKey}, displacement::AbstractDict{Symbol,<:Real})
@@ -74,7 +74,7 @@ end
 """
     delocalized_expectations(keys) -> Expectations
 
-A starting table for a fully delocalized child: every key has expectation value zero.
+A starting table for a fully delocalized child, in which every key has expectation value zero.
 """
 delocalized_expectations(keys::Vector{_FactorKey}) = Expectations(K => 0.0 + 0.0im for K in keys)
 
@@ -87,7 +87,7 @@ end
 """
     mean_field_terms(parent, terms, θ, child, others; outside=nothing) -> Vector{Term}
 
-The extra terms for `child`: each straddling term of `parent` reduced to the factors on `child`'s modes.
+The extra terms for `child`, each straddling term of `parent` reduced to the factors on `child`'s modes.
 Its coefficient at `θ` is multiplied by the expectation value, from `others`, of each other child's group of its factors (one key per child).
 `others` maps each other child that a term touches to its table.
 Terms with the same factors are merged by adding their coefficients, and a merged term whose coefficient is zero is kept.
@@ -135,7 +135,7 @@ end
 
 One child of a node solved with its bare terms plus the mean-field terms of its siblings.
 `node` is the child and `solved` holds the kept states of its mean-field operator, with the ports and joint ports of `child_keys`.
-The energies of `solved` are mean-field energies: eigenvalues of the bare operator plus the mean-field terms, not energies of the child's own operator.
+The energies of `solved` are mean-field energies, eigenvalues of the bare operator plus the mean-field terms, not energies of the child's own operator.
 `terms` are the mean-field terms that were added, with constant coefficients.
 `bare_energy` is the expectation value of the child's bare operator in the state that `expectations` were taken in (or their weighted average).
 `expectations` holds the value of every key of `child_keys` in that state.
@@ -167,7 +167,7 @@ end
 """
     mean_field_child(parent, terms, θ, child, bare, others; state=1, weights=nothing, outside=nothing) -> MeanFieldChild
 
-One mean-field solve of `child`: its own node on its bare terms plus `mean_field_terms(parent, terms, θ, child, others; outside)`, in complex arithmetic.
+One mean-field solve of `child`. It solves its own node on its bare terms plus `mean_field_terms(parent, terms, θ, child, others; outside)`, in complex arithmetic.
 The children of `child` are taken from `bare` (from `bare_child`) and are not solved again.
 The expectations and the bare energy are taken in the `state`-th kept state, or averaged with `weights`, as in `expectations`.
 """
@@ -221,13 +221,14 @@ end
 """
     MeanFieldSolution
 
-A self-consistent mean-field solution of the children of a node: each child solved in the mean field of the others.
-`energy` is the product energy of the last iteration, and `children` holds every child's `MeanFieldChild`: its states are those of the final solve at the final tables, and its tables and bare energy those of the last iteration (details below).
-`start` is where the run began: `nothing` (delocalized), a displacement `Dict`, or `:warm` when the run was started from another solution.
+A self-consistent mean-field solution of the children of a node, each child solved in the mean field of the others.
+`energy` is the product energy of the last iteration, and `children` holds every child's `MeanFieldChild`.
+Its states are those of the final solve at the final tables, and its tables and bare energy those of the last iteration (details below).
+`start` is where the run began, either `nothing` (delocalized), a displacement `Dict`, or `:warm` when the run was started from another solution.
 A warm-started solution keeps no reference to the solution it came from.
 `converged` is `false` when the run stopped at its iteration limit, and `iterations` is the number of iterations run.
 The `solved` and `terms` of each child are those of a final solve in the mean field of the final expectation values, made after the last iteration and not counted in `iterations`.
-The `expectations` and `bare_energy` of each child are the values `energy` was computed from: those of the last iteration's solve, the one before the final solve (under mixing, the mixed values).
+The `expectations` and `bare_energy` of each child are the values `energy` was computed from, those of the last iteration's solve before the final solve (under mixing, the mixed values).
 """
 struct MeanFieldSolution
     energy::Float64
@@ -240,7 +241,7 @@ end
 """
     default_starts(parent; displacements=(0.0, π, -π), max_starts=81) -> Vector{Any}
 
-The starts of the self-consistent loop: the delocalized start `nothing`, then every combination of `displacements` over the modes under `parent`.
+The starts of the self-consistent loop. The delocalized start `nothing` comes first, then every combination of `displacements` over the modes under `parent`.
 Each combination is a `Dict{Symbol,Float64}`, in the order of `modes(parent)` with the first mode varying slowest.
 More than `max_starts` combinations is an `ArgumentError`.
 """
@@ -296,11 +297,13 @@ The self-consistent mean-field loop over the children of `parent`, with `bare` m
 Each iteration solves every child with `mean_field_child` from the tables of the previous iteration, then computes the product energy from the new tables and bare energies.
 After the energy has risen (by more than `1e-12`) twice, every later iteration replaces the new tables and bare energies by `mixing` times the new plus `1 - mixing` times the previous ones.
 The run converges when `|E - E_prev| < tol * max(1, |E|)` and no table entry changed by `sqrt(tol)` or more.
-The rise threshold `1e-12` is absolute and the energy test switches from absolute to relative at `|E| = 1`, so both assume energies of order one in the spec's unit (GHz); in another unit, scale `tol` with it.
+The rise threshold `1e-12` is absolute and the energy test switches from absolute to relative at `|E| = 1`, so both assume energies of order one in the spec's unit (GHz).
+In another unit, scale `tol` with it.
 A run that reaches `maxiter` iterations is returned with `converged = false`.
-When the loop ends, converged or not, every child is solved once more with `mean_field_child` from the final tables, the ones the last energy was computed from; this solve is not counted in `iterations`.
+When the loop ends, converged or not, every child is solved once more with `mean_field_child` from the final tables, the ones the last energy was computed from.
+This solve is not counted in `iterations`.
 The solution holds the energy of the last iteration and, for each child, a `MeanFieldChild` whose `solved` and `terms` are those of that final solve, so `solved` holds the child's states in the mean field of the final expectation values.
-Its `expectations` and `bare_energy` are the ones the energy was computed from: those of the last iteration's solve (under mixing, the mixed values), so `product_energy` of them reproduces `energy`.
+Its `expectations` and `bare_energy` are the ones the energy was computed from, those of the last iteration's solve (under mixing, the mixed values), so `product_energy` of them reproduces `energy`.
 `start` is `nothing` (delocalized), a `Dict{Symbol,Float64}` of displacements (see `pinned_expectations`), or a `MeanFieldSolution` whose tables it continues from.
 A displacement that names a mode not under `parent` is an `ArgumentError`, and a mode it leaves out has displacement zero.
 The returned solution's `start` is the given start, except that a warm start is recorded as `:warm`, so that no chain of earlier solutions is kept alive.
@@ -352,9 +355,11 @@ end
 Run `self_consistent` from every start in `starts`, with the bare solve of each child formed once and shared, and return the distinct solutions, lowest energy first.
 A solution is kept when, against every solution already kept, some table entry of some child differs by more than `distinct`.
 Ties in energy keep the order of `starts`, and runs that did not converge take part like any other.
-`bare`, when given, is a dictionary (an `IdDict` keyed by node) holding the bare solve (`bare_child(parent, terms, θ, child)`) of every child of `parent`, used instead of solving them here; a missing child, or a value that is not a solve of its child, is an `ArgumentError`.
+`bare`, when given, is a dictionary (an `IdDict` keyed by node) holding the bare solve (`bare_child(parent, terms, θ, child)`) of every child of `parent`, used instead of solving them here.
+A missing child, or a value that is not a solve of its child, is an `ArgumentError`.
 The solutions' states are coordinates on the children of these bare solves (for a branch child, on the kept states of its own children).
-A caller who goes on to `augment` should therefore form `bare` once, pass it here, and give `augment` the same bare solves: solving a child again can give its children other kept vectors (a randomly started solver, or another phase choice), and the solutions' states would then be read on another product basis.
+A caller who goes on to `augment` should therefore form `bare` once, pass it here, and give `augment` the same bare solves.
+Solving a child again can give its children other kept vectors (a randomly started solver, or another phase choice), and the solutions' states would then be read on another product basis.
 The remaining keywords are passed to `self_consistent`.
 The second form takes the terms from `circuit_terms(spec)` and `constant` from `constant_term(spec)` at `θ`.
 """

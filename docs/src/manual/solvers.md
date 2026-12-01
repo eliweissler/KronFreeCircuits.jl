@@ -1,15 +1,16 @@
 # Solvers
 
 Each node has a solver.
-The default, `Auto()`, picks one when the node is materialized; an explicit solver always wins.
+The default, `Auto()`, picks one when the node is materialized, and an explicit solver always wins.
+To write your own, see [Extending](@ref).
 
 ## Auto
 
-`Auto(; dense_cutoff=1000, on=Array)` resolves to:
+`Auto(; dense_cutoff=1000, on=Array)` resolves to one of four solvers.
 
-- `Dense()` for a node of at most 1000 product states, or when `0 < compute` and the dimension is below `3 compute + 5`, where the block solvers are unreliable;
-- `ShiftInvert()` for a larger leaf on `Array` storage;
-- `ChebyshevFilter(on=on)` for a larger leaf on device storage;
+- `Dense()` for a node of at most `dense_cutoff` product states, or when `0 < compute` and the dimension is below `3 compute + 5`, where the block solvers are unreliable.
+- `ShiftInvert()` for a larger leaf on `Array` storage.
+- `ChebyshevFilter(on=on)` for a larger leaf on device storage.
 - `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` for a larger branch.
 
 `compute = 0` (all eigenpairs) needs a node whose solver is, or resolves to, `Dense`.
@@ -17,24 +18,29 @@ The default, `Auto()`, picks one when the node is materialized; an explicit solv
 ## The solvers
 
 **`Dense()`** diagonalizes the full product-space matrix.
-Use it for nodes up to about 10 000 states (it warns above that) and whenever every eigenpair is wanted.
+It warns above about 10 000 states.
 
-**`ShiftInvert()`** is the CPU leaf solver: Lanczos on `(H − σI)⁻¹`, with `H − σI` factored by sparse Cholesky and `σ` below the lowest eigenvalue, in the operator's element type (real for a real node, see [Real arithmetic](real_arithmetic.md)).
-It offers spectrum slicing across threads and a completeness certificate by inertia counts, on by default with the automatic shift, which recovers the copies of a degenerate level that single-vector Lanczos misses.
+**`ShiftInvert()`** is the CPU leaf solver.
+It runs Lanczos on `(H − σI)⁻¹`, with a sparse Cholesky factorization and `σ` below the spectrum.
+It works in the operator's element type, so a real node factors a real matrix (see [Real arithmetic](real_arithmetic.md)).
+By default, inertia counts certify that no state was missed, including copies of a degenerate level.
+It can also slice the spectrum across threads.
 
-**`ChebyshevFilter(; on=Array)`** is the leaf solver for a GPU (it also runs on the host): Chebyshev-filtered block subspace iteration, started from the lowest product states of the separable part with a `1e-2` random admixture and guard columns, so a lower state outside the seed span usually surfaces.
+**`ChebyshevFilter(; on=Array)`** is the GPU leaf solver (it also runs on the host).
+It uses Chebyshev-filtered subspace iteration, seeded from the separable part's lowest product states plus noise and guard columns.
 It has no completeness certificate.
-Its defaults were tested against invariant-seed traps, weak filters, crossing sweeps, degenerate blocks and deep references without a wrong result, but this is tested, not proven: use `tol ≤ 1e-6` and the default or a larger `extra`, and `ShiftInvert()` or `Dense()` when completeness matters.
+Keep `tol ≤ 1e-6` and the default `extra`, and use `ShiftInvert()` or `Dense()` when a missed state would matter.
 
-**`LOBPCG(; tol=1e-8, maxiter=1000, preconditioner=:ritz, eta=0.01, guard=4, seed=:product, on=Array, callback=nothing)`** is a block solver: it resolves degenerate clusters, takes a warm start, and runs on a GPU with `on=CuArray`.
+**`LOBPCG()`** is a block solver.
+It resolves degenerate clusters, takes a warm start, and runs on a GPU with `on=CuArray`.
+Both its preconditioners use only the diagonal of `H`.
+That works at a branch, whose diagonal holds the children's energies.
+It works poorly on a phase-grid leaf, where the kinetic stencil puts the same large constant on every diagonal entry.
+The `guard` extra columns make a missed lower state unlikely, but on a stiff grid leaf they can set the iteration count.
+For warm leaf sweeps, `guard=0` avoids this at the cost of that safety.
 
-- `preconditioner` is `:ritz` (adaptive per-Ritz Jacobi), `:jacobi` (fixed shifted Jacobi) or `:none`. Both preconditioners use only the diagonal of `H`: they work well at a branch, whose diagonal holds its children's energies, and poorly on a phase-grid leaf, where the kinetic stencil puts the same large constant on every diagonal entry.
-- `eta` regularizes `:ritz` and is in the Hamiltonian's energy units (GHz for these specs), so it must be set again for another energy scale.
-- `guard` extra columns are converged with the block and then discarded, which makes a missed lower state unlikely without guaranteeing completeness. On a stiff grid leaf the guard columns can set the iteration count; `guard=0` avoids this for warm leaf sweeps at the cost of that safety.
-- `seed=:product` starts a cold block from the lowest product states of the separable part (`product_seed`), perturbed by `sqrt(eps)`; `seed=:random` starts from a random block.
-- `callback` is called with each iteration's `info` named tuple.
-
-**`Lanczos()`** is KrylovKit's single-vector Krylov solver on the host: it needs no tuning, but it has no warm start and does not resolve exactly degenerate eigenvalues.
+**`Lanczos()`** is KrylovKit's single-vector Krylov solver on the host.
+It needs no tuning, but it has no warm start and does not resolve exactly degenerate eigenvalues.
 
 ## Choosing
 
@@ -46,8 +52,8 @@ Its defaults were tested against invariant-seed traps, weak filters, crossing sw
 | a branch (a leaf only with a warm start) | `LOBPCG()` |
 | a few states, when neither leaf solver fits | `Lanczos()` |
 
-A zero-pi qubit whose `(θ, φ)` leaf has 15 531 product states, beside its decoupled harmonic mode `ζ`.
-`KronFreeCircuits.node_timings` records, for each node solved, the solver `Auto()` chose and the time it took:
+To see what `Auto()` picked, wrap the solve in `KronFreeCircuits.node_timings`.
+Here it is for a zero-pi qubit with a 15 531-state `(θ, φ)` leaf.
 
 ```@example solvers
 using KronFreeCircuits
@@ -63,9 +69,6 @@ sys, records = KronFreeCircuits.node_timings(() -> materialize(Node([leaf, zeta]
 ## GPUs
 
 On a CUDA machine, `using CUDA, cuTENSOR` loads the package extension, and `LOBPCG(on=CuArray)` or `ChebyshevFilter(on=CuArray)` stores a node's operator and block on the device.
-`Auto(on=CuArray)` does so only for a node it resolves to a device solver; a node of at most `dense_cutoff` states resolves to `Dense()` on the host.
-Energies, eigenvectors and ports return as host arrays; ports are formed on the host after the solve.
-
-## Your own solver
-
-A solver is a subtype of `KronFreeCircuits.Solver` with one method; see [Extending](@ref).
+`Auto(on=CuArray)` does so only for a node it resolves to a device solver.
+A node of at most `dense_cutoff` states still resolves to `Dense()` on the host.
+Energies, eigenvectors and ports come back as host arrays, and ports are formed on the host after the solve.

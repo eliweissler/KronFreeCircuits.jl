@@ -1,7 +1,7 @@
 # Fluxonium with an explicit junction array (Di Paolo et al., arXiv:1912.01018, Fig. 3)
 
-Not yet a suite case: the circuit-quantization version of the 2026-11-10/11 spike (`../../bench_archive/array_fluxonium/`,
-untracked), whose hand-written `array_spec` put the offset charge on the on-site terms only, as Di Paolo's printed
+Not yet a suite case: the circuit-quantization version of the 2026-11-10/11 spike (formerly `../../bench_archive/array_fluxonium/`,
+never committed), whose hand-written `array_spec` put the offset charge on the on-site terms only, as Di Paolo's printed
 Hamiltonian reads. That is the full quadratic form with offset r·n_g, r = 1 + (N − 1) C_Jb/C_J, and it made Δω01 3 to
 14 times too small at z = 0.09, 0.10, 0.13, 0.14 (see the spike's README and
 `~/arxiv_sources_kronfree_bench/notes/2510.08680_vs_1912.01018.md`). Here the circuit goes through circuit-quantization,

@@ -10,7 +10,7 @@
 """
     FixedJacobi(D)
 
-Shifted Jacobi preconditioner: `ldiv!(P, R)` scales row `i` of `R` by `P.inv[i] = 1 / (D[i] − σ)`,
+Shifted Jacobi preconditioner. `ldiv!(P, R)` scales row `i` of `R` by `P.inv[i] = 1 / (D[i] − σ)`, with
 `σ = minimum(D) − 1` (a margin of one energy unit). `D` is the real diagonal of the Hamiltonian.
 Throws `ArgumentError` when `D` is not finite or the shift is not representable strictly below
 the diagonal (an enormous constant offset).
@@ -39,13 +39,13 @@ _check_eta(eta) = eta > 0 && isfinite(eta) ||
 """
     RitzJacobi(D, capacity; eta, trace=false)
 
-Adaptive per-Ritz Jacobi preconditioner: `ldiv!(P, R)` divides column `j` of the active residual
+Adaptive per-Ritz Jacobi preconditioner. `ldiv!(P, R)` divides column `j` of the active residual
 block by `hypot.(D .- θ_j, eta)`, with `D` the real diagonal of the Hamiltonian and `θ_j` the
 cached energy of active column `j`. At the first `precondprep!` the cache is the diagonal
-expectation `Σ_i D_i |X_ij|² / Σ_i |X_ij|²` of each column; afterwards it holds the previous
+expectation `Σ_i D_i |X_ij|² / Σ_i |X_ij|²` of each column. Afterwards it holds the previous
 iteration's Ritz values, copied in by `_ritz_update!` from the solver callback (hand
 `solver_callback(P, user)` to `lobpcg`), with the newly locked prefix dropped.
-`capacity` is the full block width; `eta` is stored in the diagonal's real type. With `trace = true`, each `precondprep!` pushes
+`capacity` is the full block width, and `eta` is stored in the diagonal's real type. With `trace = true`, each `precondprep!` pushes
 `(width, copy of the active cache)` to `P.trace`.
 """
 mutable struct RitzJacobi{V,W,R<:Real}
@@ -137,8 +137,8 @@ end
 """
     solver_callback(P, user)
 
-The single callback handed to `lobpcg`: runs the user's callback (unless `nothing`), then the
-Ritz cache update when `P` is a `RitzJacobi`. Both receive the original `info`; return values
+The single callback handed to `lobpcg`. It runs the user's callback (unless `nothing`), then the
+Ritz cache update when `P` is a `RitzJacobi`. Both receive the original `info`, and return values
 are ignored (never compose with `∘`, which would feed the user's return value to the update).
 """
 solver_callback(P, user) = _SolverCallback(P, user)
@@ -202,8 +202,9 @@ The lowest `m` eigenpairs of `H` (`E` ascending, host arrays) and `lobpcg`'s res
 full block (`λ, X, residual_norms, residual_history, n_matvec, …`).
 An operator not stored as `s.on` is copied there (data and scratch) for the solve.
 `X0` is an `N × m` initial block (finite, no zero column) or `nothing` (a cold start from the
-solver's `seed`). `s.guard` guard columns are appended (shrunk to fit `N ≥ 3(m + g) + 5`): with
-`seed=:product` the next product states by energy, with `seed=:random` random vectors. The eigensolver is asked to
+solver's `seed`). A complex `X0` on a real `H` is converted when it is exactly real and is an
+`ArgumentError` otherwise. `s.guard` guard columns are appended (shrunk to fit `N ≥ 3(m + g) + 5`). They are the next
+product states by energy with `seed=:product` and random vectors with `seed=:random`. The eigensolver is asked to
 converge every column of the block, guards included (`n_conv_check = m + g`), and the lowest `m`
 of the sorted block are returned. If `maxiter` runs out with the lowest `m` converged but some
 guard columns not, the pairs are returned with a warning that a lower state may have been missed.
@@ -211,7 +212,7 @@ Warm starts follow a bounded policy. First, each column of `X0` is perturbed by 
 `sqrt(eps)` times the column's norm, along a fixed pseudo-random unit direction (a seeded
 `MersenneTwister`, not the global RNG), so an exact eigenvector seed no longer has the exactly zero residual that breaks the
 eigensolver's orthogonalization. Second, if the eigensolver still throws on the warm-start
-block, it is retried once from a random block with a warning; a failure on a (perturbed) product-state block is retried the same way with a debug-level log only. A failure on a random block raises
+block, it is retried once from a random block with a warning. A failure on a (perturbed) product-state block is retried the same way with a debug-level log only. A failure on a random block raises
 an error. Unconverged pairs raise an error and are never retried.
 """
 function lobpcg_solve(s::LOBPCG, H::KronFreeOperator, m::Int; X0=nothing)

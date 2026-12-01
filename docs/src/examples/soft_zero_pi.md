@@ -1,13 +1,14 @@
-# Tutorial: a soft zero-pi qubit
+# A soft zero-pi qubit
 
-This tutorial solves the soft zero-pi qubit realized by Gyenis et al., [PRX Quantum 2, 010339 (2021)](https://doi.org/10.1103/PRXQuantum.2.010339) ([arXiv:1910.07542](https://arxiv.org/abs/1910.07542)), with all three of its modes θ, φ and ζ, and redraws the two-dimensional wavefunctions of the paper's Fig. 2.
+We solve the soft zero-pi qubit realized by Gyenis et al., [PRX Quantum 2, 010339 (2021)](https://doi.org/10.1103/PRXQuantum.2.010339) ([arXiv:1910.07542](https://arxiv.org/abs/1910.07542)), with all three of its modes θ, φ and ζ, and redraw the two-dimensional wavefunctions of the paper's Fig. 2.
 
 ## The circuit
 
 The paper fits its spectroscopy with
 `H = 4E_C^θ (n_θ - n_g)² + 4E_C^φ n_φ² - 2E_J cos θ cos φ + E_L φ² + E_J dE_J sin θ sin φ` at zero flux.
-The circuit behind it is one loop of two junctions and two superinductors, with a large capacitor across each pair of opposite nodes; the junction energies differ by `dE_J`.
-This [circuit-quantization](https://github.com/eliweissler/circuit-quantization) script builds that circuit in the paper's own parameters, quantizes it in the coordinates θ, φ, ζ (and the cyclic Σ) and writes the spec:
+The circuit behind it is one loop of two junctions and two superinductors, with a large capacitor across each pair of opposite nodes.
+The junction energies differ by `dE_J`.
+This [circuit-quantization](https://github.com/eliweissler/circuit-quantization) script builds the circuit in the paper's parameters, quantizes it in the coordinates θ, φ, ζ (and the cyclic Σ) and writes the spec.
 
 ```python
 import sympy as sym
@@ -47,32 +48,33 @@ cq.save_spec(res, "soft_zero_pi.json", mode_names=["theta", "phi", "zeta"],
 cq.draw_circuit_diagram(circuit, "soft_zero_pi.svg", layout={1: (0, 0), 2: (1, 1.7), 3: (2, 0), 4: (1, 0.7)}, scale=3)
 ```
 
-The drawing it makes (`draw_circuit_diagram` needs circuit-quantization's optional drawing dependencies):
+![The soft zero-pi circuit, with junctions J1, J2, superinductors L1, L2 and capacitors C1, C2 on nodes 1 to 4](../assets/circuits/soft_zero_pi.svg)
 
-![The soft zero-pi circuit: junctions J1, J2, superinductors L1, L2 and capacitors C1, C2 on nodes 1 to 4](../assets/circuits/soft_zero_pi.svg)
-
-The script writes the spec that this page loads (it is `test/fixtures/generated/soft_zero_pi.json` in the repository); [Building circuits](../manual/circuits.md) shows how to do the same from a Julia session through PythonCall instead.
-This is the file, with each matrix row on one line:
+This is the spec it writes (`test/fixtures/generated/soft_zero_pi.json`), with each matrix row on one line.
 
 ```@example szp
 using KronFreeCircuits, CairoMakie
 CairoMakie.activate!(type="png") # hide
-figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "tutorials")) # hide
+figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "examples")) # hide
 
 json = read("soft_zero_pi.json", String)
 print(replace(json, r"\[[^\[\]{}]*\]" => row -> replace(row, r"\s+" => " ")))
 ```
 
-It is the paper's Hamiltonian term by term: `E_C` holds `E_Ctheta` and `E_Cphi` (the format's kinetic term is `4 nᵀ E_C n`), `E_L` gives `E_L φ²`, and the two junctions are `E_J (1 ± dE_J/2) cos(±θ + φ)`, whose sum is `-2E_J cos θ cos φ + E_J dE_J sin θ sin φ`.
-ζ, the third mode, sees only the large capacitors and the inductors.
-circuit-quantization's default flux assignment puts the loop flux on the inductor that closes the loop, so `varphi_ext` enters as the linear terms `flux_linear`; that is a gauge equivalent to the paper's `cos(φ − φ_ext/2)`, and this page works at zero flux.
+This is the paper's Hamiltonian term by term.
+`E_C` holds `E_Ctheta` and `E_Cphi`, and `E_L` gives `E_L φ²`.
+The junctions `E_J (1 ± dE_J/2) cos(±θ + φ)` sum to `-2E_J cos θ cos φ + E_J dE_J sin θ sin φ`.
+The third mode, ζ, sees only the large capacitors and the inductors.
+The flux sits on the inductor that closes the loop, so it enters through `flux_linear`.
+This is a gauge equivalent to the paper's `cos(φ − φ_ext/2)`.
+We work at zero flux.
 
 ```@example szp
 spec = load_spec("soft_zero_pi.json")
 [(m.name, m.type) for m in spec.modes]
 ```
 
-The supplement (Table S2) gives E_C^φ = 1.142, E_C^θ = 0.092, E_J = 6.013 and E_L = 0.377 GHz, with a junction asymmetry dE_J = 0.1 and no capacitive or inductive disorder:
+The supplement (Table S2) gives E_C^φ = 1.142, E_C^θ = 0.092, E_J = 6.013 and E_L = 0.377 GHz, with a junction asymmetry dE_J = 0.1 and no capacitive or inductive disorder.
 
 ```@example szp
 ECφ, ECθ, EJ, EL = 1.142, 0.092, 6.013, 0.377
@@ -82,7 +84,8 @@ nothing # hide
 
 ## The tree
 
-The `(θ, φ)` leaf holds the two qubit modes, with θ in a charge basis and φ on a phase grid; ζ is an oscillator in a Fock basis, and the root combines them:
+One leaf solves θ (charge basis) and φ (phase grid) together.
+ζ gets its own Fock-basis leaf, and the root combines the two.
 
 ```@example szp
 function zpf(spec, mode, θ)                       # zero-point phase width of a harmonic mode
@@ -98,8 +101,9 @@ E = energies(sys)
 round.(E .- E[1]; digits=4)
 ```
 
-The junction asymmetry acts only on θ and φ, so ζ stays exactly decoupled: the root spectrum is the leaf spectrum plus a ladder of ζ quanta.
-Capacitive or inductive disorder (unequal large capacitors or superinductors in the script) would couple ζ to the qubit modes, and the same tree would then mix them at the root.
+The junction asymmetry acts only on θ and φ, so ζ stays exactly decoupled.
+The root spectrum is the leaf spectrum plus a ladder of ζ quanta.
+Unequal large capacitors or superinductors would couple ζ to the qubit modes, and the same tree would then mix them at the root.
 
 ```@example szp
 Eleaf, Eζ = energies(sys, leaf), energies(sys, zeta)
@@ -107,7 +111,7 @@ Eleaf, Eζ = energies(sys, leaf), energies(sys, zeta)
 (ζ_quantum=ωζ, second_root_level=E[2] - E[1], leaf_gap=Eleaf[2] - Eleaf[1])
 ```
 
-The asymmetry `sin θ sin φ` makes the leaf complex in the charge basis (see [Real arithmetic](../manual/real_arithmetic.md)):
+The asymmetry `sin θ sin φ` makes the leaf complex in the charge basis (see [Real arithmetic](../manual/real_arithmetic.md)).
 
 ```@example szp
 arithmetic(sys, leaf)
@@ -115,9 +119,9 @@ arithmetic(sys, leaf)
 
 ## Wavefunctions
 
-`phase_wavefunction(sys, leaf; charge=:theta)` returns each leaf state with θ in its charge representation and φ on the grid.
+`phase_wavefunction(sys, leaf; charge=:theta)` returns each leaf state with θ in its charge representation and φ on the grid (see [Wavefunctions](../manual/wavefunctions.md)).
 A charge-basis state is a finite Fourier series, `ψ(θ) = Σₙ cₙ e^{inθ}/√2π`, so it can be evaluated exactly on as fine a θ grid as a plot needs, rather than on the 2N + 1 points of the discrete transform.
-Each state's global phase is chosen to make its largest value real and positive; the states are then real.
+Fixing each state's global phase makes it real.
 
 ```@example szp
 g, c = phase_wavefunction(sys, leaf; charge=:theta)      # c[n, φ, s]
@@ -134,7 +138,7 @@ end
 nothing # hide
 ```
 
-The paper sorts the states by valley: those mostly near θ = 0 and those mostly near θ = π.
+The paper sorts the states by valley, into those mostly near θ = 0 and those mostly near θ = π.
 
 ```@example szp
 inπ(s) = sum(abs2, ψ[s][abs.(θf .- π) .< π / 2, :]) > sum(abs2, ψ[s][abs.(θf) .< π / 2, :])
@@ -144,7 +148,7 @@ Erel = Eleaf .- Eleaf[1]
 (zero_valley=round.(Erel[zero_valley]; digits=3), π_valley=round.(Erel[π_valley]; digits=3))
 ```
 
-The two lowest states of the π valley, `|π_s^±⟩`, are split by tunneling along φ between the valley's two minima at `φ ≈ ±π`:
+The two lowest states of the π valley, `|π_s^±⟩`, are split by tunneling along φ between the valley's two minima at `φ ≈ ±π`.
 
 ```@example szp
 1000 * (Erel[π_valley[2]] - Erel[π_valley[1]])            # MHz
@@ -152,7 +156,8 @@ The two lowest states of the π valley, `|π_s^±⟩`, are split by tunneling al
 
 The paper measures this hybridization gap as about 20 MHz.
 
-The figure in the layout of the paper's Fig. 2: the potential, the states of the θ = 0 valley (left) and of the θ = π valley (right), and between them the cuts `V(θ, φ = 0)` and `V(θ, φ = π)` with each valley's levels.
+Fig. 2 of the paper, redrawn.
+The potential and the θ = 0 states are on the left, the θ = π states on the right, and the cuts `V(θ, 0)` and `V(θ, π)` with each valley's levels in the middle.
 
 ```@example szp
 orange, teal = RGBf(0.75, 0.35, 0.10), RGBf(0.10, 0.45, 0.48)
@@ -204,9 +209,5 @@ save(joinpath(figdir, "soft_zero_pi_fig2.png"), fig; px_per_unit=2); nothing # h
 
 The 0-valley states are transmon-like excitations along θ (`p`, `d`, `f`), and `|0_{pφ}⟩` is the first excitation along φ.
 In the π valley the states come in pairs, symmetric (`+`) and antisymmetric (`−`) between the minima at `φ ≈ ±π`.
-The junction asymmetry tilts the higher states slightly; the symmetric device of [Tutorial: two coupled soft zero-pi qubits](@ref) has none.
-
-## Where next
-
-- [Tutorial: two coupled soft zero-pi qubits](@ref) couples two of these qubits through their θ charges.
-- [Wavefunctions](../manual/wavefunctions.md) covers `phase_wavefunction` and `charge_wavefunction` on one mode and on several.
+The junction asymmetry tilts the higher states slightly.
+The symmetric device of [Two coupled soft zero-pi qubits](@ref) has none.

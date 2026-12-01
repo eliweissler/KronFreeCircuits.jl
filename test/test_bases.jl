@@ -123,7 +123,7 @@ end
     b = Dict(suggest_bases(s; charge_cutoff=16, max_points=120, extent_scale=1.5, when_capped=:allow))
     @test b[:a] == ChargeBasis(16)
     zpf = (2 * 2.484170953858 / 2.54)^0.25; ω = sqrt(8 * 2.484170953858 * 2.54)
-    ext = 1.5 * max(6zpf, sqrt(2 * (2 * (17.3349 + 16.3251) + 12ω + 4 * 2.484170953858) / 2.54))
+    ext = 1.5 * max(12zpf, sqrt(2 * (2 * (17.3349 + 16.3251) + 12ω + 4 * 2.484170953858) / 2.54))
     @test b[:b] == PhaseGrid(-ext, ext, 120)                       # capped: the formula asks for more than 120 points
     @test Dict(suggest_bases(s; max_points=10_000))[:b].N == ceil(Int, 2 * (ext / 1.5) / min(zpf / 6, π / 6)) + 1
     # a binding cap (the KITE-like settings above): one warning naming the mode, the points the formula asks for and the
@@ -143,8 +143,30 @@ end
     @test Dict(suggest_bases(s; order=4))[:b].order == 4
     # a mode no cosine touches takes the step zpf / 6
     h = numeric_spec(; modes=[:x => :h], E_C=fill(0.5, 1, 1), E_L=fill(2.0, 1, 1), flux_linear=[0.0], n_g=[0.0])
-    zh = (2 * 0.5 / 2.0)^0.25; eh = max(6zh, sqrt(2 * (12 * sqrt(8 * 0.5 * 2.0) + 4 * 0.5) / 2.0))
+    zh = (2 * 0.5 / 2.0)^0.25; eh = max(12zh, sqrt(2 * (12 * sqrt(8 * 0.5 * 2.0) + 4 * 0.5) / 2.0))
     @test only(suggest_bases(h; max_points=10_000)) == (:x => PhaseGrid(-eh, eh, ceil(Int, 2eh / (zh / 6)) + 1))
+    @test Dict(suggest_bases(h))[:x].N == 145 <= 160                          # the 12 zpf floor at step zpf / 6, inside the default cap
+    # a flux bias moves the grid onto the minimum -E_L⁻¹ flux_linear of the inductive part, taken over the modes that are not
+    # compact, with the extent and points it has unbiased
+    hb = numeric_spec(; modes=[:x => :h], E_C=fill(0.5, 1, 1), E_L=fill(2.0, 1, 1), flux_linear=[0.6], n_g=[0.0])
+    @test only(suggest_bases(hb; max_points=10_000)) == (:x => PhaseGrid(-0.3 - eh, -0.3 + eh, ceil(Int, 2eh / (zh / 6)) + 1))
+    A = [2.0 0.5; 0.5 1.0]; f = [0.3, -0.4]
+    m3 = numeric_spec(; modes=[:a => :c, :x => :e, :y => :e], E_C=[0.5 0 0; 0 0.5 0; 0 0 0.5],
+                      E_L=[0 0 0; 0 A[1, 1] A[1, 2]; 0 A[2, 1] A[2, 2]], flux_linear=[0.0; f], n_g=zeros(3),
+                      cosines=[(3.0, [1, 1.0, 0], 0.0)])
+    b3 = Dict(suggest_bases(m3; max_points=10_000))
+    @test b3[:a] == ChargeBasis(16)
+    @test [(b3[m].a + b3[m].b) / 2 for m in (:x, :y)] ≈ -(A \ f) atol=1e-12
+    # the default call on the fluxonium at three fluxes: grids on the flux-biased well, no cap warning, and six kept states with no
+    # edge warning from materialize (before centring and the 12 zpf floor, states 5 and 6 warned at zero flux and all six at π)
+    fl = load_spec(fixture("fluxonium.json"))
+    for φx in (0.0, π / 2, π)
+        θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=φx)
+        g = only(@test_logs min_level=Base.CoreLogging.Warn suggest_bases(fl, θ)).second
+        @test (g.a + g.b) / 2 ≈ -φx atol=1e-12
+        sys = @test_logs min_level=Base.CoreLogging.Warn materialize(Node([:phi_1 => g]; keep=lowest(6)), fl, θ)
+        φx == π && @test energies(sys) ≈ reference("fluxonium").energies atol=1e-4
+    end
     # refusals
     @test_throws ArgumentError suggest_bases(numeric_spec(; modes=[:x => :e], E_C=fill(0.5, 1, 1), E_L=fill(0.0, 1, 1),
                                                           flux_linear=[0.0], n_g=[0.0]))

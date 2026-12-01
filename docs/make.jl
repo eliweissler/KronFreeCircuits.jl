@@ -27,9 +27,14 @@ makedocs(;
             "Saving and loading" => "manual/saveload.md",
             "Time evolution with QuantumToolbox" => "manual/quantumtoolbox.md",
         ],
-        "Tutorials" => [
-            "Tutorial: a soft zero-pi qubit" => "tutorials/soft_zero_pi.md",
-            "Tutorial: two coupled soft zero-pi qubits" => "tutorials/two_zero_pi.md",
+        "Examples" => [
+            "Transmon charge dispersion" => "examples/transmon.md",
+            "Fluxonium flux sweep" => "examples/fluxonium.md",
+            "Qubit and resonator" => "examples/transmon_resonator.md",
+            "Checking convergence" => "examples/convergence.md",
+            "Two tunable transmons" => "examples/two_transmons_zz.md",
+            "A soft zero-pi qubit" => "examples/soft_zero_pi.md",
+            "Two coupled soft zero-pi qubits" => "examples/two_zero_pi.md",
         ],
         "Extending" => "extending.md",
         "Experimental" => "experimental.md",

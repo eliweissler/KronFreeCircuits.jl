@@ -3,10 +3,10 @@
 """
     LocalOp
 
-An operator on one axis of a state tensor, with its structure carried in the type: [`DenseOp`](@ref KronFreeCircuits.DenseOp),
+An operator on one axis of a state tensor, with its structure carried in the type, one of [`DenseOp`](@ref KronFreeCircuits.DenseOp),
 [`DiagonalOp`](@ref KronFreeCircuits.DiagonalOp), [`BandedOp`](@ref KronFreeCircuits.BandedOp) or
-[`ShiftOp`](@ref KronFreeCircuits.ShiftOp). `apply_axis!` applies one along an axis; `dense`, `diagonal` and `sparse`
-convert it.
+[`ShiftOp`](@ref KronFreeCircuits.ShiftOp). `apply_axis!` applies one along an axis, and `dense`, `diagonal` and
+`sparse` convert it.
 """
 abstract type LocalOp end
 
@@ -37,7 +37,7 @@ end
 """
     BandedOp(n, offsets, weights)
 
-A banded `n × n` [`LocalOp`](@ref KronFreeCircuits.LocalOp): `Y[i] = Σ_b weights[b][i] X[i + offsets[b]]` over
+A banded `n × n` [`LocalOp`](@ref KronFreeCircuits.LocalOp), `Y[i] = Σ_b weights[b][i] X[i + offsets[b]]` over
 `1 ≤ i + offsets[b] ≤ n`, as a finite-difference stencil on a phase grid.
 """
 struct BandedOp{T<:Number} <: LocalOp

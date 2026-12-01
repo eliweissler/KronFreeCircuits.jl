@@ -2,7 +2,7 @@
     differentiate(c::Coefficient, x::Symbol) -> Coefficient
 
 The derivative `∂c/∂x` for real parameters, by symbolic differentiation of `c.ex`.
-The result's expression is lightly simplified as it is built: zero terms, unit factors, `f^1`, `f^0` and `1^g` are removed, a zero factor makes a product zero, and an operation on numbers alone is evaluated where that does not change its value.
+The result's expression is lightly simplified as it is built. Zero terms, unit factors, `f^1`, `f^0` and `1^g` are removed, a zero factor makes a product zero, and an operation on numbers alone is evaluated where that does not change its value.
 It is a constant coefficient (a number expression, zero when `c` does not depend on `x`) when it simplifies to a number.
 `sign(f)` differentiates to zero, except that an `ArgumentError` is thrown when `f` depends on `x` and may be complex.
 Second derivatives are two calls.

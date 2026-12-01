@@ -451,7 +451,7 @@ end
     end
     for ε in (0.0, 1e-3)
         parent, terms, ψ = tree_terms(ε)
-        sys = @test_logs (:warn, r"heavy hybridization") materialize(parent, terms, (;))
+        sys = @test_logs (:info, r"heavy hybridization") materialize(parent, terms, (;))
         mn = sys.root; ch = mn.children[1]
         @test energies(sys) ≈ [-1.0] atol=1e-12
         @test all(isfinite, mn.vectors) && all(isfinite, mn.peak_amplitudes) && all(isfinite, ch.peak_amplitudes)
@@ -469,7 +469,7 @@ end
     end
     # a grandparent whose dominant component is that state: its own peak amplitude vanishes
     parent, terms, _ = tree_terms(0.0)
-    sysg = @test_logs (:warn, r"heavy hybridization") (:warn, r"peak amplitude vanishes") materialize(Node([parent]; keep=lowest(1)), terms, (;))
+    sysg = @test_logs (:info, r"heavy hybridization") (:warn, r"peak amplitude vanishes") materialize(Node([parent]; keep=lowest(1)), terms, (;))
     @test all(isfinite, sysg.root.vectors) && abs(abs(sysg.root.vectors[1]) - 1) < 1e-14
     # a branch whose kept state has no weight on its basis child's positive sector (charge -1 only)
     ga = GivenSystem(:a; energies=zeros(3), operators=Dict(:h => Ha))

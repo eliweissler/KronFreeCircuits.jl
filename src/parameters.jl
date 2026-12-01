@@ -57,7 +57,7 @@ end
 """
     _Constant(value)
 
-The function of a constant `Coefficient`: it returns `value` for any `NamedTuple`, with nothing compiled.
+The function of a constant `Coefficient`. It returns `value` for any `NamedTuple`, with nothing compiled.
 """
 struct _Constant <: Function
     value::ComplexF64
@@ -75,7 +75,7 @@ const _ALLOWED_CONSTANTS = (:pi, :π, :im, :ℯ)
 """
     check_parameter_names(params)
 
-Throw an `ArgumentError` if a parameter name is reserved: one of the constants `pi, π, im, ℯ, e`,
+Throw an `ArgumentError` if a parameter name is reserved, that is one of the constants `pi, π, im, ℯ, e`,
 a function name allowed in coefficient expressions, or the internal argument name of compiled coefficients.
 """
 function check_parameter_names(params)
@@ -181,10 +181,10 @@ _identical(a::Coefficient, b::Coefficient) = _same(a.ex, b.ex) && a.deps == b.de
 
 Compile the expression `src` of the declared `params`.
 `src` may use numeric literals, the parameters, the constants `pi, π, im, ℯ`, and calls of
-`+ - * / ^ // sqrt exp cos sin tan cosh sinh tanh log abs cis cispi sign conj real imag`;
-the dotted operators `.+ .- .* ./ .^` mean the scalar operators;
-integer literals beyond `typemax(Int64)` are `Int128` or `BigInt` values; anything else (blocks, assignments, macros, string literals, other functions) throws an `ArgumentError`.
-`Coefficient(x)` is the constant `x`, and so is a `src` that parses to a number: nothing is compiled for it.
+`+ - * / ^ // sqrt exp cos sin tan cosh sinh tanh log abs cis cispi sign conj real imag`.
+The dotted operators `.+ .- .* ./ .^` mean the scalar operators.
+Integer literals beyond `typemax(Int64)` are `Int128` or `BigInt` values. Anything else (blocks, assignments, macros, string literals, other functions) throws an `ArgumentError`.
+`Coefficient(x)` is the constant `x`, and so is a `src` that parses to a number. Nothing is compiled for it.
 Arithmetic among constants (`*`, `+`, unary `-`, a number times a constant, `phase_factor`) folds to a constant.
 """
 function Coefficient(src::AbstractString, params::AbstractVector{Symbol})

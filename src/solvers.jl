@@ -3,26 +3,26 @@ using KrylovKit: KrylovKit
 """
     Solver
 
-The abstract type of node eigensolvers: [`Auto`](@ref) (the default), `Dense`, `Lanczos`, `LOBPCG`,
+The abstract type of node eigensolvers. The built-in ones are [`Auto`](@ref) (the default), `Dense`, `Lanczos`, `LOBPCG`,
 `ShiftInvert` and `ChebyshevFilter`. The contract below is what a user-defined
-solver implements; a user solver needs only `solve`.
+solver implements, and a user solver needs only `solve`.
 
-- `KronFreeCircuits.solve(s, H, m; X0=nothing) -> (E, V)`: the lowest `m` eigenpairs of the Hermitian
+- `KronFreeCircuits.solve(s, H, m; X0=nothing) -> (E, V)` returns the lowest `m` eigenpairs of the Hermitian
   operator `H::KronFreeOperator`, with `E::Vector{Float64}` ascending and `V::Matrix{eltype(H)}` on the host
   (`size(H, 1) × m`, orthonormal columns, `V[:, j]` the eigenvector of `E[j]`). Every true residual
   `‖H V[:, j] − E[j] V[:, j]‖` must be below the solver's tolerance, checked with `H` itself before
   returning (an inner Krylov tolerance is not an acceptance criterion). `materialize` calls
   `solve(s, H, m)` for every solver except `LOBPCG`, which receives the previous block (`nothing` or
-  `m` columns) as `X0`; a user solver may accept `X0=nothing` but need not.
-- `KronFreeCircuits.storage(s)` (optional, default `Array`): the array type `materialize` builds `H`
-  on; a device solver returns its device array type, and still returns `E` and `V` on the host.
-- `KronFreeCircuits.resolve(s, info)` (optional, default `s`): the solver that actually runs, given
-  `info = (; isleaf, dims, m)`; this is how [`Auto`](@ref) picks a solver by node shape.
+  `m` columns) as `X0`. A user solver may accept `X0=nothing` but need not.
+- `KronFreeCircuits.storage(s)` (optional, default `Array`) returns the array type `materialize` builds `H`
+  on. A device solver returns its device array type, and still returns `E` and `V` on the host.
+- `KronFreeCircuits.resolve(s, info)` (optional, default `s`) returns the solver that actually runs, given
+  `info = (; isleaf, dims, m)`. This is how [`Auto`](@ref) picks a solver by node shape.
 
 `H` is real (`eltype(H) <: Real`) at a node that is real by structure, so a user solver must accept real operators and return real `V` for them.
 
-What `H` provides: `mul!(Y, H, X)` and `H * X` on vectors and blocks of any width on `storage(s)`;
-`size(H)` and `eltype(H)`; and, on the host, computed when asked for and memoized on the operator,
+`H` provides `mul!(Y, H, X)` and `H * X` on vectors and blocks of any width on `storage(s)`, and
+`size(H)` and `eltype(H)`. On the host it also provides, computed when asked for and memoized on the operator,
 `diagonal(H)`, `sparse(H; maxnnz)` (from SparseArrays), `gershgorin_bound(H)`,
 `separable_eigenbases(H)` and `product_seed(H, k)`. On `Array` storage `Matrix(H)` forms the dense matrix.
 A node with `compute == 0` (all eigenpairs) accepts only a solver that is, or resolves to, `Dense`.
@@ -35,8 +35,8 @@ Solver
     solve(solver, H, m) -> (vals::Vector{Float64}, vecs::Matrix{eltype(H)})
 
 Eigenpairs of the Hermitian operator `H`, ascending.
-`Dense` returns the lowest `m` pairs, or all when `m == 0` or `m >= size(H, 1)`;
-`Lanczos`, `LOBPCG` and `ShiftInvert` return the lowest `m` (`ShiftInvert` with an interior `shift`: the `m` nearest it).
+`Dense` returns the lowest `m` pairs, or all when `m == 0` or `m >= size(H, 1)`.
+`Lanczos`, `LOBPCG` and `ShiftInvert` return the lowest `m` (`ShiftInvert` with an interior `shift` returns the `m` nearest it).
 See [`Solver`](@ref) for the contract a user-defined solver implements.
 """
 function solve end
@@ -59,7 +59,7 @@ _to_storage(like::AbstractArray, M::AbstractArray) = copyto!(similar(like, eltyp
     _worst_true_residual(H, E, V) -> (worst, j)
 
 The largest true residual norm `‖H v_j − E_j v_j‖` over the columns of `V` and its column, with a
-fresh application of the package operator `H`; `V` lives on `H`'s storage, `E` is a host vector.
+fresh application of the package operator `H`. `V` lives on `H`'s storage and `E` is a host vector.
 Shared acceptance check of the iterative solvers (each raises its own error).
 """
 function _worst_true_residual(H::KronFreeOperator, E::AbstractVector, V::AbstractMatrix)

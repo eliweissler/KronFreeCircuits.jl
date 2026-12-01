@@ -1,20 +1,20 @@
 # Real arithmetic
 
-A node runs in `Float64` only when its structure guarantees a real Hamiltonian at every θ.
-This is decided once per `materialize` from the term list and the tree, never from parameter values or from the size of imaginary parts of evaluated data.
-A node is real when every factor port has a declared character and every coefficient function satisfies the conjugation identity of its factor key; the identity is checked at three fixed pseudo-random parameter points, and a coefficient that is not real-analytic in θ (for example one that calls `abs` or `sign`) makes the node complex.
-A node is real only when every node below it is real.
-
-Real arithmetic is worth having: on the two-zero-pi benchmark tree it is 2.3× faster on CPU and 2.6× faster on an A4500 GPU than complex arithmetic, mostly in the parent solve, the device leaf and port formation.
+Real arithmetic is 2.3× faster on CPU and 2.6× faster on an A4500 GPU for the two-zero-pi benchmark tree, so a node runs in `Float64` whenever its structure guarantees a real Hamiltonian at every θ.
+The decision comes from the terms and the tree, not from parameter values.
+Every port must have a known behaviour under conjugation, and every coefficient must respect it.
+A coefficient that isn't real-analytic in θ, such as `abs` or `sign`, makes the node complex.
+So does any complex child.
 
 ## Inputs
 
-All entries of θ must be `Real`; a complex entry raises an `ArgumentError`, so a complex amplitude is passed as two real parameters.
-The spec expressions for `E_C`, `E_L`, `flux_linear`, `n_g`, energies, offsets and `constant` may not use `im`, `cis` or `cispi`; the loader rejects them.
+Parameters are real.
+Pass a complex amplitude as two parameters.
+Spec expressions may not use `im`, `cis` or `cispi`.
 
 ## Port characters
 
-Each basis declares how complex conjugation acts on the ports it serves:
+Each basis declares how complex conjugation acts on the ports it serves.
 
 | Basis | real | imaginary | paired |
 |---|---|---|---|
@@ -25,13 +25,16 @@ Each basis declares how complex conjugation acts on the ports it serves:
 | `GivenSystem` | operator with real data | operator with purely imaginary data | none (an operator with both real and imaginary parts nonzero is general and makes its node complex) |
 
 In practice the transmon and fluxonium leaves, the symmetric zero-pi at any flux and `n_g`, and the two-zero-pi parent are real.
-The asymmetric zero-pi and a `PeriodicGrid` mode whose `n_g` is a parameter or the literal `"0.5"` are complex; the literal `"0"` is real.
+The asymmetric zero-pi is complex.
+So is a `PeriodicGrid` mode whose `n_g` is a parameter or the literal `"0.5"`, but the literal `"0"` is real.
 A circuit that is complex by structure but real at special parameter values (a charge-basis SQUID at zero flux) stays complex.
 
 ## Controlling it
 
-`Node(...; arithmetic=:auto)` follows the classification; `:complex` forces complex arithmetic for the node and every ancestor, and `:real` asserts the classification and raises an `ArgumentError` naming the node's modes and the first reason it is not real (for example a term with no conjugate image, a general-character factor, a non-analytic or throwing coefficient, or a complex child).
-`arithmetic(sys, node)` returns `:real` or `:complex` for a materialized node:
+The `arithmetic` keyword of `Node` defaults to `:auto`, which follows the classification.
+`arithmetic=:complex` forces complex arithmetic there and above.
+`arithmetic=:real` asserts realness and, if it fails, errors with the first reason.
+`arithmetic(sys, node)` returns `:real` or `:complex` for a materialized node.
 
 ```@example real
 using KronFreeCircuits
@@ -43,9 +46,5 @@ arithmetic(sys), eltype(eigenvectors(sys))
 
 ## Outputs
 
-Outputs have the node's native type.
-`eigenvectors` of a real node are `Matrix{Float64}`.
-`port` returns `Matrix{Float64}` for a real-character port of a real node and `Matrix{ComplexF64}` for an imaginary port (a grid or Fock `n`) or a paired port (`expiphi` on a grid).
-`charge_port` and `decompose` follow the node in the same way, and a complex node returns `ComplexF64` throughout.
-`ShiftInvert` follows the operator's element type.
-A direct `solve(LOBPCG(), H, m; X0)` with a complex `X0` on a real `H` converts an exactly real block and raises an `ArgumentError` for a complex one.
+Outputs keep the node's type.
+A real node returns real eigenvectors and real ports, except imaginary or paired ports (a grid or Fock `n`, a grid's `expiphi`), which are complex.

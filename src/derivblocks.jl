@@ -5,28 +5,29 @@
     NearDegenerateBlock
 
 A group of kept states of one node whose second-order Taylor expansion along `parameters` is not trusted over the
-caller's `scale`, with the block's effective Hamiltonian; returned by [`blocks`](@ref).
+caller's `scale`, with the block's effective Hamiltonian, as returned by [`blocks`](@ref).
 `parameters` is `(x,)` for a parameter, or the mixed pair `(x, λ)` (ordered by name) for the union of the blocks of
 `x`, of `λ` and of the mixed second-order pass.
 `states` are the kept-state indices at `node` (columns of its vectors), increasing, and `energies` their energies.
 A pair `(i, l)` of kept states is flagged along `x` when `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx > r |E_i − E_l|` with a nonzero
 coupling (`δx` the `scale` of `x`), or when it is an exact degeneracy (a detuning within `degenerate_tol`) with a
-nonzero coupling, at first order or, through other states, at second order; a block is a connected component of the
+nonzero coupling, at first order or, through other states, at second order. A block is a connected component of the
 flagged pairs.
-`detuning` is the smallest `|E_i − E_l|` and `coupling` the largest coupling among the flagged pairs: the first-order
-matrix element `|⟨ψ_l|∂H/∂x|ψ_i⟩|`, or for a pair flagged by a second-order clash the second-order one, the overlap of
+`detuning` is the smallest `|E_i − E_l|` and `coupling` the largest coupling among the flagged pairs. The coupling is the
+first-order matrix element `|⟨ψ_l|∂H/∂x|ψ_i⟩|`, or for a pair flagged by a second-order clash the second-order one, the overlap of
 `ψ_l` with the second-order right-hand side of `ψ_i`.
 For a block flagged in more than one way `coupling` is the largest of quantities that may have different units
 (first-order couplings to different parameters, a second-order matrix element for a pair flagged by a second-order
-clash): it is for reporting, not for arithmetic.
-`exact` is true when a flagged pair is exactly degenerate: the per-state derivatives of its states are `NaN`, and the
+clash). It is for reporting, not for arithmetic.
+`exact` is true when a flagged pair is exactly degenerate. The per-state derivatives of its states are `NaN`, and the
 block's effective Hamiltonian is what is defined.
 `order` is the order of the effective Hamiltonian in the displacement (the `order` of [`derivatives`](@ref)).
 `H1[x]` is `⟨ψ_b|∂H/∂x|ψ_b′⟩` over the block's states, for each parameter `x` of `parameters`.
-`H2[(x, y)]` (each pair of `parameters`, by `_pairkey`; empty when `order == 1`) is
+`H2[(x, y)]` (each pair of `parameters`, by `_pairkey`, and empty when `order == 1`) is
 `⟨ψ_b|∂²H/∂x∂y|ψ_b′⟩ + F^{xy} + F^{yx}`, with `F^{xy} = ½ (M^{xy} + (M^{yx})†)`,
 `M^{xy}[b, b′] = ⟨(∂H/∂x) ψ_b|Y^y_{b′}⟩` and `Y^y_{b′} = Σ_{l ∉ B} ψ_l ⟨ψ_l|∂H/∂y|ψ_{b′}⟩ / (E_{b′} − E_l)` over every
-state of the node outside the block, kept or not: the outside states folded in to second order in the displacement.
+state of the node outside the block, kept or not. These are the outside states folded in to second order in the
+displacement.
 A block state exactly degenerate with an unkept state it couples to (a selection-boundary record) makes these pieces `NaN`.
 `tr(H1[x])` and `tr(H2[(x, x)])` are the block-invariant sums of the first and second derivatives of the block's
 energies, which exist even when the per-state derivatives are `NaN`.
@@ -48,9 +49,9 @@ end
 """
     blocks(d::Derivatives) -> Vector{NearDegenerateBlock}
 
-The near-degenerate blocks found by [`derivatives`](@ref): at every visited node, the blocks of each parameter of
-`wrt` and of each mixed pair (see [`NearDegenerateBlock`](@ref)).
-A block is a validity report: the point derivatives are the true ones whatever the blocks, except those of the states
+The near-degenerate blocks found by [`derivatives`](@ref), that is, at every visited node, the blocks of each
+parameter of `wrt` and of each mixed pair (see [`NearDegenerateBlock`](@ref)).
+A block is a validity report. The point derivatives are the true ones whatever the blocks, except those of the states
 of an exact block, which are `NaN`.
 """
 blocks(d::Derivatives) = NearDegenerateBlock[b for b in d.blocks]
@@ -63,11 +64,11 @@ The energies (ascending) and states of the block `b` at a finite displacement of
 `H_eff(δ) = diag(E_B) + Σ_x δ_x H1[x] + ½ Σ_x δ_x² H2[(x, x)] + δ_x δ_λ H2[(x, λ)]` (the last term for a mixed block,
 the second-order terms when `b.order == 2`).
 `states` holds one column per level, its coefficients in the block's states at `θ`.
-A parameter not named is not displaced; a name that is not one of `b.parameters` is an `ArgumentError`, and so is an
+A parameter not named is not displaced. A name that is not one of `b.parameters` is an `ArgumentError`, and so is an
 effective Hamiltonian that is not finite at the displacement (a block state exactly degenerate with a state outside the
 kept set, see the selection-boundary records).
 The energies differ from those of a re-solve at the displaced point (at fixed selection) by `O(|δ|³ v³ / g²)`, with
-`v` the block's largest coupling to the states outside it and `g` its gap to them; with `b.order == 1` by
+`v` the block's largest coupling to the states outside it and `g` its gap to them. With `b.order == 1` they differ by
 `O(|δ|² v² / g)`.
 """
 function block_levels(b::NearDegenerateBlock, displacement::NamedTuple)
@@ -169,7 +170,7 @@ end
     _first_order_flags!(search, mn, x, R, clashes)
 
 Records at the node `mn`, for the parameter `x`, its couplings `C = V† R` (with `R = (∂H/∂x) V`) and its flagged pairs
-of kept states: each kept–kept clash of `clashes` (from `_apply_resolvent`), and, when `search.scale` has `δx` for `x`,
+of kept states. These are each kept–kept clash of `clashes` (from `_apply_resolvent`), and, when `search.scale` has `δx` for `x`,
 each pair with `|C[l, i]| δx > r |E_i − E_l|` whose coupling is not zero by the per-column rule in either direction.
 """
 function _first_order_flags!(s::_BlockSearch, mn::MaterializedNode, x::Symbol, R::AbstractMatrix,
@@ -207,7 +208,7 @@ end
 
 Records at the node `mn` the kept–kept clashes of the second-order pass `key` (from `_apply_resolvent` on its
 right-hand side `RHS`) as exact flagged pairs, under the source `(x,)` for the pass `(x, x)` and `key` for a mixed pass,
-with the coupling `|⟨ψ_l|RHS[:, i]⟩|`; the blocks they change are formed again by `_second_order_blocks!`.
+with the coupling `|⟨ψ_l|RHS[:, i]⟩|`. The blocks they change are formed again by `_second_order_blocks!`.
 """
 function _second_order_flags!(s::_BlockSearch, mn::MaterializedNode, key::Tuple{Symbol,Symbol}, RHS::AbstractMatrix,
                               clashes::Vector{Vector{Int}})
@@ -227,7 +228,7 @@ end
 """
     _second_order_blocks!(search, mn, res, x, λ, Hx, Hλ, Hxλ)
 
-At the node `mn`, in the second-order pass `(x, λ)`: the blocks changed by its clashes are formed again (with the
+At the node `mn`, in the second-order pass `(x, λ)`, the blocks changed by its clashes are formed again (with the
 pieces of the passes already run), then every block whose parameters contain `x` and `λ` gets
 `H2[_pairkey(x, λ)]` from the operators the pass built and the resolvent `res` (`_block_H2`).
 """

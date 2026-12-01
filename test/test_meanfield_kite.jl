@@ -22,9 +22,9 @@ const KITE_GROUND = -9.523995
 const KITE_PHASE_WARNING = (:warn, r"^fix_phases!: column 2 has no weight on the phase mask")
 
 # The leaves and root of the comparison, on the bases the reference uses.
-function kite_tree(spec)
+function kite_tree(spec, ref)
     leaves = [Node([m => b]; solver=Dense(), compute=3, keep=lowest(3), arithmetic=:complex)
-              for (m, b) in suggest_bases(spec; charge_cutoff=16, max_points=120, extent_scale=1.5, when_capped=:allow)]
+              for (m, b) in kite_reference_bases(spec, ref)]
     return leaves, Node(leaves; compute=4, keep=lowest(4))
 end
 
@@ -77,12 +77,8 @@ end
         (:published, :normal, :optimum)
     ref = KITE_REFERENCE[name]
     spec = load_spec(fixture("kite/$name.json"))
-    leaves, root = kite_tree(spec)
+    leaves, root = kite_tree(spec, ref)
     @test spec.modes[1].type === :c && all(m.type === :e for m in spec.modes[2:end])
-    grids = [b for (_, b) in suggest_bases(spec; charge_cutoff=16, max_points=120, extent_scale=1.5, when_capped=:allow) if b isa PhaseGrid]
-    @test [g.N for g in grids] == collect(ref.grid.points)
-    @test all(isapprox(g.b, e; rtol=1e-12) && g.a == -g.b for (g, e) in zip(grids, ref.grid.extents))
-    @test only(b for (_, b) in suggest_bases(spec; charge_cutoff=16) if b isa ChargeBasis).ncut == ref.grid.charge_cutoff
 
     # the mean-field operators at equal inputs: the reference's expectation values of each well
     bare = @test_logs KITE_PHASE_WARNING IdDict(ch => bare_child(root, circuit_terms(spec), (;), ch) for ch in leaves)

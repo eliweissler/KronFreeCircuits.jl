@@ -57,7 +57,7 @@ _saveable(x) = x
 """
     _coefficient_string(c::Coefficient) -> String
 
-The text of `c.ex` for a save file: `expr_string`, with complex and rational literals and `im` written as above.
+The text of `c.ex` for a save file, as `expr_string` gives it but with complex and rational literals and `im` written as above.
 `_saved_coefficient` (parameters.jl) reads it back.
 """
 _coefficient_string(c::Coefficient) = expr_string(_saveable(c.ex))
@@ -68,8 +68,8 @@ _json_number(x::Float64) = isinteger(x) && abs(x) < 2.0^53 ? Int(x) : x
 """
     spec_json(spec::Spec; metadata=Dict{String,Any}()) -> String
 
-The `kronfree-spec` version 1 JSON text of `spec`, indented; `parse_spec` of it gives a spec with the same functions.
-`metadata` entries are appended after the spec's own keys; every key must start with `_` (the format ignores those),
+The `kronfree-spec` version 1 JSON text of `spec`, indented. `parse_spec` of it gives a spec with the same functions.
+`metadata` entries are appended after the spec's own keys. Every key must start with `_` (the format ignores those),
 otherwise an `ArgumentError` is thrown.
 """
 function spec_json(spec::Spec; metadata::AbstractDict{<:AbstractString}=Dict{String,Any}())
@@ -107,7 +107,7 @@ end
 """
     save_spec(path::AbstractString, spec::Spec; metadata=Dict{String,Any}()) -> path
 
-Write `spec` to `path` as `kronfree-spec` version 1 JSON (see [`spec_json`](@ref)); `load_spec(path)` reads it back.
+Write `spec` to `path` as `kronfree-spec` version 1 JSON (see [`spec_json`](@ref)). `load_spec(path)` reads it back.
 """
 function save_spec(path::AbstractString, spec::Spec; metadata::AbstractDict{<:AbstractString}=Dict{String,Any}())
     write(path, spec_json(spec; metadata), "\n")

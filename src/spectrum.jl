@@ -3,24 +3,24 @@
         -> (; energies::Vector{Float64}, ports::Vector{<:Matrix})
 
 The kept energies of the root of the tree `root` materialized at `θ`, and its requested ports, as copies.
-`ports` holds `(mode, port)` pairs that the root forms (list them in the root's `ports`); `ports[i]` of the result is
+`ports` holds `(mode, port)` pairs that the root forms (list them in the root's `ports`). `ports[i]` of the result is
 `port(sys, ports[i]...)` of `sys = materialize(root, spec, θ)`, in the element type of the stored port, which may be
 complex and is not Hermitian in general.
 A pair the root did not form is an `ArgumentError`, as for [`port`](@ref).
 
 This is the one function that the differentiation rules of the ChainRulesCore extension cover, so that a loss written
 in plain Julia over the energies and port elements can be differentiated by an autodiff engine that uses those rules.
-The core itself has no autodiff code; the rules (an `rrule` and an `frule`) load with ChainRulesCore, which
+The core itself has no autodiff code. The rules (an `rrule` and an `frule`) load with ChainRulesCore, which
 `KronFreeCircuits` already loads through its dependencies.
 Both rules call [`derivatives`](@ref) once, with `wrt` the keys of `θ` that some term or the constant of the spec
-depends on and with `derivative_options` (keywords of `derivatives` such as `lintol` or `given_independent`; not
+depends on and with `derivative_options` (keywords of `derivatives` such as `lintol` or `given_independent`, but not
 `wrt`, `order` or `mixed`), which `spectrum` itself ignores.
-The derivatives are those of the calculation as performed (see [`derivatives`](@ref)); a key of `θ` that nothing
+The derivatives are those of the calculation as performed (see [`derivatives`](@ref)). A key of `θ` that nothing
 depends on has a zero derivative, and a tree that `derivatives` refuses makes the rules throw its `ArgumentError`.
-The `rrule` follows ChainRules' convention for a real loss `L` of complex intermediates: the cotangent of a complex
+The `rrule` follows ChainRules' convention for a real loss `L` of complex intermediates. The cotangent of a complex
 port element `P` is `∂L/∂Re P + i ∂L/∂Im P`, so the pullback returns, for each key `x` of `θ`,
 `Σ_i Ē_i ∂E_i/∂x + Σ_p Re Σ_{ij} conj(P̄_p[i, j]) ∂P_p[i, j]/∂x`.
-Second derivatives are not differentiated through: a loss that needs them calls [`derivatives`](@ref) itself.
+Second derivatives are not differentiated through. A loss that needs them calls [`derivatives`](@ref) itself.
 """
 function spectrum(root::Node, spec::Spec, θ::NamedTuple; ports::AbstractVector=Tuple{Symbol,Port}[],
                   derivative_options::NamedTuple=(;))

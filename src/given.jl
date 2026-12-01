@@ -3,14 +3,14 @@
 
 A pre-diagonalized subsystem, a tree child beside `Node` and `mode => basis` (a resonator or a qubit
 from another tool, a subsystem exported from scqubits, a fixed model of a neighbor).
-`energies` are its eigenvalues in ascending order; `operators` maps a port kind (any `Symbol`) to
+`energies` are its eigenvalues in ascending order, and `operators` maps a port kind (any `Symbol`) to
 its `k × k` matrix in that eigenbasis, `k = length(energies)`.
 
-It materializes to a node with identity eigenvectors and all states kept: its energies are the
+It materializes to a node with identity eigenvectors and all states kept. Its energies are the
 diagonal term on its parent's axis and its operators are the ports `(mode, Port(kind, 0))`.
 Routing never descends into it, so a term whose factors all lie on its mode (a drive or Stark shift)
 is applied at its parent through these ports. Coupling terms are ordinary `Term`s naming its mode
-and a port kind it provides; pass them to the spec-form `materialize` as `extra_terms`.
+and a port kind it provides. Pass them to the spec-form `materialize` as `extra_terms`.
 """
 struct GivenSystem
     mode::Symbol

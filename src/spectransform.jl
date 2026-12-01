@@ -49,7 +49,7 @@ end
 
 `spec` with each parameter in `keys(values)` replaced by its value in every coefficient (see the `Coefficient` method).
 The substituted names are removed from `parameters`, and cosines and charge cosines whose `energy` vanishes
-(structurally, by `_iszero`: a zero literal, a product with a zero factor, a sum of zeros) are removed.
+(structurally, by `_iszero`, meaning a zero literal, a product with a zero factor or a sum of zeros) are removed.
 Values must be finite `Real`s and every name must be a parameter of `spec`, otherwise an `ArgumentError` is thrown.
 """
 function substitute(spec::Spec, values::NamedTuple)
@@ -90,17 +90,19 @@ _add(a::Coefficient, b::Coefficient) = _iszero(b) ? a : _iszero(a) ? b : a + b
     promote_mode(spec::Spec, mode::Symbol; parameter::Symbol=mode) -> PromotedSpec
 
 Fix the coordinate of `mode` (the slow mode `s`) at the value of a new parameter `parameter`, giving a spec over the remaining (fast) modes.
-Each part of `spec` carries over exactly:
-`E_C[s,s]` and `n_g[s]` are dropped from the fast spec (an `@info` says so; they are in the result for the slow stage);
-`E_L[s,s]` becomes the constant `½ E_L[s,s] p²`;
-`E_L[s,f]` adds `E_L[s,f] p` to `flux_linear[f]`;
-`flux_linear[s]` becomes the constant `flux_linear[s] p`;
-a cosine with `omega[s] ≠ 0` keeps its other multipliers and its `offset` gains `omega[s] p`, or, if it has no other multiplier, becomes the constant `-energy cos(omega[s] p + offset)`.
+Each part of `spec` carries over exactly, as listed here.
+
+- `E_C[s,s]` and `n_g[s]` are dropped from the fast spec. An `@info` says so, and they are in the result for the slow stage.
+- `E_L[s,s]` becomes the constant `½ E_L[s,s] p²`.
+- `E_L[s,f]` adds `E_L[s,f] p` to `flux_linear[f]`.
+- `flux_linear[s]` becomes the constant `flux_linear[s] p`.
+- A cosine with `omega[s] ≠ 0` keeps its other multipliers and its `offset` gains `omega[s] p`, or, if it has no other multiplier, becomes the constant `-energy cos(omega[s] p + offset)`.
+
 Constants accumulate onto `spec.constant`, and `parameter` is appended to the parameters.
 The offset-charge constant `4 n_gᵀ E_C n_g` loses its `(s,s)` part with `E_C[s,s]` and `n_g[s]`.
 
 Throws `ArgumentError` if `mode` is not a mode, `spec` has only one mode, `E_C[s,f]` is not (structurally) zero for some fast mode `f`, a charge cosine has `kappa[s] ≠ 0`, or `parameter` is already a parameter, the name of a fast mode, or a reserved name.
-The checks look at the coefficient expressions, never at parameter values: remove a coupling that vanishes only at particular values first with [`substitute`](@ref).
+The checks look at the coefficient expressions, never at parameter values. Remove a coupling that vanishes only at particular values first with [`substitute`](@ref).
 """
 function promote_mode(spec::Spec, mode::Symbol; parameter::Symbol=mode)
     names = [m.name for m in spec.modes]

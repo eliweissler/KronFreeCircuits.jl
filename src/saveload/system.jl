@@ -155,15 +155,15 @@ end
 """
     save_system(path, sys::System; retained=true, metadata=(;)) -> path
 
-Write the solved `sys` to the JLD2 file `path` (format version 1: plain arrays, numbers and strings, one group per tree
-node), to be read back by [`load_system`](@ref).
+Write the solved `sys` to the JLD2 file `path` (format version 1, with plain arrays, numbers and strings and one group
+per tree node), to be read back by [`load_system`](@ref).
 Solver callbacks are not saved. The file is uncompressed. A coefficient that would not reload identically makes
 `save_system` throw an `ArgumentError` rather than write it. `retained = false` leaves out every node's retained
-(unkept) eigenvectors, and such a node loads with `retained.complete = false`; derivatives on it then take the slower paths for a node without them and
-agree with the original's to solver tolerance, not bit for bit.
-`metadata` (a `NamedTuple` or `AbstractDict`, `Symbol` or `String` keys) holds your own notes: numbers, `Bool`, `String`
+(unkept) eigenvectors, and such a node loads with `retained.complete = false`. Derivatives on it then take the slower
+paths for a node without them and agree with the original's to solver tolerance, not bit for bit.
+`metadata` (a `NamedTuple` or `AbstractDict`, `Symbol` or `String` keys) holds your own notes as numbers, `Bool`, `String`
 or arrays of them, checked before anything is written and read back by [`load_metadata`](@ref).
-The file is written to `path * ".partial"` and moved onto `path` when complete; on any error the partial file is
+The file is written to `path * ".partial"` and moved onto `path` when complete. On any error the partial file is
 removed and an existing file at `path` is left as it was.
 """
 function save_system(path::AbstractString, sys::System; retained::Bool=true, metadata=(;))
@@ -195,10 +195,10 @@ end
     load_system(path; on=Array, solvers=()) -> System
 
 Read a `System` written by [`save_system`](@ref). Every loaded solver that has an `on` field gets `on` (the device
-is chosen here; the device saved in the file is only recorded, see [`load_node`](@ref)), and every `callback` is
+is chosen here, and the device saved in the file is only recorded, see [`load_node`](@ref)), and every `callback` is
 `nothing`. A node solved with a custom solver gets that solver back when its type is in `solvers` (for example
 `solvers=[MySolver]`) and all its settings were saved, and otherwise a [`SavedSolver`](@ref) holding its name and
-settings: the saved results, ports and derivatives work without the solver's code, and only a new solve needs it.
+settings. The saved results, ports and derivatives work without the solver's code, and only a new solve needs it.
 The file layout is described in the manual page "Saving and loading".
 """
 function load_system(path::AbstractString; on=Array, solvers=())
@@ -273,8 +273,8 @@ end
 """
     system_nodes(path) -> Vector{Vector{Int}}
 
-Positions of the solved nodes in the file (root `Int[]` first, then each child position depth first; basis leaves are
-not nodes), for [`load_node`](@ref). Reads no results.
+Positions of the solved nodes in the file, for [`load_node`](@ref). The root `Int[]` comes first, then each child
+position depth first. Basis leaves are not nodes. Reads no results.
 """
 system_nodes(path::AbstractString) = _with_system_file(f -> _positions!(Vector{Int}[], f["root"], Int[]), path)
 
@@ -283,9 +283,9 @@ system_nodes(path::AbstractString) = _with_system_file(f -> _positions!(Vector{I
 
 One solved node of the file at `position` (child indices from the root, see [`system_nodes`](@ref)), without reading the
 rest. `ports` maps `(mode, port)` to its matrix. `solver` is the type name of the solver that ran (`"Dense"`,
-`"Lanczos"`, `"MySolver"`, ...; for an `Auto` node, the solver it picked), `custom` whether it is user-defined, and
-`on` its saved device: `"Array"` for the CPU-only `Dense` and `ShiftInvert`, and `nothing` for a solver with no `on`
-setting. All three are `nothing` for a given node (a `GivenSystem`), which has no solver.
+`"Lanczos"`, `"MySolver"`, ..., and for an `Auto` node the solver it picked), `custom` whether it is user-defined, and
+`on` its saved device. `on` is `"Array"` for the CPU-only `Dense` and `ShiftInvert`, and `nothing` for a solver with no
+`on` setting. All three are `nothing` for a given node (a `GivenSystem`), which has no solver.
 """
 function load_node(path::AbstractString, position::AbstractVector{<:Integer}=Int[])
     return _with_system_file(path) do f
