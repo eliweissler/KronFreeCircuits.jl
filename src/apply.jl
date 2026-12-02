@@ -183,7 +183,7 @@ holding, per factor, `(axis, op, data)` with `data` the array the application re
 The fused terms are kept in `H.diagterms` (the constant as a zero-factor term) for introspection.
 The application reads only `H.diag`.
 Derived quantities (`sparse(H)`, `gershgorin_bound`, `separable_eigenbases`, `product_seed`) are
-computed on request and memoized. Nothing is assembled at construction.
+computed on request and memoized. None of them is assembled at construction.
 Every array `H` owns (`diag`, factor data, scratch) is stored on `on` at construction (`adapt(on, …)`,
 with the scratch allocated like the adapted `diag`).
 `DenseOp` factors are applied as ITensor contractions over `H.inds` (one index per axis) and
@@ -194,6 +194,10 @@ prefix, growing storage only when the requested block exceeds capacity. Reserve 
 maximum block width before iteration to avoid state-sized scratch reallocations.
 `mul!(y, H, x)` writes into caller-owned output, and `H * x` allocates its output on `on`.
 The scratch belongs to `H`, so simultaneous applications require separate operators/workspaces.
+
+An operator with no `DenseOp` factor and at most 64 distinct offsets in the flat index (a leaf, typically)
+is also stored as those global bands, and `mul!` applies them in one kernel. The bands are built from the
+terms at construction and take `prod(dims) × nbands` entries.
 
 `ishermitian(H)` returns `hermitian`, a claim the constructor stores without checking. Callers are responsible for
 building `terms` that sum to a Hermitian operator when they leave it `true` (every Hamiltonian), and set it `false` for
@@ -210,6 +214,7 @@ mutable struct KronFreeOperator{V<:AbstractVector,B<:AbstractArray}
     blockinds::Dict{Int,ITensors.Index}        # block-axis index per block width, made on demand
     diagterms::Vector{AxisTerm}                # the terms fused into `diag` (the constant as a zero-factor term); introspection only
     hermitian::Bool                            # what `ishermitian` reports (stored, not checked)
+    bands::Any                                 # `nothing`, or the whole operator as global bands (see `_fused_bands`)
     # Derived quantities, computed on first request and memoized (host data, valid for every storage);
     # shared by `with_block_capacity` and `_on_storage` copies.
     sparse::Base.RefValue{Any}                 # `sparse(H)`
@@ -246,10 +251,11 @@ function KronFreeOperator(dims::AbstractVector{<:Integer}, terms::AbstractVector
     end
     shape = (dims..., Int(block_capacity))
     diag = adapt(on, vec(D))
+    bands = _fused_bands(on, dims, vec(D), kept)
     # Scratch allocated like the stored diagonal, so directly on `on` (no host staging).
     return KronFreeOperator(dims, diag, kept, similar(diag, T, shape), similar(diag, T, shape), on,
                             ITensors.Index[ITensors.Index(d, "axis$k") for (k, d) in enumerate(dims)],
-                            Dict{Int,ITensors.Index}(), fused, hermitian, _empty_memos()...)
+                            Dict{Int,ITensors.Index}(), fused, hermitian, bands, _empty_memos()...)
 end
 
 # `H` with its fused diagonal, factor data and fresh scratch for `capacity` columns stored as `on`
@@ -262,8 +268,9 @@ function _on_storage(H::KronFreeOperator, on; capacity::Integer=_block_capacity(
     terms = _OperatorTerm[_OperatorTerm{T}(t.coeff, Tuple{Int,LocalOp,Any}[(a, op, _factor_data(on, op, T)) for (a, op, _) in t.factors])
                           for t in H.terms]
     shape = (H.dims..., Int(capacity))
+    bands = H.bands === nothing ? nothing : (offsets=H.bands.offsets, W=adapt(on, H.bands.W))
     return KronFreeOperator(H.dims, diag, terms, similar(diag, eltype(H), shape), similar(diag, eltype(H), shape),
-                            on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.sparse, H.gershgorin, H.separable)
+                            on, H.inds, H.blockinds, H.diagterms, H.hermitian, bands, H.sparse, H.gershgorin, H.separable)
 end
 
 Base.size(H::KronFreeOperator) = (n = prod(H.dims); (n, n))
@@ -392,6 +399,96 @@ function _accumulate_term!(Y::AbstractArray, term::_OperatorTerm, X::AbstractArr
     return Y
 end
 
+# ---------------------------------------------------------------------------------------------
+# Fused global bands. When no kept term has a dense factor, the whole operator is a banded matrix
+# in the flat index, with one band per distinct global offset `Σ_k off_k stride_k`. The bands are
+# built from the terms (no sparse assembly) and applied by one kernel that reads each block entry
+# once per band from cache and writes the result once, instead of a kernel and a state-sized
+# accumulation per factor.
+
+# Above this many global bands the fused form is not built and the factored application is kept.
+const _MAX_FUSED_BANDS = 64
+# Block columns each kernel thread sweeps, reusing its row's band weights from registers.
+const _BAND_COLUMNS = 16
+
+# The bands of one factor on its own axis as `(offset, weights)`, weights zero where the source
+# index falls outside the axis, or `nothing` for a dense factor.
+_axis_bands(op::DiagonalOp) = [(0, Vector(op.d))]
+_axis_bands(op::BandedOp) = [(o, [1 <= i + o <= op.n ? w[i] : zero(eltype(w)) for i in 1:op.n])
+                             for (o, w) in zip(op.offsets, op.weights)]
+_axis_bands(op::ShiftOp) = [(-op.s, [1 <= i - op.s <= op.n ? op.factor : zero(op.factor) for i in 1:op.n])]
+_axis_bands(::DenseOp) = nothing
+
+"""
+    _fused_bands(on, dims, D, terms) -> (; offsets, W) or nothing
+
+The operator `Diagonal(D) + Σ_t c_t ⊗_k A_{t,k}` as global bands, `(H x)[i] = Σ_b W[i, b] x[i + offsets[b]]`
+with the flat index `i` taken axis 1 fastest. `offsets` is a sorted tuple and `W` (n × nbands) is stored as
+`on`, zero wherever a source index leaves its axis. Returns `nothing` when a term has a dense factor or the
+bands number more than `_MAX_FUSED_BANDS`.
+"""
+function _fused_bands(on, dims::AbstractVector{Int}, D::AbstractVector{T}, terms) where {T}
+    # Decide from the offsets alone before allocating anything state-sized.
+    any(t -> any(f -> f[2] isa DenseOp, t.factors), terms) && return nothing
+    N = length(dims)
+    strides = cumprod([1; dims[1:end-1]])
+    _offsets(op::DiagonalOp) = [0]
+    _offsets(op::BandedOp) = op.offsets
+    _offsets(op::ShiftOp) = [-op.s]
+    seen = Set(0)
+    for t in terms
+        prod((length(_offsets(op)) for (_, op, _) in t.factors); init=1) > 4 * _MAX_FUSED_BANDS && return nothing
+        for combo in Iterators.product((_offsets(op) .* strides[a] for (a, op, _) in t.factors)...)
+            push!(seen, sum(combo; init=0))
+        end
+        length(seen) > _MAX_FUSED_BANDS && return nothing
+    end
+    bands = Dict{Int,Array{T,N}}(0 => copy(reshape(D, dims...)))
+    for t in terms
+        per = [[(o * strides[a], reshape(w, ntuple(i -> i == a ? dims[a] : 1, N))) for (o, w) in _axis_bands(op)]
+               for (a, op, _) in t.factors]
+        for combo in Iterators.product(per...)
+            acc = get!(() -> zeros(T, dims...), bands, sum(first, combo; init=0))
+            acc .+= t.coeff .* broadcast(*, map(last, combo)...)
+        end
+    end
+    offsets = sort!(collect(keys(bands)))
+    W = Matrix{T}(undef, prod(dims), length(offsets))
+    for (b, o) in enumerate(offsets)
+        W[:, b] .= vec(bands[o])
+    end
+    return (offsets=Tuple(offsets), W=adapt(on, W))
+end
+
+# Y[i, c] = Σ_b W[i, b] X[i + offsets[b], c] for the `cc` columns of chunk `g`, the row's weights held in registers.
+@kernel function _bands_kernel!(Y, @Const(X), @Const(W), offsets, cc)
+    i, g = @index(Global, NTuple)
+    n = size(Y, 1)
+    w = ntuple(b -> @inbounds(W[i, b]), Val(length(offsets)))
+    c0 = (g - 1) * cc
+    @inbounds for c in c0+1:min(c0 + cc, size(Y, 2))
+        acc = zero(eltype(Y))
+        for b in 1:length(offsets)
+            j = i + offsets[b]
+            if 1 <= j <= n
+                acc += w[b] * X[j, c]
+            end
+        end
+        Y[i, c] = acc
+    end
+end
+
+function _apply_bands!(y::AbstractVecOrMat, bands, x::AbstractVecOrMat)
+    isempty(y) && return y
+    n = size(x, 1)
+    Y, X = reshape(y, n, :), reshape(x, n, :)
+    backend = get_backend(y)
+    _bands_kernel!(backend, (256, 1))(Y, X, bands.W, bands.offsets, _BAND_COLUMNS;
+                                      ndrange=(n, cld(size(X, 2), _BAND_COLUMNS)))
+    KernelAbstractions.synchronize(backend)
+    return y
+end
+
 # `mul!` for a real operator and complex vectors: `H` applied to `real(x)` and `imag(x)` through real
 # temporaries (allocating). A convenience path that solvers never take; they carry vectors of `eltype(H)`.
 function _mul_real_operator!(y::AbstractVecOrMat, H::KronFreeOperator, x::AbstractVecOrMat)
@@ -416,6 +513,7 @@ end
 function LinearAlgebra.mul!(y::AbstractVecOrMat, H::KronFreeOperator, x::AbstractVecOrMat)
     eltype(H) <: Real && eltype(x) <: Complex && return _mul_real_operator!(y, H, x)
     _check_mul_args(y, H, x)
+    H.bands === nothing || return _apply_bands!(y, H.bands, x)
     n = prod(H.dims)
     shape = (H.dims..., size(x, 2))
     _ensure_buffers!(H, shape)
@@ -491,7 +589,7 @@ function with_block_capacity(H::KronFreeOperator, m::Integer)
     m >= 1 || throw(ArgumentError("with_block_capacity: m must be positive, got $m"))
     shape = (H.dims..., Int(m))
     return KronFreeOperator(H.dims, H.diag, H.terms, similar(H.buf1, shape), similar(H.buf2, shape),
-                            H.on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.sparse, H.gershgorin, H.separable)
+                            H.on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.bands, H.sparse, H.gershgorin, H.separable)
 end
 
 const _MATRIX_BLOCK = 256

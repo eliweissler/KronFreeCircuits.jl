@@ -558,3 +558,45 @@ end
     v = [1.0, -2.0]
     @test eltype(Hi) === Float64 && Hi * v ≈ Matrix(Hi) * v
 end
+
+@testset "fused global bands match the factored application" begin
+    rng = MersenneTwister(71)
+    dims = [5, 7, 3]
+    n = prod(dims)
+    # band weights left nonzero where the source index leaves the axis, shifts both ways, a fused diagonal term
+    terms = [AxisTerm(0.7, [(2, BandedOp(7, [-3, -1, 0, 2], [randn(rng, 7) for _ in 1:4]))]),
+             AxisTerm(-1.3, [(1, ShiftOp(5, 1, 2.0)), (2, DiagonalOp(randn(rng, 7)))]),
+             AxisTerm(0.4, [(1, ShiftOp(5, -2, 1.5)), (3, BandedOp(3, [-1, 1], [randn(rng, 3), randn(rng, 3)]))]),
+             AxisTerm(2.0, [(3, DiagonalOp(randn(rng, 3)))])]
+    refof(ts, c) = kron_reference(dims, [(t.coeff, [(a, dense(op)) for (a, op) in t.factors]) for t in ts]) + c * I
+    H = KronFreeOperator(dims, terms; constant=0.3, block_capacity=4)
+    ref = real(refof(terms, 0.3))
+    @test H.bands !== nothing
+    @test issorted(collect(H.bands.offsets)) && 0 in H.bands.offsets
+    for w in (1, 4, 37)                                     # within, above capacity, not a multiple of the column chunk
+        X = randn(rng, n, w)
+        @test mul!(fill(NaN, n, w), H, X) ≈ ref * X
+    end
+    x = randn(rng, n)
+    @test H * x ≈ ref * x
+    Xb = randn(rng, n, 20); Yb = zeros(n, 20)
+    mul!(view(Yb, :, 1:3), H, view(Xb, :, 1:3))             # column-prefix views, as the solvers pass
+    @test Yb[:, 1:3] ≈ ref * Xb[:, 1:3] && iszero(Yb[:, 4:end])
+    @test Matrix(H) ≈ ref && diagonal(H) ≈ diag(ref)
+
+    # complex coefficients and factors
+    tc = [AxisTerm(0.5im, [(1, ShiftOp(5, 1, 1.0 + 0im))]), AxisTerm(-0.5im, [(1, ShiftOp(5, -1, 1.0 + 0im))]),
+          AxisTerm(1.0 + 0im, [(2, BandedOp(7, [-1, 1], [randn(rng, ComplexF64, 7) for _ in 1:2]))])]
+    Hc = KronFreeOperator(dims, tc; hermitian=false)
+    Xc = randn(rng, ComplexF64, n, 5)
+    @test Hc.bands !== nothing && Hc * Xc ≈ refof(tc, 0) * Xc
+
+    # a dense factor, or more than _MAX_FUSED_BANDS offsets, keeps the factored application
+    td = [AxisTerm(1.0, [(1, DenseOp(randn(rng, 5, 5)))])]
+    Hd = KronFreeOperator(dims, td)
+    @test Hd.bands === nothing && Hd * x ≈ real(refof(td, 0)) * x
+    tw = [AxisTerm(1.0, [(1, BandedOp(5, collect(-4:4), [randn(rng, 5) for _ in 1:9])),
+                         (2, BandedOp(7, collect(-6:6), [randn(rng, 7) for _ in 1:13]))])]
+    Hw = KronFreeOperator(dims, tw)
+    @test Hw.bands === nothing && Hw * x ≈ real(refof(tw, 0)) * x
+end

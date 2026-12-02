@@ -548,3 +548,23 @@ end
     sd = @test_logs (:warn, r"edge") match_mode=:any materialize(Node(tree(:auto).children; solver=Dense(), keep=lowest(12)), spec2, θ)
     @test energies(sr) ≈ energies(sd) atol=1e-7
 end
+
+@testset "fused global bands on the device equal the host" begin
+    rng = MersenneTwister(72)
+    dims = [9, 20]
+    terms = [AxisTerm(0.7, [(2, BandedOp(20, collect(-3:3), [randn(rng, 20) for _ in 1:7]))]),
+             AxisTerm(-1.3, [(1, ShiftOp(9, 1, 1.0)), (2, DiagonalOp(randn(rng, 20)))]),
+             AxisTerm(-1.3, [(1, ShiftOp(9, -1, 1.0)), (2, DiagonalOp(randn(rng, 20)))])]
+    Hh = KronFreeOperator(dims, terms; constant=0.2, block_capacity=8)
+    Hd = to_device(Hh)
+    @test Hd.bands !== nothing && Hd.bands.W isa CuArray && length(Hd.bands.offsets) == 9
+    X = randn(rng, 180, 21)
+    @test Array(Hd * CuArray(X)) ≈ Hh * X
+    Xd = CuArray(X); Yd = CUDA.zeros(Float64, 180, 21)
+    mul!(view(Yd, :, 1:5), Hd, view(Xd, :, 1:5))
+    @test Array(Yd)[:, 1:5] ≈ Hh * X[:, 1:5] && iszero(Array(Yd)[:, 6:end])
+    x = randn(rng, 180)
+    @test Array(Hd * CuArray(x)) ≈ Hh * x
+    mul!(Yd, Hd, Xd)                                          # warm-up
+    @test CUDA.@allocated(mul!(Yd, Hd, Xd)) == 0
+end
