@@ -199,7 +199,7 @@ ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdi
     ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, block, slices, certify, maxnnz)
 
 """
-    ChebyshevFilter(; tol=1e-8, degree=100, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
+    ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
                     bound=:gershgorin, seed=:product, on=Array, callback=nothing)
 
 Block leaf solver using Chebyshev-filtered subspace iteration (Zhou–Saad ChFSI) on
@@ -215,26 +215,25 @@ interval and amplifies everything below it, then orthonormalizes and performs Ra
   unlocked Ritz value lies below the `m`-th locked energy. The returned pairs are the lowest `m` of all
   locked columns, accepted at `tol` with a fresh residual from a new application of the operator.
   Acceptance follows the rule of `ShiftInvert`, the alternative for the same node. When `tol` lies below
-  the roundoff floor `10 eps·‖H‖`, the floor is the threshold instead and columns lock below half of it.
-  Chebyshev's residuals stall higher than `ShiftInvert`'s polished ones on a fine phase grid (about 2.6,
-  10 and 25 eps·‖H‖ at 1000, 4000 and 8000 points of the fluxonium grid, against 1 to 3), so at 8000
-  points and `tol = 1e-8` it raises at `maxiter` where `ShiftInvert` succeeds (4000 points pass). Use
-  `ShiftInvert` on the CPU there, or loosen `tol`.
+  the roundoff floor `10 eps·‖H‖`, the floor is the threshold instead. A block vector carries rounding of a few eps
+  along the top of the spectrum, which alone gives residuals of several eps·‖H‖ and grows with the grid (about 1,
+  4.5, 9 and 20 eps·‖H‖ at 1000 to 16000 points of the fluxonium grid). So columns also lock below twice the floor,
+  or once their residual stalls below `100` times it (less than halved by a filter that promised a factor of about
+  10). Before acceptance, pairs above the threshold are polished by up to three rounds of Rayleigh–Ritz on
+  `span[V, H V − V E]`, which removes that rounding (1 to 3 eps·‖H‖ on the 16000-point grid, below LAPACK's 5).
   No column locks, and the iteration does not stop, before the first filter application (unless the
   block spans the whole space, `nb = N`). The seed's own Rayleigh–Ritz is never accepted, since a seed
   spanning an invariant subspace has zero residuals there however far it lies from the lowest states.
-- `degree ∈ 1:200` is the polynomial degree, i.e. block applies per iteration. An iteration lowers it
+- `degree ∈ 1:10000` is the largest polynomial degree, i.e. block applies per iteration. An iteration lowers it
   so that the filter amplifies the lowest Ritz value of the block at most `1/√eps` over `λ_cut`
   (beyond that the upper columns of the block fall below the resolution of the Gram-based
-  orthogonalization). On a narrow spectrum the cap binds hard (the three-oscillator test runs at
-  degree 14 of 100). On a grid leaf with a large bound it binds moderately (the small zero-pi leaf
-  runs at degree 65–81 of 100). The applied degree is reported to `callback` and in the `maxiter` error.
-  It is never raised, so a weak filter (`λ_max` far above `λ_cut`) converges slowly but steadily. The
-  residuals fall by about `cosh(degree · acosh|x|)` per iteration, `x` the image of the `m`-th lowest Ritz
-  value on the filter interval mapped to `[−1, 1]`, which is about `cosh(degree · nb / ncut)` in a charge basis of
-  `2 ncut + 1` states. On the 7999-state transmon leaf at `m = 6` (`λ_cut ≈ 2080`, `λ_max ≈ 6.4e7`) that
-  is 1.7 per iteration and the defaults need 52 iterations, so `maxiter = 50` raises. `degree = 200`
-  converges in 18 and `m = 20` (`nb = 60`, 2.2 per iteration) in 37. The `maxiter` error says so when
+  orthogonalization), so at the default `2000` every iteration filters as hard as the block allows. On a narrow
+  spectrum the cap binds hard (the three-oscillator test runs at degree 14). On a grid leaf it binds near 80 (the
+  zero-pi leaves). On a weak filter (`λ_max` far above `λ_cut`, as in a large charge basis) it allows a high degree,
+  about 1600 on the 7999-state transmon leaf at `m = 6`, which converges in 6 iterations. The residuals fall by
+  about `cosh(degree · acosh|x|)` per iteration, `x` the image of the `m`-th lowest Ritz value on the filter interval
+  mapped to `[−1, 1]`, and a degree below the cap converges more slowly (that leaf took 50 iterations at degree 100,
+  1.7 per iteration). The applied degree is reported to `callback` and in the `maxiter` error, which says so when
   the last filter's `degree · acosh|x|` was below 2 (under about 3.8 per iteration).
 - `extra ≥ 2` sets the columns beyond `m`, which set the convergence rate and absorb near-degenerate states.
   At least two are needed so at least one column serves as a convergence guard, since the top column sets the filter cut.
@@ -266,7 +265,8 @@ interval and amplifies everything below it, then orthonormalizes and performs Ra
   Ritz value above the bound, or a non-finite block) and raises an error naming the bound.
 - `seed=:product` starts from [`product_seed`](@ref KronFreeCircuits.product_seed) (the lowest product states of the
   separable part) plus a fixed random admixture of relative size `1e-2` per column, and `:random` starts from a
-  random block. The admixture matters when the product states span an exactly invariant subspace that
+  random block. The product seed diagonalizes each axis densely, so on an operator with an axis above 2000 states
+  (a single-mode leaf on a fine grid, where that axis is the whole problem) `:product` starts from a random block. The admixture matters when the product states span an exactly invariant subspace that
   misses a lower state (a coupling acting only among higher product states). The filter's gain per
   iteration is capped near `1/√eps`, so a component of size `1e-2` along that state dominates a
   column within the first iteration or two, where a `√eps` one (`LOBPCG`'s perturbation) would not.
@@ -286,7 +286,7 @@ and `k` the iterations the lowest `m + g` columns take to lock) that it has not 
 by then, and the stop rule then accepts the lowest states found. `ShiftInvert()` (inertia certificate,
 on by default with the automatic shift) is the certified path.
 
-The defaults (`seed=:product, extra=40, degree=100, tol=1e-8`) were tested against invariant-seed traps,
+The defaults (`seed=:product, extra=40, degree=2000, tol=1e-8`) were tested against invariant-seed traps,
 weak filters, crossing sweeps, degenerate blocks and deep references without a wrong result, but this is
 tested, not proven. The stop is residual-based, so a state outside the product-seed span is found only if
 the filter lifts its admixture of about `1e-2/√N` to `O(1)` before the `m` wanted and up to 4 guard
@@ -320,6 +320,9 @@ and 8 threads). Other operators apply `H` and update the recurrence as two passe
   for sequences of Hermitian eigenvalue problems", ACM Trans. Math. Softw. 45(2), 21 (2019),
   [doi:10.1145/3313828](https://doi.org/10.1145/3313828). A related ChFSI implementation with locking.
 """
+# The largest `degree` a ChebyshevFilter accepts.
+const _MAX_DEGREE = 10_000
+
 struct ChebyshevFilter <: Solver
     tol::Float64
     degree::Int
@@ -334,7 +337,7 @@ struct ChebyshevFilter <: Solver
     function ChebyshevFilter(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
                              ortho::Symbol, bound::Union{Symbol,Real}, seed::Symbol, on, callback)
         tol > 0 && isfinite(tol) || throw(ArgumentError("ChebyshevFilter: tol must be positive and finite, got $tol"))
-        1 <= degree <= 200 || throw(ArgumentError("ChebyshevFilter: degree must lie in 1:200, got $degree"))
+        1 <= degree <= _MAX_DEGREE || throw(ArgumentError("ChebyshevFilter: degree must lie in 1:$_MAX_DEGREE, got $degree"))
         extra >= 2 || throw(ArgumentError("ChebyshevFilter: extra must be at least 2 so at least one column serves as a convergence " *
                                           "guard; the top column sets the filter cut and cannot be one, got $extra"))
         maxiter >= 1 || throw(ArgumentError("ChebyshevFilter: maxiter must be at least 1, got $maxiter"))
@@ -346,7 +349,7 @@ struct ChebyshevFilter <: Solver
         return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback)
     end
 end
-ChebyshevFilter(; tol=1e-8, degree=100, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
+ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
                 seed=:product, on=Array, callback=nothing) =
     ChebyshevFilter(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback)
 

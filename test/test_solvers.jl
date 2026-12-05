@@ -409,6 +409,52 @@ end
     @test err isa ErrorException && occursin("maxiter", err.msg) && occursin("roundoff floor", err.msg)
 end
 
+@testset "ChebyshevFilter on stiff leaves: fine grids at the roundoff floor, a weak filter, the polish" begin
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    leafop(spec, θ, b) = KronFreeCircuits.operator(quiet(() -> materialize(Node([only(spec.modes).name => b]; solver=ShiftInvert(),
+                                                                                compute=1, keep=lowest(1)), spec, θ)))
+    # A 16000-point fluxonium grid: ‖H‖ ≈ 4e6, so the floor 10 eps·‖H‖ ≈ 9e-9 sits near the default tol, and the block's
+    # residuals stall near 20 eps·‖H‖. The stalled columns lock and the polish takes them below the floor. Previously
+    # this raised at maxiter (and already at 8000 points with tol below the floor). The axis is above 2000 states,
+    # so the product seed falls back to a random one.
+    spec, θ = load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
+    H = leafop(spec, θ, PhaseGrid(-10π, 10π, 16000; order=8))
+    floor = KronFreeCircuits._residual_floor(gershgorin_bound(H), 0.0)
+    E1 = nothing
+    for tol in (1e-8, 1e-14)
+        Random.seed!(3)
+        E, V = solve(ChebyshevFilter(tol=tol), H, 8)
+        check_eigenpairs(H, E, V; tol=max(tol, floor))
+        E1 === nothing || @test isapprox(E, E1; atol=1e-7)
+        E1 = E
+    end
+    # The 7999-state transmon charge basis at m = 6 is a weak filter (λ_max ≈ 6.4e7 against λ_cut ≈ 2e3). The default
+    # degree rises to the amplification cap and converges in a few iterations, where degree 100 took 50 (maxiter).
+    spec, θ = load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3)
+    H = leafop(spec, θ, ChargeBasis(3999))
+    degs = Int[]
+    E, V = solve(ChebyshevFilter(callback=i -> push!(degs, i.degree)), H, 6)
+    Es, _ = solve(ShiftInvert(), H, 6)              # certified; Dense's own error at ‖H‖ ≈ 6.4e7 is about 1e-6
+    @test E ≈ Es atol=5e-7                          # each within its residual (≤ the floor, 1.4e-7) of the true levels
+    check_eigenpairs(H, E, V; tol=KronFreeCircuits._residual_floor(gershgorin_bound(H), E[1]))
+    @test length(degs) <= 10 && maximum(degs) > 1000
+    # A stall is a residual below 100 floors that a strong filter failed to halve. A weak filter's slow progress is not.
+    @test KronFreeCircuits._stalled(20.0, 30.0, 1.0, 10.0)
+    @test !KronFreeCircuits._stalled(20.0, 50.0, 1.0, 10.0)                    # halved: still converging
+    @test !KronFreeCircuits._stalled(20.0, 30.0, 1.0, 1.0)                     # weak filter
+    @test !KronFreeCircuits._stalled(200.0, 210.0, 1.0, 10.0)                  # too far above the floor
+    # The polish keeps the pairs and lowers a residual left by rounding along the top of the spectrum.
+    Hs = leafop(load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π), PhaseGrid(-10π, 10π, 2000; order=8))
+    F = eigen(Hermitian(Matrix(Hs)))
+    V0 = F.vectors[:, 1:4] .+ 1e-12 .* F.vectors[:, end-3:end]                # a top-of-spectrum error
+    E0 = F.values[1:4]
+    r(E, V) = maximum(norm(Hs * V[:, k] - E[k] * V[:, k]) for k in 1:4)
+    Ep, Vp = KronFreeCircuits._polish_pairs(ChebyshevFilter(), Hs, E0, V0, Random.default_rng())
+    @test r(Ep, Vp) < r(E0, V0) / 10
+    @test Ep ≈ E0 atol=1e-10
+    @test abs.(Vp' * F.vectors[:, 1:4]) ≈ I atol=1e-8
+end
+
 @testset "ChebyshevFilter equals Dense; seeds; bound safety" begin
     Random.seed!(91)
     H = three_oscillators(6)
@@ -676,15 +722,18 @@ end
     H = transmon(1000)
     err = try solve(ChebyshevFilter(degree=25, maxiter=10), H, 6); nothing catch e; e end
     @test err isa ErrorException && occursin("maxiter = 10", err.msg) && occursin("filter is weak", err.msg)
-    @test occursin("raise degree (at most 200, now 25) or maxiter", err.msg) && occursin("ShiftInvert", err.msg)
+    @test occursin("raise degree (at most 10000, now 25) or maxiter", err.msg) && occursin("ShiftInvert", err.msg)
     @test 1.0 < parse(Float64, match(r"acosh\|x\| = ([0-9.]+)", err.msg)[1]) < 1.3
     # at the default degree the log-gain is ≈ 4.5 (45 per iteration): a small maxiter is the reason, no hint
     err = try solve(ChebyshevFilter(maxiter=3), H, 6); nothing catch e; e end
     @test err isa ErrorException && occursin("maxiter = 3", err.msg) && !occursin("weak", err.msg)
-    # a user bound far above the spectrum (log-gain ≈ 0.57 at degree 200): lower the bound; the degree is at its maximum
+    # a user bound far above the spectrum (log-gain ≈ 0.57 at degree 200): raise the degree or lower the bound
     err = try solve(ChebyshevFilter(bound=1e9, degree=200, maxiter=5), transmon(300), 6); nothing catch e; e end
-    @test err isa ErrorException && occursin("filter is weak", err.msg) && occursin("raise maxiter, lower bound = 1.0e9", err.msg)
-    @test !occursin("raise degree", err.msg)
+    @test err isa ErrorException && occursin("filter is weak", err.msg) && occursin("lower bound = 1.0e9", err.msg)
+    @test occursin("raise degree (at most 10000, now 200) or maxiter", err.msg)
+    # at the largest degree only maxiter and the bound are named
+    hint = KronFreeCircuits._weak_filter_hint(ChebyshevFilter(degree=10_000, bound=1e9), [1.0, 2.0], 1, 3.0, 1e9, 10_000)
+    @test occursin("filter is weak", hint) && occursin("raise maxiter, lower bound", hint) && !occursin("raise degree", hint)
     # a degree lowered by the amplification cap gets the cap's hint instead
     err = try solve(ChebyshevFilter(tol=1e-9, maxiter=1), three_oscillators(6), 8); nothing catch e; e end
     @test occursin("amplification cap", err.msg) && !occursin("weak", err.msg)

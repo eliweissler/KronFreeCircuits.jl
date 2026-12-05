@@ -7,9 +7,52 @@
 # Relative eigenvalue cutoff of the unit-diagonal Gram matrix in SVQB.
 const _SVQB_CUTOFF = 1e-12
 
-# Columns lock below this fraction of the acceptance threshold max(tol, roundoff floor), leaving the fresh acceptance
-# residual a margin over the Rayleigh–Ritz one.
+# Columns lock below this fraction of tol, leaving the fresh acceptance residual a margin over the Rayleigh–Ritz one.
 const _LOCK_FRACTION = 0.5
+
+# Columns also lock below this multiple of the roundoff floor 10 eps·‖H‖. Each block vector is a combination of
+# nb columns, so it carries rounding of a few eps along the high end of the spectrum, which alone gives a residual
+# of several eps·‖H‖. On the 8000-point fluxonium grid the stalled residuals were 7 to 11 eps·‖H‖, against 5.3 for
+# LAPACK's own eigenvectors, so half the floor was out of reach. Pairs locked at the floor are polished before
+# acceptance (`_polish_pairs`).
+const _FLOOR_LOCK = 2
+_lock_threshold(tol::Real, floor::Real) = max(_LOCK_FRACTION * tol, _FLOOR_LOCK * floor)
+_floor_bound(tol::Real, floor::Real) = _FLOOR_LOCK * floor > _LOCK_FRACTION * tol
+
+# When the floor sets the lock threshold, a column also locks once its residual has stalled: below this multiple of
+# the floor and less than halved by a filter whose log-gain at its Ritz value promised at least `_STALL_GAIN` (a factor
+# of about 10). A weak filter's slow but steady progress is not a stall (the 7999-state transmon leaf at degree 100
+# gains 1.7 per iteration and would lock early, then fail the polish). The stall level grows with the grid (about 1, 4.5, 9 and 20
+# eps·‖H‖ on the 1000- to 16000-point fluxonium grids), and the polish takes it below the floor (16000 points: 15 to 23
+# down to 1 to 3 eps·‖H‖ in two rounds). A stalled column the polish cannot bring under the floor raises at return.
+const _STALL_LOCK = 100
+const _STALL_GAIN = 3.0
+_stalled(r::Real, rprev::Real, floor::Real, gain::Real) = gain >= _STALL_GAIN && r <= _STALL_LOCK * floor && r > rprev / 2
+
+# Polish rounds tried at return while a fresh residual exceeds max(tol, floor).
+const _POLISH_ROUNDS = 3
+
+# One polish round: Rayleigh–Ritz on span[V, H V − V diag(E)], keeping the lowest m. The residual directions carry
+# the rounding left along the high end of the spectrum, and the projection removes most of it. On the 8000-point
+# fluxonium grid one round took the residuals from 8 to 10 eps·‖H‖ down to 2 to 6.6. H is applied in halves of
+# m columns, within the operator's block capacity.
+function _polish_pairs(s::ChebyshevFilter, H::KronFreeOperator, E::AbstractVector, V::AbstractMatrix, rng)
+    m = size(V, 2)
+    Z = similar(V, size(V, 1), 2m)
+    copyto!(view(Z, :, 1:m), V)
+    RV = view(Z, :, m+1:2m)
+    mul!(RV, H, V)
+    RV .-= V .* _to_storage(V, reshape(E, 1, :))
+    _normalize_columns!(Z)
+    W = similar(Z)
+    _svqb!(W, Z, view(V, :, 1:0), similar(Z), rng)
+    HW = similar(W)
+    mul!(view(HW, :, 1:m), H, view(W, :, 1:m))
+    mul!(view(HW, :, m+1:2m), H, view(W, :, m+1:2m))
+    F = eigen(_host_hermitian(W' * HW))
+    Vp = W * _to_storage(W, F.vectors[:, 1:m])
+    return F.values[1:m], Vp
+end
 
 # The Hermitian part of a small matrix, on the host.
 _host_hermitian(G::AbstractMatrix) = (Gh = Array(G); Hermitian((Gh + Gh') / 2))
@@ -204,6 +247,9 @@ function _check_bound(s::ChebyshevFilter, θ::AbstractVector, λmax::Real)
     return nothing
 end
 
+# Above this axis dimension `seed = :product` falls back to a random seed (see `solve`).
+const _SEED_AXIS_MAX = 2000
+
 # The relative size of the random block added to the product seed. A filter step's gain is capped at
 # about 1/√eps ≈ 7e7 over λ_cut (`_chebyshev_degree`), so a component of relative size δ along a low
 # state the product states miss (their span can be exactly invariant under H) reaches O(1) only after
@@ -306,7 +352,7 @@ function _weak_filter_hint(s::ChebyshevFilter, θ::AbstractVector, m::Int, λcut
     return "; the filter is weak: its log-gain at the $m-th lowest Ritz value is degree·acosh|x| = $(sig(gain)) " *
            "(λ_cut = $(sig(λcut)) against λ_max = $(sig(λmax))), so the residuals fell by only about " *
            "cosh($(sig(gain))) ≈ $(sig(cosh(gain))) per iteration; raise " *
-           (s.degree < 200 ? "degree (at most 200, now $(s.degree)) or maxiter" : "maxiter") *
+           (s.degree < _MAX_DEGREE ? "degree (at most $_MAX_DEGREE, now $(s.degree)) or maxiter" : "maxiter") *
            (s.bound === :gershgorin ? "" : ", lower bound = $(s.bound) toward the largest eigenvalue of H") *
            ", or use ShiftInvert on the CPU"
 end
@@ -342,7 +388,10 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
     hbound = gershgorin_bound(H)                                               # for the roundoff floor, whatever the bound
     # Host data either way. The product seed gets a random admixture (`_SEED_ADMIXTURE`): its span can be
     # exactly invariant under H and miss a low state entirely, which no filter could then amplify.
-    X0 = s.seed === :product ? _admixed_seed(T, product_seed(H, nb)) : randn(rng, T, N, nb)
+    # The product seed diagonalizes every axis densely, which on one large axis is the whole problem (a single-mode
+    # leaf of 8000 grid points took 37 s there and 16000 points 4.5 minutes), so above `_SEED_AXIS_MAX` it is random.
+    product = s.seed === :product && maximum(H.dims) <= _SEED_AXIS_MAX
+    X0 = product ? _admixed_seed(T, product_seed(H, nb)) : randn(rng, T, N, nb)
     g = max(min(_chebyshev_guards(s.extra), nb - 1 - m), 0)                      # guards stay below the top column
     H = _on_storage(H, s.on; capacity=max(nb, _block_capacity(H)))             # the operator lives with the block
     _block_capacity(H) < nb && (H = with_block_capacity(H, nb))
@@ -363,19 +412,24 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
     _check_bound(s, θ, λmax)
 
     res = fill(R(Inf), nb)
+    prev = fill(R(Inf), nb)
     nlock = 0
     it = 0
     λcut = R(NaN)
     deg = 0
     while true
         act = nlock+1:nb
+        prev[act] .= view(res, act)
         res[act] .= _residual_norms!(view(bufs[1], :, 1:length(act)), view(X, :, act), view(HX, :, act), view(θ, act))
         # The seed's Rayleigh–Ritz is never trusted: every column is filtered at least once before it can
         # lock, so a small component along a state outside the seed's span is amplified first. A block
         # spanning the whole space (nb = N) is exact as it stands.
         filtered = it >= 1 || nb == N
         floor = _residual_floor(hbound, minimum(θ))
-        while filtered && nlock < nb && res[nlock+1] <= _LOCK_FRACTION * max(s.tol, floor)
+        lockable(j) = res[j] <= _lock_threshold(s.tol, floor) ||
+                      (_floor_bound(s.tol, floor) && deg > 0 &&
+                       _stalled(res[j], prev[j], floor, deg * _log_gain(θ[j], λcut, λmax)))
+        while filtered && nlock < nb && lockable(nlock + 1)
             nlock += 1
         end
         s.callback === nothing ||
@@ -384,7 +438,8 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
         _chebyshev_done(θ, nlock, m, need) && break
         it >= s.maxiter &&
             error("ChebyshevFilter: within maxiter = $(s.maxiter) iterations " * _not_done_reason(θ, res, nlock, m, s.tol; need=need) *
-                  (floor > s.tol ? "; columns lock below half the roundoff floor 10 eps·‖H‖ = $floor, which exceeds tol" : "") *
+                  (_floor_bound(s.tol, floor) ?
+                       "; columns lock below $(_FLOOR_LOCK) times the roundoff floor 10 eps·‖H‖ = $floor, above tol / 2" : "") *
                   (0 < deg < s.degree ? "; the last filter ran at degree $deg of $(s.degree), lowered by the amplification " *
                                         "cap 1/√eps (a narrow spectrum), so more iterations may be needed" : "") *
                   _weak_filter_hint(s, θ, m, λcut, λmax, deg))
@@ -416,6 +471,11 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
     Vs = X[:, idx]
     worst, jw = _worst_true_residual(H, E, Vs)
     floor = _residual_floor(hbound, E[1])
+    for _ in 1:_POLISH_ROUNDS
+        worst <= max(s.tol, floor) && break
+        E, Vs = _polish_pairs(s, H, E, Vs, rng)
+        worst, jw = _worst_true_residual(H, E, Vs)
+    end
     bound = floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)"
     worst <= max(s.tol, floor) ||
         error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound on return")
