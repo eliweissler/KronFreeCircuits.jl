@@ -199,7 +199,7 @@ ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdi
     ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, block, slices, certify, maxnnz)
 
 """
-    ChebyshevFilter(; tol=1e-8, degree=100, extra=40, maxiter=50, rescale_every=20, ortho=:svqb,
+    ChebyshevFilter(; tol=1e-8, degree=100, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
                     bound=:gershgorin, seed=:product, on=Array, callback=nothing)
 
 Block leaf solver using Chebyshev-filtered subspace iteration (Zhou–Saad ChFSI) on
@@ -253,9 +253,13 @@ interval and amplifies everything below it, then orthonormalizes and performs Ra
 - `maxiter` bounds the filter iterations. Running out raises an error naming the converged count.
 - `rescale_every` sets how often the recurrence is rescaled. Every this many steps the pair `(T_{k−1}, T_k)` is divided column-wise
   by the norm of `T_k` (the recurrence is linear, so only column scales change), preventing overflow.
-- `ortho` is `:svqb` or `:cholqr`, each with two passes. `:svqb` uses the eigendecomposition of the unit-diagonal Gram matrix, and
-  directions with eigenvalue below `1e-12` times the largest are dropped and refilled with random vectors.
-  `:cholqr` is Cholesky-QR, and a numerically rank-deficient block raises, advising `:svqb`.
+- `ortho` is `:cholqr` (the default) or `:svqb`, each with two passes. `:svqb` (Stathopoulos and Wu 2002) uses the
+  eigendecomposition of the unit-diagonal Gram matrix, and directions with eigenvalue below `1e-12` times the largest are
+  dropped and refilled with random vectors. `:cholqr` is CholeskyQR2 (Fukaya et al. 2014), a Cholesky factorization of the
+  Gram matrix applied twice. It is cheaper than SVQB and orthonormal to working precision while the block's condition number
+  stays below about `1/√eps`. A pass whose factorization fails, or whose factor has a diagonal ratio above `0.1/√eps`, hands
+  that block to SVQB instead. On the coupled zero-pi leaf `:cholqr` took 2.63 s on an RTX A4500 against 2.82 s for `:svqb`,
+  and 7.96 s against 8.1 s on 8 CPU threads, with the same accuracy.
 - `bound` is the upper end `λ_max` of the filtered interval. `:gershgorin` uses
   [`gershgorin_bound`](@ref KronFreeCircuits.gershgorin_bound), a rigorous bound, and a finite number is used as given. A
   number below the true largest eigenvalue amplifies the top of the spectrum. This is detected (a
@@ -289,6 +293,32 @@ the filter lifts its admixture of about `1e-2/√N` to `O(1)` before the `m` wan
 columns lock. This can fail silently with a weak filter (a low `degree`, or a spectral bound far above the
 block) combined with a loose `tol`, or at a small `extra`. Use `tol ≤ 1e-6` and the default or a larger
 `extra`, and `ShiftInvert()` (certified) or `Dense()` when completeness matters.
+
+# Performance
+
+A leaf operator stored as fused global bands (no dense factor, at most 64 flat-index offsets) applies each
+recurrence step `C = (2/e)(H B − c B) − A` in one pass over the block, with one kernel on a device and a
+threaded loop on the host. The host loop uses at most 4 threads, since the step is memory-bound and more threads
+gain little (on the 8-core benchmark machine the coupled zero-pi leaf took 21.6, 12.2, 8.7 and 8.1 s on 1, 2, 4
+and 8 threads). Other operators apply `H` and update the recurrence as two passes.
+
+# References
+
+- Y. Zhou, Y. Saad, M. L. Tiago and J. R. Chelikowsky, "Self-consistent-field calculations using
+  Chebyshev-filtered subspace iteration", J. Comput. Phys. 219, 172–184 (2006),
+  [doi:10.1016/j.jcp.2006.03.017](https://doi.org/10.1016/j.jcp.2006.03.017). The filtered subspace iteration.
+- Y. Zhou and Y. Saad, "A Chebyshev–Davidson algorithm for large symmetric eigenproblems", SIAM J. Matrix
+  Anal. Appl. 29, 954–971 (2007), [doi:10.1137/050630404](https://doi.org/10.1137/050630404). The scaled
+  three-term recurrence on the interval mapped to `[−1, 1]`.
+- A. Stathopoulos and K. Wu, "A block orthogonalization procedure with constant synchronization
+  requirements", SIAM J. Sci. Comput. 23, 2165–2182 (2002),
+  [doi:10.1137/S1064827500370883](https://doi.org/10.1137/S1064827500370883). SVQB and Cholesky-QR.
+- T. Fukaya, Y. Nakatsukasa, Y. Yanagisawa and Y. Yamamoto, "CholeskyQR2: a simple and communication-avoiding
+  algorithm for computing a tall-skinny QR factorization on a large-scale parallel system", ScalA 2014, 31–38,
+  [doi:10.1109/ScalA.2014.11](https://doi.org/10.1109/ScalA.2014.11). Two Cholesky-QR passes.
+- J. Winkelmann, P. Springer and E. Di Napoli, "ChASE: Chebyshev accelerated subspace iteration eigensolver
+  for sequences of Hermitian eigenvalue problems", ACM Trans. Math. Softw. 45(2), 21 (2019),
+  [doi:10.1145/3313828](https://doi.org/10.1145/3313828). A related ChFSI implementation with locking.
 """
 struct ChebyshevFilter <: Solver
     tol::Float64
@@ -316,7 +346,7 @@ struct ChebyshevFilter <: Solver
         return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback)
     end
 end
-ChebyshevFilter(; tol=1e-8, degree=100, extra=40, maxiter=50, rescale_every=20, ortho=:svqb, bound=:gershgorin,
+ChebyshevFilter(; tol=1e-8, degree=100, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
                 seed=:product, on=Array, callback=nothing) =
     ChebyshevFilter(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback)
 
@@ -329,8 +359,10 @@ the node's kind, product dimension and storage.
 - `Dense()` when the product dimension `N` is at most `dense_cutoff`, or when `0 < compute` and `N < 3 compute + 5`,
   where the block solvers are unreliable (a node whose children kept their states by an energy window can be small
   without notice).
-- Otherwise, at a leaf (all children bases), `ShiftInvert()` when `on === Array` and
-  `ChebyshevFilter(on=on)` on any other storage.
+- Otherwise, at a leaf (all children bases), `ChebyshevFilter(on=on)`, on the host or a device. On the coupled
+  zero-pi leaf (54 300 states, lowest 300) it took 8.1 s on 8 CPU threads against 22 s for `ShiftInvert()`. Pass
+  `ShiftInvert()` explicitly on the CPU when the inertia certificate matters, or on a fine phase grid where
+  Chebyshev's residuals stall (see [`ChebyshevFilter`](@ref)).
 - Otherwise, at a branch, `LOBPCG(preconditioner=:ritz, seed=:product, on=on)`.
 
 The resolved solvers take their default settings. For other settings, pass the solver explicitly
@@ -389,8 +421,7 @@ subsystem). A node's product basis has one axis per child.
 
 - `solver` is `Auto()` (the default), `Dense()`, `Lanczos()`, `LOBPCG()`, `ShiftInvert()` (a leaf on the CPU) or `ChebyshevFilter()`.
   [`Auto`](@ref) resolves at materialization to `Dense()` up to 1000 product states (its `dense_cutoff`). Above that it picks
-  `ShiftInvert()` at a leaf on `Array` storage, `ChebyshevFilter(on=on)` at a leaf on device storage,
-  and `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` at a branch. An `LOBPCG` node starts from the previous
+  `ChebyshevFilter(on=on)` at a leaf and `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` at a branch. An `LOBPCG` node starts from the previous
   solution's kept vectors when `materialize` is given `previous` (see [`materialize`](@ref)).
 - `compute` is how many of the lowest eigenpairs the solver returns. `0` means all (only valid with
   `Dense`, or with `Auto()` on a node that resolves to `Dense`). `Dense` builds the full matrix whatever `compute` is, and uses it only to return

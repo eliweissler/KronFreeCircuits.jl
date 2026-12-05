@@ -21,8 +21,11 @@ function _normalize_columns!(Z::AbstractMatrix)
 end
 
 # One step of the three-term recurrence T_{k+1} = 2 x T_k − T_{k−1} with x = (H − c) / e:
-# `C ← (2/e)(H B − c B) − A`. Allocates nothing beyond the operator's reserved scratch.
+# `C ← (2/e)(H B − c B) − A`. Allocates nothing beyond the operator's reserved scratch. An operator stored as
+# fused bands does the step in one pass (`_cheb_bands!`), which on the coupled zero-pi leaf took the CPU solve
+# from 13.8 to 8.1 s and the A4500 solve from 2.98 to 2.70 s.
 function _chebyshev_step!(C::AbstractMatrix, H::KronFreeOperator, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real)
+    H.bands !== nothing && eltype(C) == eltype(H) && return _cheb_bands!(C, H.bands, B, A, 2 / e, 2c / e)
     mul!(C, H, B)
     C .= (2 / e) .* (C .- c .* B) .- A
     return C
@@ -115,14 +118,24 @@ function _svqb!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::Abst
     return W
 end
 
-# Cholesky-QR of Z against the locked columns L into W, two passes (S is scratch).
-function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::AbstractMatrix)
+# Largest ratio of the diagonal entries of a pass's Cholesky factor U accepted by Cholesky-QR. The ratio
+# bounds the condition number of the block from below. Two passes give an orthonormal block to working
+# precision while that condition number stays below about 1/√eps (CholeskyQR2, Fukaya et al. 2014), so a
+# ratio above `0.1/√eps` hands the block to SVQB.
+_cholqr_limit(::Type{R}) where {R} = R(0.1) / sqrt(eps(R))
+
+# Cholesky-QR of Z against the locked columns L into W, two passes (CholeskyQR2, S is scratch). A pass whose
+# Cholesky factorization fails or whose factor is too ill-conditioned (`_cholqr_limit`) falls back to SVQB
+# of Z, which drops and refills dependent directions. Z is left intact by the passes, so the fallback sees it.
+function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::AbstractMatrix, rng)
     _project_out!(Z, L)
+    R = real(eltype(Z))
     src = Z
     for dst in (S, W)
         F = cholesky(_host_hermitian(src' * src); check=false)
-        issuccess(F) || error("ChebyshevFilter: Cholesky-QR failed, the filtered block is numerically rank deficient; " *
-                              "use ortho=:svqb (it drops and refills dependent directions)")
+        issuccess(F) || return _svqb!(W, Z, L, S, rng)
+        d = abs.(diag(F.U))
+        (minimum(d) > 0 && maximum(d) / minimum(d) <= _cholqr_limit(R)) || return _svqb!(W, Z, L, S, rng)
         mul!(dst, src, _to_storage(src, inv(F.U)))
         src = dst
     end
@@ -131,7 +144,7 @@ function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::Ab
 end
 
 _orthonormalize!(s::ChebyshevFilter, W, Z, L, S, rng) =
-    s.ortho === :svqb ? _svqb!(W, Z, L, S, rng) : _cholqr!(W, Z, L, S)
+    s.ortho === :svqb ? _svqb!(W, Z, L, S, rng) : _cholqr!(W, Z, L, S, rng)
 
 # Rayleigh–Ritz on the orthonormal block W with HW = H W: the Ritz vectors and their images written
 # into Xa and HXa (which must not alias W, HW); returns the ascending Ritz values (host).
@@ -154,7 +167,13 @@ end
 # most, and the asymptotic rate of the m-th is T_p(x(λ_{nb+1})) / T_p(x(λ_m)), set by the whole block.
 # A cut at θ_{m+1} (with or without a margin) took 2–3 times the iterations on the zero-pi leaf, since
 # it leaves the extra columns in the damped interval, where they carry no convergence.
-_chebyshev_cut(θ::AbstractVector, m::Int, λmax::Real) = θ[end]
+# A block that reaches the top of the spectrum (nb close to N, the bound exact) can hold Ritz values at λ_max
+# up to round-off, on either side of it. Those columns are already the top eigenvectors, so the cut is the
+# largest Ritz value clearly below λ_max, and the filter leaves the top columns unamplified (T_d(1) = 1).
+function _chebyshev_cut(θ::AbstractVector, m::Int, λmax::Real)
+    k = findlast(<(λmax - 1000 * eps(typeof(λmax)) * max(abs(λmax), one(λmax))), θ)
+    return k === nothing ? θ[end] : θ[k]
+end
 
 # The degree applied in one iteration: `degree`, lowered so that the filter amplifies the lowest Ritz
 # value θ_1 (minimum over the block, locked columns included) at most 1/√eps over the cut, |T_d(x(θ_1))| = cosh(d acosh|x(θ_1)|) ≤ 1/√eps.

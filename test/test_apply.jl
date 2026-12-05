@@ -600,3 +600,40 @@ end
     Hw = KronFreeOperator(dims, tw)
     @test Hw.bands === nothing && Hw * x ≈ real(refof(tw, 0)) * x
 end
+
+@testset "host band loop: threaded splits and the fused Chebyshev step" begin
+    using KronFreeCircuits: _host_bands_range!, _cheb_bands!
+    rng = MersenneTwister(72)
+    dims = [40, 30, 6]                                       # big enough for the threaded path
+    n = prod(dims)
+    terms = [AxisTerm(0.7, [(1, BandedOp(40, [-2, -1, 1, 2], [randn(rng, 40) for _ in 1:4]))]),
+             AxisTerm(-1.1, [(2, ShiftOp(30, 1, 1.0)), (3, DiagonalOp(randn(rng, 6)))]),
+             AxisTerm(-1.1, [(2, ShiftOp(30, -1, 1.0)), (3, DiagonalOp(randn(rng, 6)))]),
+             AxisTerm(0.3, [(3, BandedOp(6, [-1, 1], [randn(rng, 6), randn(rng, 6)]))])]
+    H = KronFreeOperator(dims, terms; constant=0.2, block_capacity=40)
+    @test H.bands !== nothing
+    ref = Matrix(KronFreeOperator(dims, terms; constant=0.2, block_capacity=40))
+    @test ref ≈ real(kron_reference(dims, [(t.coeff, [(a, dense(op)) for (a, op) in t.factors]) for t in terms]) + 0.2I)
+    for w in (1, 2, 3, 37)                                   # fewer columns than tasks splits rows, more splits columns
+        X = randn(rng, n, w)
+        @test mul!(fill(NaN, n, w), H, X) ≈ ref * X
+        A = randn(rng, n, w); C = fill(NaN, n, w)
+        α, β = 0.37, 1.9
+        _cheb_bands!(C, H.bands, X, A, α, β)
+        @test C ≈ α .* (ref * X) .- β .* X .- A
+        # any row split gives the same result, including pieces that hold only edge rows
+        Y = fill(NaN, n, w)
+        for rows in (1:1, 2:5, 6:n-3, n-2:n)
+            _host_bands_range!(Y, X, H.bands.W, H.bands.offsets, false, false, nothing, rows, 1:w)
+        end
+        @test Y ≈ ref * X
+    end
+    # the fused step inside the filter matches the two-pass recurrence: the same operator with an identity
+    # dense factor (constant lowered to match) keeps the factored application
+    Hd = KronFreeOperator(dims, [terms; AxisTerm(1.0, [(3, DenseOp(Matrix(1.0I, 6, 6)))])]; constant=-0.8, block_capacity=40)
+    @test Hd.bands === nothing && Matrix(Hd) ≈ ref
+    X = randn(rng, n, 5)
+    Zf = KronFreeCircuits._chebyshev_filter!(similar(X), similar(X), similar(X), H, X, 2.0, 9.0, 12, 5)
+    Zd = KronFreeCircuits._chebyshev_filter!(similar(X), similar(X), similar(X), Hd, X, 2.0, 9.0, 12, 5)
+    @test Zf ≈ Zd
+end

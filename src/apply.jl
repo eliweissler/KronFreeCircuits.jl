@@ -478,15 +478,113 @@ end
     end
 end
 
+# The Chebyshev step fused into the band kernel, C[i, c] = α Σ_b W[i, b] B[i + o_b, c] − β B[i, c] − A[i, c],
+# so B, A and C are each read or written once per step instead of twice.
+@kernel function _bands_cheb_kernel!(C, @Const(B), @Const(A), @Const(W), offsets, cc, α, β)
+    i, g = @index(Global, NTuple)
+    n = size(C, 1)
+    w = ntuple(b -> @inbounds(W[i, b]), Val(length(offsets)))
+    c0 = (g - 1) * cc
+    @inbounds for c in c0+1:min(c0 + cc, size(C, 2))
+        acc = zero(eltype(C))
+        for b in 1:length(offsets)
+            j = i + offsets[b]
+            if 1 <= j <= n
+                acc += w[b] * B[j, c]
+            end
+        end
+        C[i, c] = α * acc - β * B[i, c] - A[i, c]
+    end
+end
+
+# Most threads the host band loop uses. The loop is memory-bound, and on the 8-core benchmark desktop the
+# fused Chebyshev filter ran 21.6, 12.2, 8.7 and 8.1 s on 1, 2, 4 and 8 threads, so threads past 4 add
+# little there and are better left to other nodes.
+const _HOST_BAND_THREADS = 4
+
+# Host band loop over rows `rows` of columns `cols`: Y = Σ_b W[:, b] X[· + o_b], or with `A` given the fused
+# Chebyshev step Y = α Σ_b W[:, b] X[· + o_b] − β X − A. Rows whose sources can leave the vector are
+# bounds-checked, the interior ones are not and vectorize.
+function _host_bands_range!(Y, X, W, offsets::NTuple{NB,Int}, α, β, A, rows, cols) where {NB}
+    n = size(X, 1)
+    lo = max(first(rows), 1 - minimum(offsets))
+    hi = min(last(rows), n - maximum(offsets))
+    @inbounds for c in cols
+        for i in Iterators.flatten((first(rows):min(lo - 1, last(rows)), max(hi + 1, lo, first(rows)):last(rows)))
+            acc = zero(eltype(Y))
+            for b in 1:NB
+                j = i + offsets[b]
+                1 <= j <= n && (acc += W[i, b] * X[j, c])
+            end
+            Y[i, c] = A === nothing ? acc : α * acc - β * X[i, c] - A[i, c]
+        end
+        if A === nothing
+            @simd for i in lo:hi
+                acc = zero(eltype(Y))
+                for b in 1:NB
+                    acc += W[i, b] * X[i + offsets[b], c]
+                end
+                Y[i, c] = acc
+            end
+        else
+            @simd for i in lo:hi
+                acc = zero(eltype(Y))
+                for b in 1:NB
+                    acc += W[i, b] * X[i + offsets[b], c]
+                end
+                Y[i, c] = α * acc - β * X[i, c] - A[i, c]
+            end
+        end
+    end
+    return Y
+end
+
+# The host band loop on up to `_HOST_BAND_THREADS` tasks, split over columns (each task streams whole
+# contiguous columns) or over rows when there are fewer columns than tasks.
+function _host_bands!(Y, X, W, offsets, α, β, A)
+    n, nc = size(X)
+    nt = min(Threads.nthreads(), _HOST_BAND_THREADS)
+    if nt == 1 || n * nc < 4096
+        return _host_bands_range!(Y, X, W, offsets, α, β, A, 1:n, 1:nc)
+    end
+    if nc >= nt
+        chunks = [(1:n, r) for r in Iterators.partition(1:nc, cld(nc, nt))]
+    else
+        chunks = [(r, 1:nc) for r in Iterators.partition(1:n, cld(n, nt))]
+    end
+    @sync for (rows, cols) in chunks
+        Threads.@spawn _host_bands_range!(Y, X, W, offsets, α, β, A, rows, cols)
+    end
+    return Y
+end
+
 function _apply_bands!(y::AbstractVecOrMat, bands, x::AbstractVecOrMat)
     isempty(y) && return y
     n = size(x, 1)
     Y, X = reshape(y, n, :), reshape(x, n, :)
     backend = get_backend(y)
+    if backend isa KernelAbstractions.CPU
+        _host_bands!(Y, X, bands.W, bands.offsets, false, false, nothing)
+        return y
+    end
     _bands_kernel!(backend, (256, 1))(Y, X, bands.W, bands.offsets, _BAND_COLUMNS;
                                       ndrange=(n, cld(size(X, 2), _BAND_COLUMNS)))
     KernelAbstractions.synchronize(backend)
     return y
+end
+
+# The fused Chebyshev step on the bands, on the host loop or the device kernel.
+function _cheb_bands!(C::AbstractMatrix, bands, B::AbstractMatrix, A::AbstractMatrix, α, β)
+    isempty(C) && return C
+    backend = get_backend(C)
+    T = eltype(C)
+    if backend isa KernelAbstractions.CPU
+        return _host_bands!(C, B, bands.W, bands.offsets, T(α), T(β), A)
+    end
+    _bands_cheb_kernel!(backend, (256, 1))(C, B, A, bands.W, bands.offsets, _BAND_COLUMNS, T(α), T(β);
+                                           ndrange=(size(C, 1), cld(size(C, 2), _BAND_COLUMNS)))
+    KernelAbstractions.synchronize(backend)
+    return C
 end
 
 # `mul!` for a real operator and complex vectors: `H` applied to `real(x)` and `imag(x)` through real

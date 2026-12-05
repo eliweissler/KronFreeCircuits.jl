@@ -767,7 +767,7 @@ end
     t_auto = Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; keep=lowest(6))]; keep=lowest(6))
     t_dense = Node([Node([:phi_1 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6)), Node([:phi_2 => ChargeBasis(8)]; solver=Dense(), keep=lowest(6))]; solver=Dense(), keep=lowest(6))
     @test energies(materialize(t_auto, spec, θ)) == energies(materialize(t_dense, spec, θ))
-    @test_throws ArgumentError materialize(Node([:theta => ChargeBasis(15), :phi => PhaseGrid(-6π, 6π, 301; order=8)]; compute=0, keep=lowest(10)), load_spec(fixture("zero_pi.json")), zero_pi_params())   # Auto → ShiftInvert needs compute > 0
+    @test_throws ArgumentError materialize(Node([:theta => ChargeBasis(15), :phi => PhaseGrid(-6π, 6π, 301; order=8)]; compute=0, keep=lowest(10)), load_spec(fixture("zero_pi.json")), zero_pi_params())   # Auto → ChebyshevFilter needs compute > 0
 end
 
 @testset "Auto above the cutoff: a branch resolves to LOBPCG, and operator(sys) is built for it" begin

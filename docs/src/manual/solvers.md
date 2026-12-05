@@ -9,8 +9,7 @@ To write your own, see [Extending](@ref).
 `Auto(; dense_cutoff=1000, on=Array)` resolves to one of four solvers.
 
 - `Dense()` for a node of at most `dense_cutoff` product states, or when `0 < compute` and the dimension is below `3 compute + 5`, where the block solvers are unreliable.
-- `ShiftInvert()` for a larger leaf on `Array` storage.
-- `ChebyshevFilter(on=on)` for a larger leaf on device storage.
+- `ChebyshevFilter(on=on)` for a larger leaf, on the host or a device.
 - `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` for a larger branch.
 
 `compute = 0` (all eigenpairs) needs a node whose solver is, or resolves to, `Dense`.
@@ -20,13 +19,13 @@ To write your own, see [Extending](@ref).
 **`Dense()`** diagonalizes the full product-space matrix.
 It warns above about 10 000 states.
 
-**`ShiftInvert()`** is the CPU leaf solver.
+**`ShiftInvert()`** is the certified CPU leaf solver.
 It runs Lanczos on `(H − σI)⁻¹`, with a sparse Cholesky factorization and `σ` below the spectrum.
 It works in the operator's element type, so a real node factors a real matrix (see [Real arithmetic](real_arithmetic.md)).
 By default, inertia counts certify that no state was missed, including copies of a degenerate level.
 It can also slice the spectrum across threads.
 
-**`ChebyshevFilter(; on=Array)`** is the GPU leaf solver (it also runs on the host).
+**`ChebyshevFilter(; on=Array)`** is the default leaf solver, on the host or a GPU.
 It uses Chebyshev-filtered subspace iteration, seeded from the separable part's lowest product states plus noise and guard columns.
 It has no completeness certificate.
 Keep `tol ≤ 1e-6` and the default `extra`, and use `ShiftInvert()` or `Dense()` when a missed state would matter.
@@ -47,8 +46,8 @@ It needs no tuning, but it has no warm start and does not resolve exactly degene
 | node | solver |
 |:-----|:-------|
 | up to about 10 000 states, or all eigenpairs wanted | `Dense()` |
-| a large, stiff leaf on the CPU | `ShiftInvert()` |
-| a large leaf on a GPU | `ChebyshevFilter(on=CuArray)` |
+| a large leaf, on the CPU or a GPU | `ChebyshevFilter()` or `ChebyshevFilter(on=CuArray)` |
+| a large leaf where a missed state would matter, or a very fine phase grid | `ShiftInvert()` |
 | a branch (a leaf only with a warm start) | `LOBPCG()` |
 | a few states, when neither leaf solver fits | `Lanczos()` |
 

@@ -488,6 +488,7 @@ _trap_coupling(e) = sqrt(((101 - 2e)^2 - 1) / 4)
     end
     # a block one short of the space (nb = N − 1) with a degenerate top level: the guard columns stay below
     # the top column, which sets λ_cut, so the iteration converges (no LAPACK failure, no maxiter error)
+    # (here the bound is exact, so a top Ritz value at 9 can round above λ_max = 9, and the cut skips it)
     Hd = KronFreeCircuits.KronFreeOperator([10], [AxisTerm(1.0, [(1, DiagonalOp([0.0:7..., 9, 9]))])])
     for extra in (4, 3)
         E, V = solve(ChebyshevFilter(extra=extra), Hd, 5)
@@ -620,7 +621,7 @@ end
     @test last(its) >= 1
 end
 
-using KronFreeCircuits: _svqb!, _not_done_reason
+using KronFreeCircuits: _svqb!, _cholqr!, _not_done_reason
 
 @testset "ChebyshevFilter: SVQB drop and refill against locked columns; Cholesky-QR; applied degree" begin
     rng = MersenneTwister(92)
@@ -640,6 +641,14 @@ using KronFreeCircuits: _svqb!, _not_done_reason
     Zw = randn(rng, ComplexF64, N, N - 3)
     err = try _svqb!(similar(Zw), Zw, L, similar(Zw), rng); nothing catch e; e end
     @test err isa ErrorException && occursin("refill", err.msg)
+    # Cholesky-QR hands a rank-deficient or ill-conditioned block to SVQB instead of raising
+    Zr = randn(rng, ComplexF64, N, 6); Zr[:, 4] .= Zr[:, 1] .+ 1e-14 .* randn(rng, ComplexF64, N)
+    W = _cholqr!(similar(Zr), copy(Zr), L, similar(Zr), rng)
+    @test norm(W' * W - I) < 1e-10 && norm(L' * W) < 1e-10
+    Zg = randn(rng, ComplexF64, N, 6)                         # well conditioned: plain CholeskyQR2 spans Zg
+    W = _cholqr!(similar(Zg), copy(Zg), L, similar(Zg), rng)
+    P = Zg - L * (L' * Zg)
+    @test norm(W' * W - I) < 1e-12 && norm(P - W * (W' * P)) < 1e-10 * norm(P)
     # Cholesky-QR end to end; the narrow three-oscillator spectrum lowers the applied degree (the cap).
     H = three_oscillators(6)
     Ed, Vd = solve(Dense(), H, 0)

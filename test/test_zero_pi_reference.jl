@@ -53,7 +53,7 @@ end
         sys = @test_logs (:warn, r"PhaseGrid on mode :phi") materialize(leaf, spec_zp, θ)
         @test energies(sys) ≈ ref.energies atol=5e-4
         @test port(sys, :theta, nport()) ≈ port(sys, :theta, nport())'
-        small = Node([:theta => ChargeBasis(8), :phi => PhaseGrid(-6π, 6π, 151)]; solver=Dense(), keep=lowest(8))   # explicit: the default Auto() is ShiftInvert here
+        small = Node([:theta => ChargeBasis(8), :phi => PhaseGrid(-6π, 6π, 151)]; solver=Dense(), keep=lowest(8))   # explicit: the default Auto() is ChebyshevFilter here
         smalll = Node([:theta => ChargeBasis(8), :phi => PhaseGrid(-6π, 6π, 151)]; solver=Lanczos(), compute=8, keep=lowest(8))
         Ed = energies(@test_logs (:warn, r"PhaseGrid") materialize(small, spec_zp, θ))
         El = energies(@test_logs (:warn, r"PhaseGrid") materialize(smalll, spec_zp, θ))

@@ -554,7 +554,7 @@ function resolve(a::Auto, info)
     # A request for 0 < m pairs that the block solvers cannot serve (they need N ≥ 3m + 5) resolves to Dense; `compute == 0`
     # (all pairs, m == N) keeps its own error below, so that a large node asking for everything stays explicit.
     get(info, :compute, info.m) != 0 && N < 3 * info.m + 5 && return Dense()
-    info.isleaf && return a.on === Array ? ShiftInvert() : ChebyshevFilter(on=a.on)
+    info.isleaf && return ChebyshevFilter(on=a.on)
     return LOBPCG(preconditioner=:ritz, seed=:product, on=a.on)
 end
 
@@ -768,7 +768,7 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
     _dense_too_large(solver, prod(dims)) &&
         @warn("Dense node on modes $(modes(node)) has product dimension $(prod(dims)) > $_DENSE_WARN_DIM; " *
               (all(c -> c isa Basis, children) ?
-                   "this is a leaf: ShiftInvert() on the CPU or ChebyshevFilter(on=CuArray) on a GPU (or Auto()) is advised; see the Solvers page of the documentation" :
+                   "this is a leaf: ChebyshevFilter() (or Auto()) or the certified ShiftInvert() is advised; see the Solvers page of the documentation" :
                    "this is a branch: LOBPCG (or Auto()) is advised"), _id=(:kronfree_dense_large, objectid(node)), maxlog=1)
     # A retaining Dense node computes its whole spectrum, and its selection sees the lowest `m` pairs as before.
     m = _compute_count(node, dims)
