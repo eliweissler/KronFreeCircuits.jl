@@ -162,11 +162,15 @@ end
     λ1 = 2 - 2cos(π / (n + 1))
     @test _gershgorin_lower(A) ≤ λ1
     @test _gershgorin_lower(A) == 0.0
-    # σ₀ = E_min − 1 lies above λ1, and the first retry at E_min − 4 lies below it
-    F, σ, ischol = @test_logs min_level=Warn _auto_factor(A, λ1 + 1.5, 1.0)
+    # σ₀ = E_min − 1 lies above λ1, and the first retry at E_min − 4 lies below it (on 100 A, where it stays above
+    # the Gershgorin shift g − 1 = −1)
+    F, σ, ischol = @test_logs min_level=Warn _auto_factor(100A, 100λ1 + 1.5, 1.0)
     @test ischol && F isa SparseArrays.CHOLMOD.Factor
-    @test σ ≈ λ1 + 1.5 - 4 && σ < λ1
-    # E_min so far above λ1 that every 4^r retry fails: only the Gershgorin shift g − margin factors
+    @test σ ≈ 100λ1 + 1.5 - 4 && σ < 100λ1
+    # on A itself E_min − 4 lies below the Gershgorin shift, which is tried in its place
+    F, σ, ischol = @test_logs min_level=Warn _auto_factor(A, λ1 + 1.5, 1.0)
+    @test ischol && σ == _gershgorin_lower(A) - 1.0
+    # E_min so far above λ1 that every 4^r step above the Gershgorin shift fails: only g − margin factors
     F, σ, ischol = @test_logs min_level=Warn _auto_factor(A, λ1 + 1000, 1.0)
     @test ischol && F isa SparseArrays.CHOLMOD.Factor
     @test σ == _gershgorin_lower(A) - 1.0 && σ < λ1
@@ -193,7 +197,7 @@ end
     # the seed with the largest overshoot of seeds 1:20, so the test does not hang on one RNG stream
     gaps = map(1:20) do seed
         Random.seed!(seed)
-        _lowest_estimate(As, 1) - Ed[1]
+        _lowest_estimate(As) - Ed[1]
     end
     seed = argmax(gaps)
     gaps[seed] > 1e-8 || error("no seed in 1:20 makes the short estimate overshoot λ1 (largest gap $(gaps[seed])); " *

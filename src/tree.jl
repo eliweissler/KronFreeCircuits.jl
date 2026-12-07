@@ -105,12 +105,13 @@ lowest states.
   solve, `Dense` included, leaves residuals of a few `eps·‖H‖`, and `‖H‖` grows like `1/h²` on a phase
   grid and like `ncut²` in a charge basis (7e5 on a 4000-point fluxonium grid, 1.6e7 at `ChargeBasis(2000)`
   with `E_C = 1`).
-- `shift=:auto` puts `σ = E_min − shift_margin` below a short Lanczos estimate `E_min` of the
-  lowest eigenvalue, so `H − σI` is positive definite and is factored by sparse Cholesky. If the
-  estimate overshoots by more than `shift_margin` and the Cholesky fails, it is retried at
-  `E_min − shift_margin·4^r` for `r = 1, 2, 3`, then at the Gershgorin lower bound of `H` minus
-  `shift_margin` (a debug message names the shift that worked). Only if every retry fails does the
-  solve fall back to LU, with a warning.
+- `shift=:auto` puts `σ = E_min − shift_margin` below `E_min`, the Ritz value of one unrestarted
+  30-step Lanczos run, so `H − σI` is positive definite and is factored by sparse Cholesky. The Ritz
+  value never lies below the lowest eigenvalue but can lie far above it on a stiff leaf. When the
+  Cholesky fails it is retried at `E_min − shift_margin·4^r` for `r = 1, 2, …` down to the Gershgorin
+  lower bound of `H` minus `shift_margin`, where it always succeeds (a debug message names the shift
+  that worked). Only a numerical breakdown of every Cholesky makes the solve fall back to LU, with a
+  warning.
   A number is used as `σ` itself. A shift at or above the estimate is interior, `H − σI` is factored
   by LU, and the `m` eigenvalues nearest `σ` are returned.
 - `shift_margin` is the distance of the automatic shift below the estimate, in the Hamiltonian's

@@ -4,8 +4,8 @@
 # by one step of block inverse iteration, checks the true residuals against the package operator, and certifies the
 # count of the lowest states by Sylvester inertia.
 
-# The tolerance of the short Lanczos estimate of the lowest eigenvalue that places the automatic shift.
-const _EMIN_TOL = 1e-6
+# The Krylov dimension of the one Lanczos run that estimates the lowest eigenvalue for the automatic shift.
+const _EMIN_KRYLOVDIM = 30
 
 # A Hermitian operator applied by `f`, as the matrix LinearSolve's KrylovKit backend iterates on: (H − σI)⁻¹ through
 # its factorization, or H itself. The factorization is shared with the polish and the certificate, so LinearSolve's own
@@ -34,11 +34,16 @@ function _krylov_eigen(A::AbstractMatrix, howmany::Int, target; tol::Real, krylo
     return sol.u, sol.vectors, min(sol.stats.converged, length(sol.u))
 end
 
-# A Ritz value of the lowest eigenvalue of `A` (an upper bound on it, converged or not), from a short Lanczos run.
-function _lowest_estimate(A::AbstractMatrix, maxiter::Int)
-    vals, _, _ = _krylov_eigen(_HermitianOp(x -> A * x, size(A, 1), eltype(A)), 1,
-                               LinearSolve.EigenvalueTarget.SmallestRealPart; tol=_EMIN_TOL,
-                               krylovdim=30, maxiter=maxiter)
+# A Ritz value of the lowest eigenvalue of `A`, an upper bound on it, from one Lanczos run of `_EMIN_KRYLOVDIM` steps
+# with no restart. On a stiff leaf (‖H‖ like 1/h² on a grid, ncut² in a charge basis) restarted Lanczos needs hundreds
+# of runs to converge the lowest end, costing far more than the shift-invert solve itself, while `_auto_factor` only
+# needs a point to start its descent from: the Ritz value never lies below λ₁, and the Cholesky ladder finds a shift
+# below λ₁ in a few cheap tries.
+function _lowest_estimate(A::AbstractMatrix)
+    n = size(A, 1)
+    vals, _, _ = _krylov_eigen(_HermitianOp(x -> A * x, n, eltype(A)), 1,
+                               LinearSolve.EigenvalueTarget.SmallestRealPart; tol=0.0,
+                               krylovdim=min(n, _EMIN_KRYLOVDIM), maxiter=1)
     return real(first(vals))
 end
 
@@ -75,25 +80,29 @@ function _gershgorin_lower(A::SparseMatrixCSC)
     return minimum(g)
 end
 
-# The automatic shift's factorization: Cholesky of A − σI at σ = Emin − margin, retried at Emin − margin·4^r
-# (r = 1, 2, 3) and then at the Gershgorin shift g − margin when the estimate Emin overshoots the lowest eigenvalue
-# by more than the margin; LU at σ = Emin − margin only if every Cholesky fails. Returns `(F, σ, ischol)`.
+# The automatic shift's factorization: Cholesky of A − σI at σ = Emin − margin·4^r for r = 0, 1, 2, … (Cholesky
+# succeeds exactly when σ lies below λ₁, and the estimate Emin can overshoot λ₁ by orders of magnitude on a stiff
+# leaf), down to the Gershgorin shift g − margin, below which A − σI is positive definite. LU at σ = Emin − margin
+# only if every Cholesky fails, which needs a numerical breakdown. Returns `(F, σ, ischol)`.
 function _auto_factor(A::SparseMatrixCSC, Emin::Real, margin::Real)
-    σ0 = Emin - margin
-    F, ischol = _factor_shifted(A, σ0, false; fallback=false)
-    ischol && return F, σ0, true
-    # A retry can land just below λ₁, where H − σI is ill-conditioned yet still Cholesky-factorable; the
+    g = _gershgorin_lower(A) - margin
+    σs = Float64[]
+    while (σ = Emin - margin * 4.0^length(σs)) > g
+        push!(σs, σ)
+    end
+    push!(σs, g)
+    # A step can land just below λ₁, where H − σI is ill-conditioned yet still Cholesky-factorable; the
     # true-residual check catches a Lanczos failure there.
-    for σ in [Emin .- margin .* 4.0 .^ (1:3); _gershgorin_lower(A) - margin]
+    for (i, σ) in enumerate(σs)
         F, ischol = _factor_shifted(A, σ, false; fallback=false)
         if ischol
-            @debug "ShiftInvert: H − σI was not positive definite at the automatic shift σ = $σ0 (E_min = $Emin); " *
-                   "retried Cholesky at σ = $σ"
+            i > 1 && @debug "ShiftInvert: H − σI was not positive definite at σ = $(σs[1]) (E_min = $Emin); " *
+                            "retried Cholesky down to σ = $σ ($(i - 1) failed)"
             return F, σ, true
         end
     end
-    F, _ = _factor_shifted(A, σ0, false)
-    return F, σ0, false
+    F, _ = _factor_shifted(A, σs[1], false)
+    return F, σs[1], false
 end
 
 # The number of eigenvalues of A below τ: the negative entries of D in the LDLᵀ factorization of
@@ -178,7 +187,7 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     @debug(eltype(H) <: Real ? "ShiftInvert: real arithmetic (the operator is real)" :
                                "ShiftInvert: complex arithmetic (the operator is complex)")
 
-    Emin = _lowest_estimate(A, s.maxiter)
+    Emin = _lowest_estimate(A)
     if s.shift === :auto
         F, σ, ischol = _auto_factor(A, Emin, s.shift_margin)
     else
