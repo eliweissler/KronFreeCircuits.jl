@@ -554,6 +554,9 @@ function resolve(a::Auto, info)
     # A request for 0 < m pairs that the block solvers cannot serve (they need N ≥ 3m + 5) resolves to Dense; `compute == 0`
     # (all pairs, m == N) keeps its own error below, so that a large node asking for everything stays explicit.
     get(info, :compute, info.m) != 0 && N < 3 * info.m + 5 && return Dense()
+    # A single-mode leaf is banded, so its shifted factorization costs milliseconds, and ShiftInvert on the host beats
+    # every device solver measured there. It runs on the host whatever `on` is, and the parent copies its result over.
+    info.isleaf && length(info.dims) == 1 && return ShiftInvert()
     info.isleaf && return ChebyshevFilter(on=a.on)
     return LOBPCG(preconditioner=:ritz, seed=:product, on=a.on)
 end

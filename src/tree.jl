@@ -362,7 +362,11 @@ the node's kind, product dimension and storage.
 - `Dense()` when the product dimension `N` is at most `dense_cutoff`, or when `0 < compute` and `N < 3 compute + 5`,
   where the block solvers are unreliable (a node whose children kept their states by an energy window can be small
   without notice).
-- Otherwise, at a leaf (all children bases), `ChebyshevFilter(on=on)`, on the host or a device. On the coupled
+- Otherwise, at a single-mode leaf (one basis child), `ShiftInvert()` on the host, whatever `on` is. Its matrix is
+  banded, so the shifted factorization takes milliseconds, and on fluxonium grids and transmon charge bases up to
+  16 000 states it took 0.1 to 0.5 s with its inertia certificate, against 0.1 to 0.5 s for `ChebyshevFilter` on an
+  A4500 GPU with no certificate. The parent copies the kept result onto its own storage.
+- Otherwise, at a coupled leaf (two or more basis children), `ChebyshevFilter(on=on)`, on the host or a device. On the coupled
   zero-pi leaf (54 300 states, lowest 300) it took 8.1 s on 8 CPU threads against 22 s for `ShiftInvert()`. Pass
   `ShiftInvert()` explicitly on the CPU when the inertia certificate matters, or on a fine phase grid where
   Chebyshev's residuals stall (see [`ChebyshevFilter`](@ref)).
@@ -424,7 +428,7 @@ subsystem). A node's product basis has one axis per child.
 
 - `solver` is `Auto()` (the default), `Dense()`, `Lanczos()`, `LOBPCG()`, `ShiftInvert()` (a leaf on the CPU) or `ChebyshevFilter()`.
   [`Auto`](@ref) resolves at materialization to `Dense()` up to 1000 product states (its `dense_cutoff`). Above that it picks
-  `ChebyshevFilter(on=on)` at a leaf and `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` at a branch. An `LOBPCG` node starts from the previous
+  `ShiftInvert()` on the host at a single-mode leaf, `ChebyshevFilter(on=on)` at a coupled leaf and `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` at a branch. An `LOBPCG` node starts from the previous
   solution's kept vectors when `materialize` is given `previous` (see [`materialize`](@ref)).
 - `compute` is how many of the lowest eigenpairs the solver returns. `0` means all (only valid with
   `Dense`, or with `Auto()` on a node that resolves to `Dense`). `Dense` builds the full matrix whatever `compute` is, and uses it only to return
