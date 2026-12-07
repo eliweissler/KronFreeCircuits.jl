@@ -602,7 +602,52 @@ function _node_operator(node::Node, solver::Solver, children, terms::Vector{Term
     m = _compute_count(node, dims)
     capacity = solver isa LOBPCG ? m + solver.guard :
                solver isa ChebyshevFilter ? min(m + solver.extra, prod(dims)) : 1
-    return KronFreeOperator(dims, axisterms; constant=constant, block_capacity=capacity, on=storage(solver))
+    H = KronFreeOperator(dims, axisterms; constant=constant, block_capacity=capacity, on=storage(solver))
+    all(c -> c isa Basis, children) &&
+        (H.lowerbound[] = () -> _leaf_lower_bound(node, children, terms, θ, Base.real(constant), dims))
+    return H
+end
+
+# A lower bound on the lowest eigenvalue of a leaf's Hamiltonian H = K + V, with K the charge terms (every port `n` or
+# `n²`) and V the rest and the constant: λ₁(H) ≥ λ_min(K) + λ_min(V) (Weyl). K is the charge polynomial
+# q(n) = nᵀCn + bᵀn on the leaf's modes, and λ_min(K) ≥ min over real n of q = −bᵀC⁻¹b/4 when each basis's `n²` is at
+# least the square of its `n` (equal in a charge basis, a compression of n² in a Fock basis, and the more accurate
+# stencil on a phase grid), so that K ≥ q(N) for the commuting charges N. λ_min(V) is bounded by the Gershgorin bound
+# of its assembled matrix, its classical minimum where V is diagonal (a phase grid) and −E_J for one cosine in a charge
+# basis. `nothing` when K is not such a polynomial (a complex coefficient, or C not positive definite on the axes b
+# touches). The automatic shift of `ShiftInvert` starts below it, and falls back to its descent where it is not a bound.
+function _leaf_lower_bound(node::Node, children, terms::Vector{Term}, θ::NamedTuple, constant::Real, dims::Vector{Int})
+    d = length(dims)
+    C = zeros(d, d); b = zeros(d)
+    pot = AxisTerm[]
+    for t in terms
+        ops = _axis_ops(node, children, _factor_key(t))
+        c = t.coeff(θ)
+        if !isempty(t.factors) && all(f -> f.port.kind in (:n, :n2), t.factors)
+            abs(imag(c)) <= 1e-12 * max(1, abs(c)) || return nothing
+            c = Base.real(c)
+            kinds = [only(Ka)[2].kind for (_, _, Ka) in ops]
+            axes = [a for (a, _, _) in ops]
+            if kinds == [:n2]
+                C[axes[1], axes[1]] += c
+            elseif kinds == [:n, :n]
+                C[axes[1], axes[2]] += c / 2; C[axes[2], axes[1]] += c / 2
+            elseif kinds == [:n]
+                b[axes[1]] += c
+            else
+                return nothing
+            end
+        else
+            push!(pot, AxisTerm(ComplexF64(c), Tuple{Int,LocalOp}[(a, op) for (a, op, _) in ops]))
+        end
+    end
+    act = [a for a in 1:d if C[a, a] > 0]
+    all(a -> iszero(b[a]) && all(iszero, C[a, :]), setdiff(1:d, act)) || return nothing
+    F = cholesky(Symmetric(C[act, act]); check=false)
+    issuccess(F) || return nothing
+    qmin = -dot(b[act], F \ b[act]) / 4
+    V = KronFreeOperator(dims, pot; constant=ComplexF64(constant))
+    return qmin + _gershgorin_lower(sparse(V))
 end
 
 # The real terms of a real node: each routed term's expansion of `Re(c ⊗ O)` (`_real_expansion`) on its operators, one

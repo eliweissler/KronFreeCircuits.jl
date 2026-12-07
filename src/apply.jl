@@ -220,9 +220,20 @@ mutable struct KronFreeOperator{V<:AbstractVector,B<:AbstractArray}
     sparse::Base.RefValue{Any}                 # `sparse(H)`
     gershgorin::Base.RefValue{Any}             # `gershgorin_bound(H)`
     separable::Base.RefValue{Any}              # `separable_eigenbases(H)`
+    # A lower bound on the lowest eigenvalue known from how the operator was built (`_spectral_lower_bound`), or a
+    # function computing it on first request, or `nothing` when none is known. Set by `materialize` on a leaf.
+    lowerbound::Base.RefValue{Any}
 end
 
-_empty_memos() = (Ref{Any}(nothing), Ref{Any}(nothing), Ref{Any}(nothing))
+_empty_memos() = (Ref{Any}(nothing), Ref{Any}(nothing), Ref{Any}(nothing), Ref{Any}(nothing))
+
+# The lower bound on the lowest eigenvalue of `H` recorded at construction (evaluated and memoized on first request when
+# a function was recorded), or `nothing`.
+function _spectral_lower_bound(H::KronFreeOperator)
+    b = H.lowerbound[]
+    b isa Function && (b = H.lowerbound[] = b())
+    return b
+end
 
 function KronFreeOperator(dims::AbstractVector{<:Integer}, terms::AbstractVector{<:AxisTerm};
                           constant::Number=0.0, block_capacity::Integer=1, on=Array, hermitian::Bool=true)
@@ -270,7 +281,7 @@ function _on_storage(H::KronFreeOperator, on; capacity::Integer=_block_capacity(
     shape = (H.dims..., Int(capacity))
     bands = H.bands === nothing ? nothing : (offsets=H.bands.offsets, W=adapt(on, H.bands.W))
     return KronFreeOperator(H.dims, diag, terms, similar(diag, eltype(H), shape), similar(diag, eltype(H), shape),
-                            on, H.inds, H.blockinds, H.diagterms, H.hermitian, bands, H.sparse, H.gershgorin, H.separable)
+                            on, H.inds, H.blockinds, H.diagterms, H.hermitian, bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
 end
 
 Base.size(H::KronFreeOperator) = (n = prod(H.dims); (n, n))
@@ -687,7 +698,7 @@ function with_block_capacity(H::KronFreeOperator, m::Integer)
     m >= 1 || throw(ArgumentError("with_block_capacity: m must be positive, got $m"))
     shape = (H.dims..., Int(m))
     return KronFreeOperator(H.dims, H.diag, H.terms, similar(H.buf1, shape), similar(H.buf2, shape),
-                            H.on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.bands, H.sparse, H.gershgorin, H.separable)
+                            H.on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
 end
 
 const _MATRIX_BLOCK = 256

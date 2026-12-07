@@ -47,8 +47,8 @@ function _lowest_estimate(A::AbstractMatrix)
     return real(first(vals))
 end
 
-# Cholesky of A − σI when σ lies below the estimate, falling back to LU when it is not positive
-# definite (`nothing` instead with `fallback=false`); LU always for an interior σ. Returns the factorization
+# Cholesky of A − σI, falling back to LU when it is not positive definite (`nothing` instead with
+# `fallback=false`); LU directly with `interior`. Returns the factorization
 # and whether it is a Cholesky.
 function _factor_shifted(A::SparseMatrixCSC, σ::Real, interior::Bool; fallback::Bool=true)
     if !interior
@@ -187,15 +187,20 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     @debug(eltype(H) <: Real ? "ShiftInvert: real arithmetic (the operator is real)" :
                                "ShiftInvert: complex arithmetic (the operator is complex)")
 
-    Emin = _lowest_estimate(A)
     if s.shift === :auto
+        # A leaf built by `materialize` carries a lower bound (`_leaf_lower_bound`, its classical potential minimum
+        # plus the charge polynomial's), so σ = bound − margin factors at the first try. Otherwise one Lanczos run
+        # gives an upper estimate and `_auto_factor` descends from it.
+        Emin = _spectral_lower_bound(H)
+        Emin === nothing && (Emin = _lowest_estimate(A))
         F, σ, ischol = _auto_factor(A, Emin, s.shift_margin)
     else
+        # Cholesky first (σ below the spectrum), LU when H − σI is indefinite (an interior shift).
         σ = s.shift
-        F, ischol = _factor_shifted(A, σ, σ >= Emin)
+        F, ischol = _factor_shifted(A, σ, false)
     end
     if s.shift === :auto && !ischol
-        @warn "ShiftInvert: H − σI is not positive definite at the automatic shift σ = $σ (the estimate E_min = $Emin " *
+        @warn "ShiftInvert: H − σI is not positive definite at the automatic shift σ = $σ (E_min = $Emin " *
               "is off by more than shift_margin = $(s.shift_margin)); factored by LU, so states below σ may be missed. " *
               "Increase shift_margin (the certificate, on by default, raises on a miss)"
     end

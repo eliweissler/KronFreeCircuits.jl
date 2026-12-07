@@ -213,6 +213,34 @@ end
     check_eigenpairs(H, E, V; tol=1e-9)
 end
 
+@testset "ShiftInvert: a materialized leaf carries a lower bound for the automatic shift" begin
+    using KronFreeCircuits: operator, _spectral_lower_bound, _leaf_lower_bound
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+    leaf(spec, θ, b) = operator(quiet(() -> materialize(Node([only(spec.modes).name => b]; solver=ShiftInvert(),
+                                                             compute=1, keep=lowest(1)), spec, θ)))
+    fl = load_spec(fixture("fluxonium.json")); tr = load_spec(fixture("transmon.json"))
+    cases = [(leaf(fl, (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π), PhaseGrid(-10π, 10π, 600; order=8)), 7.0),
+             (leaf(fl, (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π), FockBasis(40; phi_zpf=1.0)), Inf),
+             (leaf(tr, (E_J=20.0, E_C=1.0, n_g=0.3), ChargeBasis(60)), 7.0),       # V_min = −E_J, λ₁ − V_min ≈ ω/2
+             (leaf(tr, (E_J=1.0, E_C=1.0, n_g=0.5), ChargeBasis(60)), 2.0),        # charge polynomial at its minimum
+             (leaf(tr, (E_J=0.0, E_C=1.0, n_g=0.0), ChargeBasis(60)), 1e-12)]      # no potential: exact, λ₁ = 0
+    for (H, slack) in cases
+        L = _spectral_lower_bound(H)
+        λ1 = eigmin(Hermitian(Matrix(sparse(H))))
+        @test L isa Real && L <= λ1 + 1e-9 && λ1 - L <= slack
+        @test _spectral_lower_bound(H) === L                               # memoized
+    end
+    # an operator built directly carries none, and ShiftInvert falls back to its Lanczos estimate
+    @test _spectral_lower_bound(real_three_oscillators(4)) === nothing
+    # with the bound, the automatic shift factors at the first try: no descent
+    H = cases[1][1]
+    logs, (E, V) = Test.collect_test_logs(min_level=Base.CoreLogging.Debug) do
+        solve(ShiftInvert(), H, 5)
+    end
+    @test !any(r -> occursin("retried", string(r.message)), logs)
+    @test E ≈ eigvals(Hermitian(Matrix(sparse(H))))[1:5] atol=1e-8
+end
+
 @testset "ShiftInvert: the certificate raises on missed degenerate copies" begin
     Random.seed!(83)
     @test ShiftInvert().certify === :auto                              # decided in solve: certified unless an explicit interior shift
@@ -240,8 +268,9 @@ end
         raised += !certified_or_raises(H4, Ed, s, m)
     end
     @test raised > 0                                                   # the automatic shift misses copies on every seed
-    # an explicit interior shift with certify = true: the states nearest σ are not the lowest, and the count says so
-    err = try solve(ShiftInvert(shift=0.4, certify=true), H4, 5); nothing catch e; e end
+    # an explicit interior shift with certify = true: the states nearest σ = 1.4 (1 and 2) are not the lowest (the
+    # 4-fold 0), and the count says so whichever copies Lanczos finds
+    err = try solve(ShiftInvert(shift=1.4, certify=true), H4, 2); nothing catch e; e end
     @test err isa ErrorException && occursin("certificate", err.msg)
     # an explicit shift exactly on an eigenvalue: H − σI is singular, refused naming the shift
     err = try solve(ShiftInvert(shift=0.0), H4, 5); nothing catch e; e end
