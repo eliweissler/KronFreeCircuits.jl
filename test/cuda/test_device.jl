@@ -549,6 +549,25 @@ end
     @test energies(sr) ≈ energies(sd) atol=1e-7
 end
 
+@testset "Auto(on=CuArray): single-mode leaves solve on the host by ShiftInvert, the device root takes their result" begin
+    using KronFreeCircuits: resolve
+    quiet(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())    # grid edge warnings
+    spec = load_spec(fixture("zero_pi.json")); θ = zero_pi_params()
+    function tree(on)
+        a = Auto(on=on)
+        leaves = [Node([:theta => ChargeBasis(600)]; solver=a, compute=40, keep=lowest(40)),        # 1201 states each
+                  Node([:phi => PhaseGrid(-6π, 6π, 1201; order=6)]; solver=a, compute=40, keep=lowest(40))]
+        return Node(leaves; solver=a, compute=10, keep=lowest(10))                                     # 1600 states: LOBPCG
+    end
+    @test resolve(Auto(on=CuArray), (isleaf=true, dims=[1201], m=40)) isa ShiftInvert
+    @test resolve(Auto(on=CuArray), (isleaf=false, dims=[40, 40], m=10)).on === CuArray
+    Random.seed!(7); sh = quiet(() -> materialize(tree(Array), spec, θ))
+    Random.seed!(7); sd = quiet(() -> materialize(tree(CuArray), spec, θ))
+    @test KronFreeCircuits.operator(sd).on === CuArray
+    @test energies(sd) ≈ energies(sh) atol=1e-7
+    check_eigenpairs(KronFreeCircuits.operator(sd), energies(sd), eigenvectors(sd); tol=1e-7)
+end
+
 @testset "fused global bands on the device equal the host" begin
     rng = MersenneTwister(72)
     dims = [9, 20]

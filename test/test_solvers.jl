@@ -53,7 +53,6 @@ end
     @test E ≈ Ed[1:12] atol=1e-8
     check_eigenpairs(H, E, V; tol=1e-9)
     @test V * V' ≈ Vd[:, 1:12] * Vd[:, 1:12]' atol=1e-7
-    E2, V2 = solve(ShiftInvert(tol=1e-9, block=2), H, 12); @test E2 ≈ Ed[1:12] atol=1e-8; check_eigenpairs(H, E2, V2; tol=1e-9)
     E3, _ = solve(ShiftInvert(tol=1e-9, certify=true), H, 12); @test E3 ≈ Ed[1:12] atol=1e-8
     # the zero-pi leaf on the small grid (1313 states) against Dense, real arithmetic expected
     θ = zero_pi_params(); spec_zp = load_spec(fixture("zero_pi.json"))
@@ -66,10 +65,6 @@ end
     # a loose inner tolerance must raise, not return
     err = try solve(ShiftInvert(tol=1e-10, inner_tol=1e-4), H, 12); nothing catch e; e end
     @test err isa ErrorException && occursin("residual", err.msg)
-    @test_throws ArgumentError ShiftInvert(block=4)
-    @test_throws ArgumentError ShiftInvert(slices=0)
-    @test_throws ArgumentError ShiftInvert(slices=:many)
-    @test_throws ArgumentError ShiftInvert(slices=2, shift=1.0)            # slicing targets the lowest m
 end
 
 @testset "ShiftInvert: stiff leaves pass the true-residual check (polish step, roundoff floor)" begin
@@ -126,13 +121,7 @@ end
     @test Matrix(Hc) ≈ Matrix(Hc)'
     @test eltype(Hc) === ComplexF64
     Ed, Vd = solve(Dense(), Hc, 0)
-    for blk in (1, 2)
-        E, V = solve(ShiftInvert(tol=1e-9, block=blk, certify=true), Hc, 10)
-        @test E ≈ Ed[1:10] atol=1e-8
-        check_eigenpairs(Hc, E, V; tol=1e-9)
-        @test V * V' ≈ Vd[:, 1:10] * Vd[:, 1:10]' atol=1e-7
-    end
-    E, V = solve(ShiftInvert(tol=1e-9, slices=3), Hc, 10)                  # slicing in complex arithmetic
+    E, V = solve(ShiftInvert(tol=1e-9, certify=true), Hc, 10)
     @test E ≈ Ed[1:10] atol=1e-8
     check_eigenpairs(Hc, E, V; tol=1e-9)
     @test V * V' ≈ Vd[:, 1:10] * Vd[:, 1:10]' atol=1e-7
@@ -220,7 +209,7 @@ end
     check_eigenpairs(H, E, V; tol=1e-9)
 end
 
-@testset "ShiftInvert: the default certificate recovers degenerate levels by deflation" begin
+@testset "ShiftInvert: the certificate raises on missed degenerate copies" begin
     Random.seed!(83)
     @test ShiftInvert().certify === :auto                              # decided in solve: certified unless an explicit interior shift
     @test ShiftInvert(shift=1.0).certify === :auto
@@ -229,42 +218,27 @@ end
     H4 = KronFreeCircuits.KronFreeOperator([45], [AxisTerm(1.0, [(1, DiagonalOp(Float64[0, 0, 0, 0, 1:41...]))])])
     Ed, Vd = solve(Dense(), H4, 0)
     @test Ed[1:6] ≈ [0, 0, 0, 0, 1, 2] atol=1e-12
-    for m in (5, 2, 4)                                                 # above, inside and at the top of the level
-        E, V = solve(ShiftInvert(), H4, m)
-        @test E ≈ Ed[1:m] atol=1e-8
-        check_eigenpairs(H4, E, V; tol=1e-8)
-        m != 2 && @test V * V' ≈ Vd[:, 1:m] * Vd[:, 1:m]' atol=1e-8     # m = 2 cuts the level: no unique projector
-    end
-    E, V = solve(ShiftInvert(block=2), H4, 5)
-    @test E ≈ Ed[1:5] atol=1e-8
-    check_eigenpairs(H4, E, V; tol=1e-8)
-    # an explicit shift below the spectrum (Cholesky) is certified and recovered by default too
-    for seed in 1:5
-        Random.seed!(seed)
-        E, V = solve(ShiftInvert(shift=-1.0), H4, 5)
-        @test E ≈ Ed[1:5] atol=1e-8
-        check_eigenpairs(H4, E, V; tol=1e-8)
-    end
-    # an explicit interior shift with certify = true: a short count raises, naming both possible causes
-    errs = Exception[]
-    for seed in 1:6
-        Random.seed!(seed)
-        try
-            E, V = solve(ShiftInvert(shift=0.4, certify=true), H4, 5)
-            @test E ≈ Ed[1:5] atol=1e-8                                # certified: then it is right
-        catch e
-            push!(errs, e)
+    # The guarantee: a certified solve returns the right lowest states or raises. Restarted Lanczos sometimes picks
+    # up the other copies through rounding (seen with σ = −1), and the count then agrees.
+    certified_or_raises(H, Ed, s, m) = begin
+        r = try solve(s, H, m) catch e; e end
+        if r isa Exception
+            @test r isa ErrorException && occursin("certificate", r.msg)
+            return false
         end
+        @test r[1] ≈ Ed[1:m] atol=1e-8
+        check_eigenpairs(H, r[1], r[2]; tol=1e-8)
+        return true
     end
-    @test !isempty(errs)
-    @test all(e -> e isa ErrorException && occursin("certificate", e.msg) && occursin("nearest σ", e.msg) &&
-                   occursin("degenerate level", e.msg) && occursin("try block = 2", e.msg), errs)
-    errs2 = Exception[]
-    for seed in 1:6
+    raised = 0
+    for m in (5, 2), s in (ShiftInvert(), ShiftInvert(shift=-1.0)), seed in 1:3   # automatic, and explicit below the spectrum
         Random.seed!(seed)
-        try solve(ShiftInvert(shift=0.4, certify=true, block=2), H4, 5) catch e; push!(errs2, e) end
+        raised += !certified_or_raises(H4, Ed, s, m)
     end
-    @test all(e -> e isa ErrorException && !occursin("try block = 2", e.msg), errs2)      # no hint to use what is in use
+    @test raised > 0                                                   # the automatic shift misses copies on every seed
+    # an explicit interior shift with certify = true: the states nearest σ are not the lowest, and the count says so
+    err = try solve(ShiftInvert(shift=0.4, certify=true), H4, 5); nothing catch e; e end
+    @test err isa ErrorException && occursin("certificate", err.msg)
     # an explicit shift exactly on an eigenvalue: H − σI is singular, refused naming the shift
     err = try solve(ShiftInvert(shift=0.0), H4, 5); nothing catch e; e end
     @test err isa ArgumentError && occursin("singular", err.msg) && occursin("σ = 0.0", err.msg)
@@ -276,112 +250,19 @@ end
     # return a wrong spectrum silently, so only the absence of an error is asserted.
     E0, V0 = solve(ShiftInvert(certify=false), H4, 5)
     @test length(E0) == 5
-    # the 2-fold fixture of the LOBPCG "repeated eigenvalue" testset, with the default ShiftInvert
+    # a 2-fold ground level in complex arithmetic raises the same way
     H2 = KronFreeCircuits.KronFreeOperator([12], [AxisTerm(1.0, [(1, DiagonalOp(ComplexF64[0, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]))])])
-    Ed2, Vd2 = solve(Dense(), H2, 3)
-    for m in (2, 3)
-        E2, V2 = solve(ShiftInvert(), H2, m)
-        @test E2 ≈ Ed2[1:m] atol=1e-8
-        @test V2 * V2' ≈ Vd2[:, 1:m] * Vd2[:, 1:m]' atol=1e-8
-        check_eigenpairs(H2, E2, V2; tol=1e-9)
+    Ed2, _ = solve(Dense(), H2, 0)
+    for seed in 1:3
+        Random.seed!(seed)
+        certified_or_raises(H2, Ed2, ShiftInvert(), 3)
     end
-    # every level 3-fold, in complex arithmetic: an imaginary hopping coupling two modes, and a third axis
-    # of three degenerate states
-    d = 6
-    K = zeros(ComplexF64, d, d); for i in 1:d-1; K[i, i+1] = im; K[i+1, i] = -im; end
-    X = Matrix{ComplexF64}(I, d, d); for i in 1:d-1; X[i, i+1] = X[i+1, i] = 0.1; end
-    Hc = KronFreeCircuits.KronFreeOperator([d, d, 3], [AxisTerm(1.0, [(1, DiagonalOp(collect(0.0:d-1)))]),
-                                                      AxisTerm(1.3, [(2, DiagonalOp(collect(0.0:d-1)))]),
-                                                      AxisTerm(0.3, [(1, DenseOp(K)), (2, DenseOp(X))]),
-                                                      AxisTerm(1.0, [(3, DiagonalOp(zeros(3)))])])
-    @test eltype(Hc) === ComplexF64
-    Edc, Vdc = solve(Dense(), Hc, 0)
-    for m in (6, 7)
-        E, V = solve(ShiftInvert(), Hc, m)
-        @test E ≈ Edc[1:m] atol=1e-8
-        check_eigenpairs(Hc, E, V; tol=1e-8)
-        m == 6 && @test V * V' ≈ Vdc[:, 1:6] * Vdc[:, 1:6]' atol=1e-8
-    end
-end
-
-@testset "ShiftInvert block = 2: an exhausted block Krylov space is not a breakdown" begin
-    # 64 states in 15 distinct levels, every level above the ground degenerate: two start vectors span an invariant
-    # block Krylov space of dimension at most 30, below the Krylov dimension. KrylovKit's block Lanczos stops there
-    # only when the residual falls below tol; one between tol and its block-QR tolerance emptied the next block
-    # (ArgumentError: blocklength must be >(0)) on about one seed in four.
-    H = two_identical_real_oscillators(8)
-    for Hx in (H, complexified(H))
-        Ed, Vd = solve(Dense(), Hx, 0)
-        # m = 10 tops levels 0–3 (1 + 2 + 3 + 4 states); m = 8 cuts the 4-fold level 3, leaving 6 in complete levels
-        for (s, m) in ((ShiftInvert(block=2), 10), (ShiftInvert(block=2), 8), (ShiftInvert(block=2, slices=2), 10)),
-            seed in 1:40
-            Random.seed!(seed)
-            r = try solve(s, Hx, m) catch e; e end
-            @test !(r isa Exception)
-            r isa Exception && continue
-            E, V = r
-            @test E ≈ Ed[1:m] atol=1e-8
-            check_eigenpairs(Hx, E, V; tol=1e-8)
-            c = m == 10 ? 10 : 6
-            @test V[:, 1:c] * V[:, 1:c]' ≈ Vd[:, 1:c] * Vd[:, 1:c]' atol=1e-8
-        end
-    end
-end
-
-@testset "ShiftInvert: highly degenerate operators, few distinct levels" begin
-    # identical uncoupled oscillators: every distinct level is reachable by `block` copies per Krylov space, so a
-    # level holding more copies is recovered only by the certificate's deflated rounds
-    osc(d, k) = KronFreeCircuits.KronFreeOperator(fill(d, k), [AxisTerm(1.0, [(i, DiagonalOp(collect(0.0:d-1)))]) for i in 1:k])
-    # the number of states in complete levels among the lowest m: the projector on them is unique
-    complete(Ed, m) = something(findlast(c -> Ed[c+1] - Ed[c] > 1e-6, 1:m), 0)
-    four = KronFreeCircuits.KronFreeOperator([36], [AxisTerm(1.0, [(1, DiagonalOp(repeat(0.0:3; inner=9)))])])
-    cases = (
-        # KrylovKit's block Lanczos took sqrt of a slightly negative u'Ru in its residual norms (a DomainError) on
-        # about half the seeds, when the residual block became rank-deficient
-        ("osc3 d = 4, block = 2", osc(4, 3), ShiftInvert(block=2), 16),
-        ("osc2 d = 6, interior shift, certify = true, block = 2", osc(6, 2), ShiftInvert(block=2, shift=0.5, certify=true), 5),
-        # (distinct levels) × block < m + 1: the first solve converged fewer than m + 1 pairs (an error before the
-        # certificate could deflate); with that error lifted, a deflated round also converged the deflated operator's
-        # zero eigenvalue, a vector in the span of the computed ones (seed 12 of the 36-state block = 1 case)
-        ("osc3 d = 4, block = 1", osc(4, 3), ShiftInvert(), 16),
-        ("osc2 d = 4, block = 1", osc(4, 2), ShiftInvert(), 12),
-        ("osc2 d = 4, block = 2", osc(4, 2), ShiftInvert(block=2), 12),
-        ("36 states in 4 levels, block = 1", four, ShiftInvert(), 12),
-        ("36 states in 4 levels, block = 2", four, ShiftInvert(block=2), 12),
-    )
-    for (name, H, s, m) in cases, Hx in (H, complexified(H))
-        Ed, Vd = solve(Dense(), Hx, 0)
-        c = complete(Ed, m)
-        @testset "$name, $(eltype(Hx))" begin
-            for seed in 1:30
-                Random.seed!(seed)
-                r = try solve(s, Hx, m) catch e; e end
-                @test !(r isa Exception)
-                r isa Exception && continue
-                E, V = r
-                @test E ≈ Ed[1:m] atol=1e-8
-                check_eigenpairs(Hx, E, V; tol=1e-8)
-                @test V[:, 1:c] * V[:, 1:c]' ≈ Vd[:, 1:c] * Vd[:, 1:c]' atol=1e-8
-            end
-        end
-    end
-end
-
-@testset "ShiftInvert slicing equals the single-shift solve" begin
-    Random.seed!(82)
-    H = three_oscillators(7)                                   # 343 states
-    E1, V1 = solve(ShiftInvert(tol=1e-9), H, 40)
-    E3, V3 = solve(ShiftInvert(tol=1e-9, slices=3), H, 40)
-    @test E3 ≈ E1 atol=1e-8; @test V3 * V3' ≈ V1 * V1' atol=1e-7
-    check_eigenpairs(H, E3, V3; tol=1e-9)
-    # :auto is Threads.nthreads() slices (1 on a single thread); the result does not depend on it
-    Ea, Va = solve(ShiftInvert(tol=1e-9, slices=:auto), H, 40)
-    @test Ea ≈ E1 atol=1e-8; @test Va * Va' ≈ V1 * V1' atol=1e-7
-    check_eigenpairs(H, Ea, Va; tol=1e-9)
-    # more slices than states: the empty slices collapse
-    E5, V5 = solve(ShiftInvert(tol=1e-9, slices=5), H, 3)
-    @test E5 ≈ E1[1:3] atol=1e-8; @test V5 * V5' ≈ V1[:, 1:3] * V1[:, 1:3]' atol=1e-7
-    check_eigenpairs(H, E5, V5; tol=1e-9)
+    # a degenerate level straddling E_m leaves no gap among the m + 1 computed energies to cut in
+    Hs = KronFreeCircuits.KronFreeOperator([12], [AxisTerm(1.0, [(1, DiagonalOp(Float64[0, 1, 1 + 1e-12, 2, 3, 4, 5, 6, 7, 8, 9, 10]))])])
+    # (or, when Lanczos converges one of the two copies, a count above the computed one)
+    err = try solve(ShiftInvert(), Hs, 2); nothing catch e; e end
+    @test err isa ErrorException && occursin("certificate", err.msg)
+    @test occursin("no gap", err.msg) || occursin("counts", err.msg)
 end
 
 @testset "ChebyshevFilter accepts by ShiftInvert's rule: max(tol, the roundoff floor 10 eps·‖H‖)" begin
@@ -1294,9 +1175,9 @@ if get(ENV, "KRONFREE_SLOW_TESTS", "0") == "1"      # gated (and the file is slo
         Ed, Vd = solve(Dense(), H, 0); Edc, Vdc = solve(Dense(), Hc, 0)
         @test eltype(Vd) === Float64 && eltype(Vdc) === ComplexF64
         @test Ed ≈ Edc atol=1e-12
-        for s in (Lanczos(), LOBPCG(), ShiftInvert(), ShiftInvert(block=2),
+        for s in (Lanczos(), LOBPCG(), ShiftInvert(),
                   ChebyshevFilter(extra=name == "degenerate pair" ? 10 : 40))
-            name == "degenerate pair" && s isa Lanczos && continue      # documented: single-vector Krylov misses copies
+            name == "degenerate pair" && (s isa Lanczos || s isa ShiftInvert) && continue   # documented: single-vector Krylov misses copies
             E, V = solve(s, H, 10)
             @test eltype(V) === Float64
             @test E ≈ Ed[1:10] atol=1e-8
@@ -1319,7 +1200,7 @@ end
     @test eltype(H) === Float64
     Ed, Vd = solve(Dense(), H, 0)
     @test Ed[4] - Ed[1] < 1e-12 && Ed[5] - Ed[4] > 0.1                      # exactly 4-fold, then a gap
-    for s in (ShiftInvert(), ShiftInvert(block=2), LOBPCG(), ChebyshevFilter(extra=10))
+    for s in (LOBPCG(), ChebyshevFilter(extra=10))   # single-vector ShiftInvert raises here (its certificate)
         E, V = solve(s, H, 4)
         @test eltype(V) === Float64
         @test E ≈ Ed[1:4] atol=1e-8
@@ -1355,7 +1236,7 @@ end
     @test eltype(H) === Float64
     Ed, Vd = solve(Dense(), H, 0)
     @test Ed[4] - Ed[3] ≈ 1e-7 atol=1e-9
-    for s in (Lanczos(), ShiftInvert(), ShiftInvert(block=2), LOBPCG(), ChebyshevFilter())
+    for s in (Lanczos(), ShiftInvert(), LOBPCG(), ChebyshevFilter())
         E4, V4 = solve(s, H, 4)                                             # the whole cluster
         @test eltype(V4) === Float64
         @test E4 ≈ Ed[1:4] atol=1e-8

@@ -324,30 +324,6 @@ end
     CATALOGUE_SLOW["F9"] = (wide=[(w.edge, w.err) for w in wide], steps=steps, fine=[(f.edge, f.err) for f in fine])
 end
 
-@testset "ShiftInvert slicing on 4 threads (subprocess)" begin
-    # The default suite runs on one thread, where slices = 3 runs the threaded loop serially; this runs
-    # it on 4 threads in a fresh process. Gated because the subprocess pays its own compile time (~30–60 s).
-    helpers = joinpath(@__DIR__, "helpers.jl")
-    code = """
-        using Test, LinearAlgebra, SparseArrays, Random, KronFreeCircuits
-        using KronFreeCircuits: Dense, solve
-        include($(repr(helpers)))
-        @testset "threaded slicing" begin
-            @test Threads.nthreads() == 4
-            Random.seed!(83)
-            H = three_oscillators(7)
-            Ed, Vd = solve(Dense(), H, 0)
-            E, V = solve(ShiftInvert(tol=1e-9, slices=3), H, 40)
-            @test E ≈ Ed[1:40] atol=1e-8
-            @test V * V' ≈ Vd[:, 1:40] * Vd[:, 1:40]' atol=1e-7
-            check_eigenpairs(H, E, V; tol=1e-9)
-        end
-        println("THREADED-SLICING-OK")
-        """
-    out = read(`$(Base.julia_cmd()) -t 4 --project=$(Base.active_project()) -e $code`, String)
-    @test occursin("THREADED-SLICING-OK", out)
-end
-
 @testset "PeriodicGrid (slow): convergence in N at order 8 against the charge basis" begin
     cases = [("transmon", load_spec(fixture("transmon.json")), :phi_1, (E_J=20.0, E_C=1.0, n_g=0.3), 6),
              ("cos 2φ", load_spec(fixture("cos2phi.json")), :phi, (E_C=1.0, n_g=0.2, E_1=0.0, E_2=15.0), 8)]

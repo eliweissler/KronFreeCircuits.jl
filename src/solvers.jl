@@ -1,4 +1,5 @@
 using KrylovKit: KrylovKit
+using LinearSolve: LinearSolve
 
 """
     Solver

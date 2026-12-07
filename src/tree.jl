@@ -88,11 +88,13 @@ LOBPCG(; tol=1e-8, maxiter=1000, preconditioner=:ritz, eta=0.01, guard=4, seed=:
 
 """
     ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
-                block=1, slices=1, certify=:auto, maxnnz=10^8)
+                certify=:auto, maxnnz=10^8)
 
-Leaf solver on the CPU. It runs Lanczos on `(H − σI)⁻¹`, with `H − σI` factored
-directly from the assembled sparse matrix `sparse(H; maxnnz)`.
-Arithmetic follows the operator's element type, real when `eltype(H) <: Real` and complex otherwise.
+Leaf solver on the CPU. It solves LinearSolve.jl's `EigenvalueProblem` with the `KrylovKitEigen` backend (KrylovKit
+Lanczos) on `(H − σI)⁻¹`, with `H − σI` factored once from the assembled sparse matrix `sparse(H; maxnnz)`.
+Arithmetic follows the operator's element type, real when `eltype(H) <: Real` and complex otherwise. Around the
+Lanczos call it places the shift, polishes the pairs, checks every true residual and certifies the count of the
+lowest states.
 
 - `tol` is the acceptance threshold on each true residual norm `‖H v − E v‖` of a unit vector, in the
   Hamiltonian's energy units, computed with the package operator. A pair above it raises an error
@@ -108,7 +110,7 @@ Arithmetic follows the operator's element type, real when `eltype(H) <: Real` an
   estimate overshoots by more than `shift_margin` and the Cholesky fails, it is retried at
   `E_min − shift_margin·4^r` for `r = 1, 2, 3`, then at the Gershgorin lower bound of `H` minus
   `shift_margin` (a debug message names the shift that worked). Only if every retry fails does the
-  solve fall back to LU, with a warning. Slicing (`slices > 1`) does not retry.
+  solve fall back to LU, with a warning.
   A number is used as `σ` itself. A shift at or above the estimate is interior, `H − σI` is factored
   by LU, and the `m` eigenvalues nearest `σ` are returned.
 - `shift_margin` is the distance of the automatic shift below the estimate, in the Hamiltonian's
@@ -121,42 +123,19 @@ Arithmetic follows the operator's element type, real when `eltype(H) <: Real` an
   `inner_tol`, and `H v − E v = −(E − σ)(H − σ) r`, so components of `r` on high-lying states reach the
   true residual magnified by up to `|E − σ|·‖H‖` (up to 1e-5 on 8000-state leaves, with the vectors
   accurate to 1e-11). The polishing step damps them to the roundoff floor, at about 3 % of the solve time.
-- `block` is `1` (Lanczos) or `2` (block Lanczos, degeneracy insurance for exactly repeated
-  eigenvalues). Block size 4 reported false convergence in KrylovKit 0.10.4 and is not offered.
-  A block run that KrylovKit breaks off (the square root of a negative residual norm, on a nearly
-  rank-deficient residual block) repeats as single-vector Lanczos.
-- `slices` sets spectrum slicing across threads. `1` is the single-shift solve above. An integer `k > 1`
-  locates the range `[E_min, E_m]` by inertia counts (bisection on the negative pivots of
-  `LDLᵀ(H − τI)`), cuts it into `k` contiguous intervals holding about `m / k` eigenvalues each, and
-  solves each by Lanczos on `(H − σ_k I)⁻¹` with `σ_k` at its center (an `LU` factorization each),
-  in parallel over `Threads.@threads` (serially on one thread). The inertia counts certify every
-  interval, and one returning a different number of states than its count raises naming it. `:auto` means
-  `Threads.nthreads()` slices when there is more than one thread, and `1` otherwise. Slicing finds the
-  lowest `m`, so `k > 1` requires `shift = :auto` (`:auto` with an explicit shift is one slice).
-  BLAS and UMFPACK threads are not pinned inside the threaded loop, so many slices on a many-thread
-  machine can oversubscribe the cores. Each inertia count at a cut costs two `LDLᵀ` factorizations
-  (at `τ ± 10·tol`, to keep every cut clear of an eigenvalue).
 - `certify` counts the eigenvalues below a cut `τ` in the first gap above the `m`-th computed energy
   (wider than `2·tol`, so a degenerate level is never cut) by the inertia of an `LDLᵀ` factorization of
   `H − τI`, and requires the count to equal the number of computed energies below `τ` (a completeness
-  certificate). `:auto` (the default) certifies whenever the lowest `m` are sought. That is the case when `σ` lies below
-  the spectrum (Cholesky), automatic or explicit, and with the automatic shift (the path `Auto()` takes)
-  also on its LU fallback. An explicit interior shift returns the states nearest `σ` and is not certified.
-  `true` certifies always (an interior shift then raises unless the states nearest `σ` are the lowest).
+  certificate). A mismatch raises. `:auto` (the default) certifies whenever the lowest `m` are sought. That is the
+  case when `σ` lies below the spectrum (Cholesky), automatic or explicit, and with the automatic shift also on its
+  LU fallback. An explicit interior shift returns the states nearest `σ` and is not certified. `true` certifies
+  always (an interior shift then raises unless the states nearest `σ` are the lowest).
   Single-vector Lanczos resolves one copy of an exactly degenerate level per Krylov space, so it can
   return a 4-fold ground level as two copies, with passing residuals. The certificate detects the
-  shortfall. With `σ` below the spectrum (Cholesky), the missing states (plus one) are then found by
-  Lanczos on the inverse deflated against every computed vector, `x ↦ P (H − σI)⁻¹ P x` with
-  `P = I − V V'`, and merged with the computed ones by Rayleigh–Ritz. The count repeats while each
-  round recovers a state. A level with `c` copies takes about `c / block` rounds, and a round that
-  converges none raises. With `σ` not below the spectrum (LU) a short count raises at once. A
-  certified solve also starts from fewer than `m + 1` converged pairs when a few distinct levels
-  exhaust the Krylov space, and recovers the rest the same way. The
-  certificate costs one `LDLᵀ` factorization and one more Lanczos pair when it passes (two
-  factorizations if the first breaks down, about +5 % on the 9331-state zero-pi leaf at m = 300), and
-  one more Lanczos run and one or two factorizations per recovery round.
-  `certify=false` runs no completeness check, so a degenerate level may be undercounted silently.
-  A sliced solve is always certified (its count mismatch raises, and it does not deflate).
+  shortfall and raises, and `Dense()` or `ChebyshevFilter()` (a block method) is the solver for such a leaf. A
+  degenerate level straddling `E_m` leaves no gap to cut in and also raises. The certificate costs one more
+  Lanczos pair and one `LDLᵀ` factorization (two if the first breaks down), a few milliseconds on a single-mode
+  leaf. `certify=false` runs no completeness check, so a degenerate level may be undercounted silently.
 - `maxnnz` is the nonzero cap of `sparse(H)`. A larger operator is refused before assembly.
 """
 struct ShiftInvert <: Solver
@@ -166,12 +145,10 @@ struct ShiftInvert <: Solver
     inner_tol::Float64
     krylovdim::Int
     maxiter::Int
-    block::Int
-    slices::Union{Int,Symbol}
     certify::Union{Bool,Symbol}
     maxnnz::Int
     function ShiftInvert(tol::Real, shift::Union{Symbol,Real}, shift_margin::Real, inner_tol::Real, krylovdim::Integer,
-                         maxiter::Integer, block::Integer, slices::Union{Integer,Symbol}, certify::Union{Bool,Symbol}, maxnnz::Integer)
+                         maxiter::Integer, certify::Union{Bool,Symbol}, maxnnz::Integer)
         tol > 0 && isfinite(tol) || throw(ArgumentError("ShiftInvert: tol must be positive and finite, got $tol"))
         shift === :auto || (shift isa Real && isfinite(shift)) ||
             throw(ArgumentError("ShiftInvert: shift must be :auto or a finite number, got $(repr(shift))"))
@@ -181,22 +158,16 @@ struct ShiftInvert <: Solver
             throw(ArgumentError("ShiftInvert: inner_tol must be positive and finite, got $inner_tol"))
         krylovdim >= 0 || throw(ArgumentError("ShiftInvert: krylovdim must be nonnegative, got $krylovdim"))
         maxiter >= 1 || throw(ArgumentError("ShiftInvert: maxiter must be at least 1, got $maxiter"))
-        block in (1, 2) || throw(ArgumentError("ShiftInvert: block must be 1 or 2 (block size 4 is not offered), got $block"))
-        slices === :auto || (slices isa Integer && slices >= 1) ||
-            throw(ArgumentError("ShiftInvert: slices must be :auto or an integer at least 1, got $(repr(slices))"))
-        slices isa Integer && slices > 1 && shift isa Real &&
-            throw(ArgumentError("ShiftInvert: slicing finds the lowest m and places its own shifts; " *
-                                "slices = $slices requires shift = :auto, got shift = $shift"))
         certify isa Bool || certify === :auto ||
             throw(ArgumentError("ShiftInvert: certify must be :auto, true or false, got $(repr(certify))"))
         maxnnz >= 1 || throw(ArgumentError("ShiftInvert: maxnnz must be positive, got $maxnnz"))
-        return new(tol, shift isa Real ? Float64(shift) : shift, shift_margin, inner_tol, krylovdim, maxiter, block, slices,
+        return new(tol, shift isa Real ? Float64(shift) : shift, shift_margin, inner_tol, krylovdim, maxiter,
                    certify, maxnnz)
     end
 end
 ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
-            block=1, slices=1, certify=:auto, maxnnz=10^8) =
-    ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, block, slices, certify, maxnnz)
+            certify=:auto, maxnnz=10^8) =
+    ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, certify, maxnnz)
 
 """
     ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
