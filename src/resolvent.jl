@@ -116,14 +116,102 @@ const _FLOOR_CAP = 1000
 # Successive true-residual checks without an improvement by a factor of 2 before a column is accepted at the floor.
 const _FLOOR_PATIENCE = 5
 
+# The column width of one group of the complement solve: about 20 columns keeps the products with the known states
+# matrix-matrix on the host, and on a device a group also needs enough entries to amortize its kernel launches.
+const _GROUP_WIDTH = 20
+const _DEVICE_GROUP_ENTRIES = 500_000
+_group_width(on, N::Int) = on === Array ? _GROUP_WIDTH : max(_GROUP_WIDTH, cld(_DEVICE_GROUP_ENTRIES, N))
+
+# One group's stacked operator, blkdiag_j A_j on vec(X) for the N × w block X, applied to the whole block at once (one
+# application of H, matrix-matrix products with the known states). Projected, A_j = Q (H − s_j) Q. Deflated,
+# A_j = H − s_j + Φ G_j Φ' with G_j = diag(τ_j − (E_l − s_j)), which moves known state l to τ_lj instead of projecting
+# it out, one pair of products with Φ per application instead of two. `κ` records ⟨x_j, A_j x_j⟩ of the last
+# application per column, CG's curvature along its search direction (the positivity check).
+mutable struct _GroupOp{T,HT,BT,ST,GT,CT} <: AbstractMatrix{T}
+    H::HT
+    S::ST                     # 1 × w shifts on the storage
+    basis::BT
+    G::GT                     # known × w (deflated), or `nothing` (projected)
+    C::CT                     # known × w scratch
+    N::Int
+    w::Int
+    κ::Vector{Float64}
+end
+Base.size(A::_GroupOp) = (A.N * A.w, A.N * A.w)
+Base.getindex(::_GroupOp, ::Int, ::Int) = error("_GroupOp is applied by `mul!`, not indexed")
+LinearAlgebra.ishermitian(::_GroupOp) = true
+LinearAlgebra.issymmetric(::_GroupOp{T}) where {T} = T <: Real
+_project!(Y, Φ, C) = (mul!(C, Φ', Y); mul!(Y, Φ, C, -1, 1); Y)                 # Y − Φ (Φ' Y), in place
+function _apply_group!(Y::AbstractMatrix, A::_GroupOp, X::AbstractMatrix)
+    mul!(Y, A.H, X)
+    Y .-= X .* A.S
+    if A.G === nothing
+        _project!(Y, A.basis, A.C)
+    else
+        mul!(A.C, A.basis', X)
+        A.C .*= A.G
+        mul!(Y, A.basis, A.C, 1, 1)
+    end
+    return Y
+end
+function LinearAlgebra.mul!(y::AbstractVector, A::_GroupOp, x::AbstractVector)
+    X, Y = reshape(x, A.N, A.w), reshape(y, A.N, A.w)
+    _apply_group!(Y, A, X)
+    A.κ = _colredot(X, Y)
+    return y
+end
+
+# Its Jacobi preconditioner, `W .* X` per column, projected (`basis` given) or plain (deflated), applied by `ldiv!` as
+# Krylov.jl's M with ldiv = true.
+struct _GroupJacobi{WT,BT,CT}
+    W::WT
+    basis::BT
+    C::CT
+    N::Int
+    w::Int
+end
+Base.eltype(P::_GroupJacobi) = eltype(P.W)
+function LinearAlgebra.ldiv!(y::AbstractVector, P::_GroupJacobi, x::AbstractVector)
+    Y = reshape(y, P.N, P.w)
+    Y .= P.W .* reshape(x, P.N, P.w)
+    P.basis === nothing || _project!(Y, P.basis, P.C)
+    return y
+end
+LinearAlgebra.ldiv!(P::_GroupJacobi, x::AbstractVector) = ldiv!(x, P, copy(x))
+
+# Whether to deflate the known states by a shift rather than project them out: when one product with them costs more
+# than twice one application of H (a leaf with hundreds of known states and a cheap banded operator), measured once on
+# the block `X` (one group's columns).
+function _deflate_known(H::KronFreeOperator, basis::AbstractMatrix, X::AbstractMatrix)
+    Y = similar(X); C = similar(X, size(basis, 2), size(X, 2))
+    sync = H.on === Array ? identity : _ -> Array(view(Y, 1:1, 1:1))
+    mul!(Y, H, X); _project!(Y, basis, C); sync(Y)                              # compiled
+    ta = minimum(@elapsed((mul!(Y, H, X); sync(Y))) for _ in 1:2)
+    tp = minimum(@elapsed((_project!(Y, basis, C); sync(Y))) for _ in 1:2)
+    return tp > 2ta
+end
+
 """
-    _complement_solve(H, D, basis, B, shifts; tol, maxiter, eta=0.01, scale=norms of B)
+    _complement_solve(H, D, basis, B, shifts; tol, maxiter, eta=0.01, scale=norms of B, deflate=:auto)
         -> (X, iterations, residuals, from_start, at_floor, floor_residuals)
 
-`X[:, j]` solves `Q (H − shifts[j]) Q x = Q B[:, j]` with `x ⟂` the columns of `basis`, `Q = 1 − basis basis'`, by a preconditioned conjugate gradient on all columns in lockstep, each with its own scalars, preconditioned by the Jacobi diagonal `1 / hypot(D − shifts[j], eta)`.
+`X[:, j]` solves `Q (H − shifts[j]) Q x = Q B[:, j]` with `x ⟂` the columns of `basis`, `Q = 1 − basis basis'`, by
+LinearSolve's conjugate gradient (`KrylovJL_CG`), preconditioned by the Jacobi diagonal `1 / hypot(D − shifts[j], eta)`.
 `basis` (orthonormal columns) and `B` live on `H`'s storage, `D` is `H`'s real diagonal there, and `X` is returned on that storage.
 `B` is best given already on the complement (its known-state components subtracted by the caller, as `_apply_resolvent` does). It is projected again here.
 `scale[j]` is the norm of the whole right-hand side of column `j` before its known-state components were subtracted (`‖R_j‖`). It defaults to the column norms of `B`.
+
+Groups. The columns, each normalized to `‖Q B_j‖ = 1`, are sorted by shift and split into groups of about
+$(_GROUP_WIDTH) (on a device, wide enough to hold $(_DEVICE_GROUP_ENTRIES) entries), and each group is one CG on its
+stacked system `blkdiag_j A_j vec(X) = vec(Q B)`. The operator and the preconditioner act on the group's block at once,
+so every iteration applies `H` once and multiplies by the known states as matrices. A group stops as soon as all its
+columns have, so an easy group does not iterate as long as the hardest one. `iterations` is the largest count over
+the groups.
+Deflation. With `deflate = true` the known states are moved to `τ_lj = 1 / ⟨Φ_l|M_j|Φ_l⟩` (where they sit at 1 once
+preconditioned) by `A_j = H − s_j + Φ G_j Φ'` instead of being projected out, and the solution is projected once at
+the end. For eigenvectors with residual `r` the projected solution differs by `O(r²)`, and the final check below is on
+the projected system. `:auto` deflates when one product with the known states costs more than twice one application
+of `H` (`_deflate_known`).
 
 Stopping rule. The target of column `j` is its own scale, a recurrence residual at most `tol ‖Q B_j‖`.
 A column that cannot reach it because of round-off is accepted at the round-off floor. The residual of the projection
@@ -131,107 +219,72 @@ cannot go below about `eps ‖R_j‖`, which exceeds `tol ‖Q B_j‖` when `Q B
 internal to a weakly coupled child).
 Once a column's recurrence residual is at or below the round-off cap `$(_FLOOR_CAP) eps ‖R_j‖` without meeting its
 target, its true residual (recomputed with a fresh application of `H`) is checked at every iteration. When it has not
-improved by a factor of 2 over $(_FLOOR_PATIENCE) successive checks and is at most the cap, the column stops there and is
-listed in `at_floor`.
-The positivity check is not applied to a column whose recurrence residual is at or below the cap (round-off can make
-`⟨p, (H − s) p⟩` non-positive there). Such a column stops, and its true residual must be at most the cap.
+improved by a factor of 2 over $(_FLOOR_PATIENCE) successive checks and is at most the cap, the column is listed in
+`at_floor`.
+The positivity check reads the curvature `⟨p_j, A_j p_j⟩` of every column at every iteration. It is not applied to a
+column whose recurrence residual is at or below the cap (round-off can make it non-positive there). Such a column is
+counted at the floor, and its true residual must be at most the cap.
 A column with `‖Q B_j‖` at most the cap (zero included) is converged from the start with `x_j = 0` exactly, listed in `from_start`.
-After the loop every true residual is recomputed. A column that met its target must have one at most `10 tol ‖Q B_j‖`,
+After the solves every true residual is recomputed. A column that met its target must have one at most `10 tol ‖Q B_j‖`,
 or, failing that, at most the cap (it is then moved to `at_floor`). A column at the floor must have one at most the cap.
 `residuals[j]` is the true residual relative to `‖Q B_j‖` for a column that met its target (`0` for the others),
 `floor_residuals[j]` the true residual relative to `‖R_j‖` for a column at the floor (`0` for the others).
-Throws an error containing "did not converge" when a column misses both (in the loop, at `maxiter`, or in the final check),
+Throws an error containing "did not converge" when a column misses both (at `maxiter`, or in the final check),
 and one containing "not positive on the complement" when `H − shifts[j]` is not positive on a column above the cap.
 """
 function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::AbstractMatrix, B::AbstractMatrix,
                            shifts::Vector{Float64}; tol::Real, maxiter::Int, eta::Real=0.01,
-                           scale::Union{Nothing,AbstractVector{<:Real}}=nothing)
+                           scale::Union{Nothing,AbstractVector{<:Real}}=nothing, deflate::Union{Bool,Symbol}=:auto)
     _capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale)                       # debugging, see complement_capture.jl
-    n = size(B, 2)
+    N, n = size(B)
     length(shifts) == n || throw(DimensionMismatch("$n columns and $(length(shifts)) shifts"))
     scale = scale === nothing ? vec(Array(_colnorms(B))) : collect(Float64, scale)
     length(scale) == n || throw(DimensionMismatch("$n columns and $(length(scale)) scales"))
-    C = similar(B, size(basis, 2), n)
-    project!(Y) = (mul!(C, basis', Y); mul!(Y, basis, C, -1, 1); Y)          # Y − Φ (Φ' Y), in place
-    S = _to_storage(B, reshape(shifts, 1, :))
-    Minv = 1 ./ hypot.(D .- S, eta)
     row(v) = _to_storage(B, reshape(v, 1, :))
     cap = _FLOOR_CAP * eps(Float64) .* scale     # the round-off cap of each column
-    QB = project!(copy(B))
+    QB = _project!(copy(B), basis, similar(B, size(basis, 2), n))
     b = vec(Array(_colnorms(QB)))
-    goal = tol .* b                              # each column's target, on its own scale
     from_start = findall(b .<= cap)
-    met = falses(n)                              # met its target
+    act = [j for j in 1:n if b[j] > cap[j]]
+    met = falses(n)                              # met its target by the recurrence
     atfloor = falses(n)                          # stopped at the round-off floor (or converged from the start)
     atfloor[from_start] .= true
-    QB .*= row(Float64.(.!atfloor))                # x_j = 0 exactly for the columns converged from the start
     X = fill!(similar(B), 0)
-    Rr = copy(QB)
-    Z = project!(Minv .* Rr)
-    P = copy(Z)
-    ρ = _colredot(Rr, Z)
-    AP = similar(B)
-    T = similar(B)
-    function true_residuals()                    # ‖Q (H − s) X − Q B‖ per column, with a fresh application of H
-        mul!(T, H, X)
-        T .-= X .* S
-        project!(T)
-        T .-= QB
-        return vec(Array(_colnorms(T)))
-    end
-    rn = copy(b)
-    anchor = fill(Inf, n)                        # the true residual at the last improvement by a factor of 2
-    stalled = zeros(Int, n)                      # checks since then
-    done() = all(met .| atfloor)
     iterations = 0
-    while !done() && iterations < maxiter
-        iterations += 1
-        mul!(AP, H, P)
-        AP .-= P .* S
-        project!(AP)
-        κ = _colredot(P, AP)
-        for j in 1:n
-            (met[j] || atfloor[j] || κ[j] > 0) && continue
-            rn[j] <= cap[j] && (atfloor[j] = true; continue)     # round-off, not a missing state: checked below
-            error("the linear solve on the complement is not positive on the complement at column $j " *
-                  "(⟨p, (H − s) p⟩ = $(κ[j]) after $iterations iterations, residual $(rn[j] / b[j]) relative to " *
-                  "its complement part): a state below or degenerate with the kept state was not computed (or was " *
-                  "not retained); raise `compute` (or retain the node's computed states)")
+    if !isempty(act)
+        w = _group_width(H.on, N)
+        defl = deflate === :auto ? _deflate_known(H, basis, QB[:, act[1:min(w, end)]]) : deflate
+        E = nothing
+        if defl                                  # the known states' energies, their Rayleigh quotients
+            HΦ = H * basis
+            E = _colredot(basis, HΦ)
         end
-        active = .!(met .| atfloor)
-        α = [active[j] ? ρ[j] / κ[j] : 0.0 for j in 1:n]
-        X .+= P .* row(α)
-        Rr .-= AP .* row(α)
-        rn = vec(Array(_colnorms(Rr)))
-        met .|= active .& (rn .<= goal)
-        near = .!(met .| atfloor) .& (rn .<= cap)
-        if any(near)
-            tr = true_residuals()
-            for j in findall(near)
-                if tr[j] < anchor[j] / 2
-                    anchor[j], stalled[j] = tr[j], 0
-                else
-                    stalled[j] += 1
-                end
-                stalled[j] >= _FLOOR_PATIENCE && tr[j] <= cap[j] && (atfloor[j] = true)
-            end
+        order = act[sortperm(shifts[act])]
+        for g in Iterators.partition(order, cld(length(order), cld(length(order), w)))
+            g = collect(g)
+            Xg, it = _complement_group(H, D, basis, QB[:, g] ./ row(b[g]), shifts[g], E, view(met, g), view(atfloor, g),
+                                       cap[g] ./ b[g], tol, maxiter, eta, g)
+            X[:, g] .= Xg .* row(b[g])
+            iterations = max(iterations, it)
         end
-        done() && break
-        Z .= Minv .* Rr
-        project!(Z)
-        ρn = _colredot(Rr, Z)
-        β = [met[j] || atfloor[j] ? 0.0 : ρn[j] / ρ[j] for j in 1:n]
-        P .= Z .+ P .* row(β)
-        ρ = ρn
+        defl && _project!(X, basis, similar(B, size(basis, 2), n))
     end
-    tr = true_residuals()
+    # ‖Q (H − s) X − Q B‖ per column, with a fresh application of H
+    S = row(shifts)
+    T = H * X
+    T .-= X .* S
+    _project!(T, basis, similar(B, size(basis, 2), n))
+    T .-= QB
+    tr = vec(Array(_colnorms(T)))
+    goal = tol .* b
+    done() = all(met .| atfloor)
     for j in 1:n
         met[j] || atfloor[j] || tr[j] > cap[j] || (atfloor[j] = true)      # at maxiter, but at the round-off floor
     end
     if !done()
         j = findfirst(.!(met .| atfloor))
-        error("the linear solve on the complement did not converge at column $j: residual $(rn[j] / b[j]) relative to " *
-              "its complement part (true residual $(tr[j] / scale[j]) relative to the right-hand side) after " *
+        error("the linear solve on the complement did not converge at column $j: true residual $(tr[j] / b[j]) " *
+              "relative to its complement part ($(tr[j] / scale[j]) relative to the right-hand side) after " *
               "$iterations iterations (tolerance $tol, at most $maxiter iterations)")
     end
     met0 = copy(met)                                               # met the target by the recurrence
@@ -253,6 +306,71 @@ function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::Abstra
     at_floor = [j for j in 1:n if atfloor[j] && !(j in from_start)]
     floor_residuals = [j in at_floor ? tr[j] / scale[j] : 0.0 for j in 1:n]
     return X, iterations, residuals, from_start, at_floor, floor_residuals
+end
+
+# One group of `_complement_solve`: the normalized right-hand sides `Bn` (unit columns on the complement) with their
+# `shifts`, solved by LinearSolve's KrylovJL_CG on the stacked system, stopped by a callback when every column has met
+# `tol` or stopped at its normalized round-off cap `capn`. `E` are the known states' energies when deflating, else
+# `nothing`. `met` and `atfloor` are the group's views of the solve's flags, `cols` its column numbers (messages).
+# Returns the normalized solution block (unprojected when deflating) and the iteration count.
+function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, maxiter, eta, cols)
+    N, w = size(Bn)
+    S = _to_storage(Bn, reshape(shifts, 1, :))
+    Minv = 1 ./ hypot.(D .- S, eta)
+    C = similar(Bn, size(basis, 2), w)
+    if E === nothing
+        A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),Nothing,typeof(C)}(H, S, basis, nothing, C, N, w, Float64[])
+        P = _GroupJacobi(Minv, basis, similar(C), N, w)
+    else
+        τ = 1 ./ Array(real.(abs2.(basis)' * Minv))                  # known × w, ⟨Φ_l|M_j|Φ_l⟩⁻¹
+        G = _to_storage(Bn, [τ[l, j] - (E[l] - shifts[j]) for l in eachindex(E), j in 1:w])
+        A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),typeof(G),typeof(C)}(H, S, basis, G, C, N, w, Float64[])
+        P = _GroupJacobi(1 ./ hypot.(D .- S .+ real.(abs2.(basis) * G), eta), nothing, similar(C), N, w)
+    end
+    anchor = fill(Inf, w)                        # the true residual at the last improvement by a factor of 2
+    stalled = zeros(Int, w)                      # checks since then
+    Tw = similar(Bn); Xq = similar(Bn); Cw = similar(C)
+    function true_residuals(x)                   # of the projected system, normalized, with a fresh application of H
+        Xq .= reshape(x, N, w)
+        E === nothing || _project!(Xq, basis, Cw)
+        mul!(Tw, H, Xq)
+        Tw .-= Xq .* S
+        _project!(Tw, basis, Cw)
+        Tw .-= Bn
+        return vec(Array(_colnorms(Tw)))
+    end
+    iters = Ref(0)
+    function stop(ws)
+        iters[] += 1
+        rn = vec(Array(_colnorms(reshape(ws.r, N, w))))
+        for j in 1:w
+            (met[j] || atfloor[j] || isempty(A.κ) || A.κ[j] > 0) && continue
+            rn[j] <= capn[j] && (atfloor[j] = true; continue)     # round-off, not a missing state: checked after
+            error("the linear solve on the complement is not positive on the complement at column $(cols[j]) " *
+                  "(⟨p, (H − s) p⟩ = $(A.κ[j]) after $(iters[]) iterations, residual $(rn[j]) relative to " *
+                  "its complement part): a state below or degenerate with the kept state was not computed (or was " *
+                  "not retained); raise `compute` (or retain the node's computed states)")
+        end
+        met .|= .!atfloor .& (rn .<= tol)
+        near = .!(met .| atfloor) .& (rn .<= capn)
+        if any(near)
+            tr = true_residuals(ws.x)
+            for j in findall(near)
+                if tr[j] < anchor[j] / 2
+                    anchor[j], stalled[j] = tr[j], 0
+                else
+                    stalled[j] += 1
+                end
+                stalled[j] >= _FLOOR_PATIENCE && tr[j] <= capn[j] && (atfloor[j] = true)
+            end
+        end
+        return all(met .| atfloor)
+    end
+    # The callback ends the solve, which LinearSolve reports as not converged: its messages are silenced, and the
+    # flags and the final true residuals of `_complement_solve` decide.
+    sol = LinearSolve.solve(LinearSolve.LinearProblem(A, vec(Bn)), LinearSolve.KrylovJL_CG(; callback=stop);
+                            Pl=P, reltol=0.0, abstol=0.0, maxiters=maxiter, verbose=false)
+    return reshape(sol.u, N, w), iters[]
 end
 
 """

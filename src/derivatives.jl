@@ -418,7 +418,7 @@ Keywords
 - `lintol` and `linmaxiter` are the relative tolerance (positive) and iteration limit (positive) of the linear solve at
   a node without its complete spectrum (an iterative node). The part of each state derivative orthogonal to the node's
   computed states solves `(E_j − H) w_j = (∂H/∂x) ψ_j` on their orthogonal complement by a Jacobi-preconditioned
-  conjugate gradient.
+  conjugate gradient (LinearSolve's `KrylovJL_CG`), on groups of about 20 columns with neighbouring energies.
   Its right-hand side is `(∂H/∂x) ψ_j` with its components on the computed states subtracted, and each column's
   residual must reach `lintol` times that complement part's own norm `‖Q (∂H/∂x) ψ_j‖`.
   For a parameter internal to a weakly coupled child that right-hand side lies almost inside the computed states, and

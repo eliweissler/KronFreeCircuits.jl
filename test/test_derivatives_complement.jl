@@ -26,6 +26,33 @@ using KronFreeCircuits: _complement_solve, _full_diagonal, with_block_capacity, 
         ref = sum(F.vectors[:, l] * (F.vectors[:, l]' * Bf[:, j]) / (F.values[l] - s[j]) for l in 7:64)
         @test norm(Xf[:, j] - ref) <= 1e-4 * norm(ref)
     end
+    # the known states projected out or deflated by a shift (12 columns with shifts near the four lowest energies)
+    B12 = randn(MersenneTwister(4), eltype(M), 64, 12); s12 = repeat(F.values[1:4], 3) .+ repeat([0.0, -0.1, 0.05], inner=4)
+    ref12 = [sum(F.vectors[:, l] * (F.vectors[:, l]' * B12[:, j]) / (F.values[l] - s12[j]) for l in 7:64) for j in 1:12]
+    for deflate in (false, true)
+        Xd, itd, resd = _complement_solve(H, _full_diagonal(H), Φ, B12, s12; tol=1e-12, maxiter=5000, deflate)
+        @test all(norm(Xd[:, j] - ref12[j]) <= 1e-8 * norm(ref12[j]) for j in 1:12)
+        @test norm(Φ' * Xd) < 1e-10 && maximum(resd) <= 1e-11
+        @test_throws "a state below or degenerate with the kept state was not computed (or was not retained)" _complement_solve(
+            H, _full_diagonal(H), F.vectors[:, [1, 3, 4]], B[:, 1:3], F.values[[1, 3, 4]]; tol=1e-10, maxiter=5000, deflate)
+        Xf, _, resf, fsf, atf, frf = _complement_solve(H, _full_diagonal(H), Φ, Bf, s; tol=1e-10, maxiter=5000, deflate)
+        @test isempty(fsf) && atf == 1:4 && maximum(frf) <= 1000 * eps()
+    end
+end
+
+@testset "the complement solve in groups of columns" begin
+    c = dc_two_transmons(; leafkeep=8); sys = dc_solve(c)
+    H = with_block_capacity(operator(sys), 4); M = Matrix(operator(sys)); F = eigen(Hermitian(M))
+    Φ = F.vectors[:, 1:6]
+    s = collect(range(F.values[1], F.values[6]; length=45))                       # 45 columns, three groups of 15
+    B = randn(MersenneTwister(5), eltype(M), 64, 45)
+    @test KronFreeCircuits._group_width(Array, 64) == 20 && KronFreeCircuits._group_width(:device, 1000) == 500
+    X, it, res = _complement_solve(H, _full_diagonal(H), Φ, B, s; tol=1e-12, maxiter=5000)
+    for j in (1, 17, 45)
+        ref = sum(F.vectors[:, l] * (F.vectors[:, l]' * B[:, j]) / (F.values[l] - s[j]) for l in 7:64)
+        @test norm(X[:, j] - ref) <= 1e-8 * norm(ref)
+    end
+    @test maximum(res) <= 1e-11 && it < 5000
 end
 
 @testset "weak coupling: a child-internal parameter's right-hand side lies almost inside the known states" begin
