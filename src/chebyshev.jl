@@ -54,6 +54,11 @@ function _polish_pairs(s, H, E::AbstractVector, V::AbstractMatrix, rng)
     return F.values[1:m], Vp
 end
 
+# The Gram matrix Z'Z on Z's storage. The CUDA extension computes it with `gemm`, since cuBLAS `syrk` and `herk`, which
+# `Z' * Z` calls, are far slower there (A4500, 72541 rows, real: 22.5 ms against 0.4 ms at 16 columns, 22.6 against
+# 5.3 ms at 90 and 90 against 60 ms at 340, and complex 78 against 0.9 ms at 16 columns).
+_gram(Z::AbstractMatrix) = Z' * Z
+
 # The Hermitian part of a small matrix, on the host.
 _host_hermitian(G::AbstractMatrix) = (Gh = Array(G); Hermitian((Gh + Gh') / 2))
 
@@ -120,7 +125,7 @@ end
 function _svqb_pass!(W::AbstractMatrix, Z::AbstractMatrix)
     size(Z, 2) == 0 && return 0
     R = real(eltype(Z))
-    G = _host_hermitian(Z' * Z)
+    G = _host_hermitian(_gram(Z))
     d = 1 ./ sqrt.(max.(real(diag(G)), floatmin(R)))
     F = eigen(Hermitian(d .* Matrix(G) .* transpose(d)))
     top = maximum(F.values)
@@ -181,7 +186,7 @@ function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::Ab
     R = real(eltype(Z))
     src = Z
     for dst in (S, W)
-        F = cholesky(_host_hermitian(src' * src); check=false)
+        F = cholesky(_host_hermitian(_gram(src)); check=false)
         issuccess(F) || return _svqb!(W, Z, L, S, rng)
         d = abs.(diag(F.U))
         (minimum(d) > 0 && maximum(d) / minimum(d) <= _cholqr_limit(R)) || return _svqb!(W, Z, L, S, rng)
@@ -373,7 +378,7 @@ end
 
 """
     ChebyshevFilterEigen(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
-                         bound=:gershgorin, seed=:product, on=Array, callback=nothing)
+                         bound=:gershgorin, seed=:product, on=Array, callback=nothing, krylov=2)
 
 Chebyshev-filtered subspace iteration as a LinearSolve eigenvalue algorithm, a subtype of
 `LinearSolve.AbstractEigenvalueAlgorithm`. It is the implementation behind [`ChebyshevFilter`](@ref), which
@@ -394,6 +399,10 @@ The operator is a `KronFreeOperator` or any object with `size`, `eltype` and `mu
 `KronFreeOperator` is copied to `on` for the solve when it is stored elsewhere, and any other operator is passed
 through `Adapt.adapt(on, A)`. With `bound=:gershgorin` the upper end of the filter interval is `gershgorin_bound`
 for a `KronFreeOperator` and the largest absolute row sum for an `AbstractMatrix`. Other operator types need a number.
+
+`krylov` is the largest number of block Krylov cycles that start a solve from the `:product` seed (see the Krylov
+cycles section of [`ChebyshevFilter`](@ref)). `krylov=0` runs the filter iterations alone. A warm start, a matrix or
+function seed and `seed=:random` never run cycles.
 
 # The start block
 
@@ -417,7 +426,9 @@ when the given ones could span an invariant subspace that misses a low state, so
 `sol.u` holds the energies in ascending order and `sol.vectors` the eigenvectors as columns, both on the host.
 `sol.resid` holds the true residual norm of every returned pair, from a fresh application of the operator.
 `sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
-polish_rounds)`. A solve that does not converge raises an error, as `ChebyshevFilter` does, so a returned solution
+polish_rounds, krylov, seconds)`. `seconds` holds the wall time of each phase. `krylov` is `nothing` when no cycle
+could run, and otherwise `(; block, cycles, matvecs, fallback)` with the start block's width, the cycles run, their
+column applies and whether the degeneracy check sent the solve back to filter iterations alone. A solve that does not converge raises an error, as `ChebyshevFilter` does, so a returned solution
 always has the return code `Success`.
 """
 struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
@@ -431,17 +442,19 @@ struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
     seed::Any
     on::Any
     callback::Any
+    krylov::Int
     function ChebyshevFilterEigen(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
-                                  ortho::Symbol, bound::Union{Symbol,Real}, seed, on, callback)
+                                  ortho::Symbol, bound::Union{Symbol,Real}, seed, on, callback, krylov::Integer=_KRYLOV_CYCLES)
         _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound)
+        krylov >= 0 || throw(ArgumentError("ChebyshevFilter: krylov must be at least 0, got $krylov"))
         seed isa Symbol && !(seed in (:product, :random)) &&
             throw(ArgumentError("ChebyshevFilter: seed must be :product, :random, a matrix or a function A -> block, got $(repr(seed))"))
-        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback)
+        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback, krylov)
     end
 end
 ChebyshevFilterEigen(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
-                     seed=:product, on=Array, callback=nothing) =
-    ChebyshevFilterEigen(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback)
+                     seed=:product, on=Array, callback=nothing, krylov=_KRYLOV_CYCLES) =
+    ChebyshevFilterEigen(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback, krylov)
 ChebyshevFilterEigen(s::ChebyshevFilter) =
     ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback)
 
@@ -476,9 +489,13 @@ _chebyshev_operator(A, on, nb::Int) = adapt(on, A)
 # exactly invariant under H and miss a low state entirely, which no filter could then amplify.
 # The product seed diagonalizes every axis densely, which on one large axis is the whole problem (a single-mode
 # leaf of 8000 grid points took 37 s there and 16000 points 4.5 minutes), so above `_SEED_AXIS_MAX` it is random.
-_chebyshev_product_start(H::KronFreeOperator, ::Type{T}, nb::Int) where {T} =
-    maximum(H.dims) <= _SEED_AXIS_MAX ? _admixed_seed(T, product_seed(H, nb)) : nothing
-_chebyshev_product_start(A, ::Type, nb::Int) = nothing
+function _chebyshev_product_start(A, ::Type{T}, nb::Int) where {T}
+    P = _chebyshev_product_block(A, T, nb)
+    return P === nothing ? nothing : _admixed_seed(T, P)
+end
+# The orthonormal product states themselves, with no admixture, or `nothing`.
+_chebyshev_product_block(H::KronFreeOperator, ::Type, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? product_seed(H, nb) : nothing
+_chebyshev_product_block(A, ::Type, nb::Int) = nothing
 
 # The host start block of `nb` columns: the warm start `X0` when given, else the algorithm's seed. A given block of k
 # columns is used as it stands, cut to the block width or filled up to it with columns k+1 to nb of the product start
@@ -506,11 +523,108 @@ function _chebyshev_start(s, A, ::Type{T}, N::Int, nb::Int, X0, rng) where {T}
     return X
 end
 
+# Waits for the kernels queued on the storage of `X` (nothing to wait for on the host).
+_device_wait(X::AbstractArray) = KernelAbstractions.synchronize(get_backend(X))
+
 # True residual norms ‖H v_j − E_j v_j‖ of the columns of `V` (host vector), with a fresh application of `H`.
 function _true_residuals(H, E::AbstractVector, V::AbstractMatrix)
     R = mul!(similar(V), H, V)
     R .-= V .* _to_storage(V, reshape(E, 1, :))
     return vec(Array(_colnorms(R)))
+end
+
+# Krylov cycles. From the default product seed the solve starts with block Krylov cycles on the filtered operator
+# (`_krylov_cycle!`) and finishes with the filter steps of subspace iteration. A cycle builds a Krylov space of about
+# `_KRYLOV_NCV` times the unlocked columns from a narrow start block, so it needs far fewer filter applications than a
+# filter step on the whole block needs to reach the same residuals. On the A4500 the coupled zero-pi leaf (54300
+# states, m = 300) went from 111962 column applies in 8 filter steps to about 45000 in two cycles and one step.
+
+# The default number of Krylov cycles (the `krylov` option). A second cycle pays when the product seed places the
+# first filter poorly (three-mode Fock leaf, 4 filter steps after one cycle against none after two).
+const _KRYLOV_CYCLES = 2
+
+# The Krylov dimension of a cycle over the number of unlocked columns (1.3 and 1.8 measured within noise of 1.5).
+const _KRYLOV_NCV = 1.5
+
+# The start block of a cycle has a twelfth of the block's columns, between 16 and 32. A narrow block gives a deep
+# Krylov space (zero-pi m = 300, 340 columns, 1.0 to 1.4 s at widths 16 to 32 against 1.7 at 43 and 1.8 at 64). A
+# Krylov space holds at most as many copies of a degenerate level as its start block has columns, so the width is
+# also the largest multiplicity a cycle resolves (see `_krylov_suspect`).
+_krylov_block(nb::Int) = min(nb, clamp(cld(nb, 12), 16, 32))
+
+# The block width and the block count of the first Krylov cycle, or `nothing` when no cycle runs. The cycles need
+# a block of at least two start blocks (32 columns) and room, 4 times the Krylov dimension, so a small block or a
+# small operator runs the filter steps alone.
+function _krylov_plan(s, N::Int, nb::Int)
+    s.krylov > 0 || return nothing
+    b = _krylov_block(nb)
+    nb >= 2b || return nothing
+    q = max(cld(ceil(Int, _KRYLOV_NCV * nb), b), 2)
+    4 * q * b <= N || return nothing
+    return (; block=b, blocks=q)
+end
+
+# Whether the converged block of a solve that ran Krylov cycles may lack copies of a degenerate level. `E` holds the
+# block's Ritz values in ascending order, `θseed` the Ritz values of the product seed and `b` the cycles' block width.
+# Two signs. The k-th energy lies above the k-th seed Ritz value, which bounds the k-th eigenvalue from above. Or a
+# cluster of `b` or more Ritz values within `δ` of their neighbours starts among the lowest `m`, as many copies as a
+# cycle can hold. The solve then runs again with filter steps alone, which keep the whole seed block.
+function _krylov_suspect(E::AbstractVector, θseed::AbstractVector, m::Int, b::Int, δ::Real)
+    any(k -> E[k] > θseed[k] + δ, 1:m) && return true
+    start = 1
+    for k in 2:length(E)+1
+        if k > length(E) || E[k] - E[k-1] > δ
+            k - start >= b && start <= m && return true
+            start = k
+        end
+    end
+    return false
+end
+
+# One block Krylov cycle on the unlocked columns `act = nlock+1:nb`. The start block of `b` columns is in the first
+# columns of `bufs[1]`. Q receives the locked columns and then an orthonormal basis of the block Krylov space of p(H)
+# on the start block, with p the Chebyshev filter cut at `λcut`. Every block after the first is a filtered image,
+# orthogonalized against the locked columns and all earlier blocks. The unlocked (X, HX, θ) are replaced by the lowest
+# Ritz pairs of H in the Krylov space. Returns the degree and the column applies, or `nothing` when Q is too small.
+function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, λmax::Real, b::Int, rng, lap!)
+    N, nb = size(X)
+    act = nlock+1:nb
+    na = length(act)
+    q = min(max(cld(ceil(Int, _KRYLOV_NCV * na), b), 2), (size(Q, 2) - nlock) ÷ b, size(HQ, 2) ÷ b)
+    ncv = q * b
+    ncv >= na || return nothing
+    deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
+    A, B, C = (view(u, :, 1:b) for u in bufs)
+    copyto!(view(Q, :, 1:nlock), view(X, :, 1:nlock))
+    _normalize_columns!(A)
+    _orthonormalize!(s, view(Q, :, nlock+1:nlock+b), A, view(Q, :, 1:nlock), B, rng)
+    lap!(:ortho, X)
+    for i in 1:q-1
+        Z = _chebyshev_filter!(A, B, C, H, view(Q, :, nlock+(i-1)*b+1:nlock+i*b), λcut, λmax, deg, s.rescale_every)
+        all(isfinite, Z) ||
+            error("ChebyshevFilter: the filtered block is not finite: the upper end λ_max = $λmax of the filter interval " *
+                  "($(_bound_name(s))) is below the true largest eigenvalue, so the filter amplifies the top of the " *
+                  "spectrum; use bound=:gershgorin")
+        Sv = Z === A ? B : A
+        lap!(:filter, X)
+        _normalize_columns!(Z)
+        _orthonormalize!(s, view(Q, :, nlock+i*b+1:nlock+(i+1)*b), Z, view(Q, :, 1:nlock+i*b), Sv, rng)
+        lap!(:ortho, X)
+    end
+    Qk = view(Q, :, nlock+1:nlock+ncv)
+    HQk = view(HQ, :, 1:ncv)
+    for j in 1:nb:ncv
+        r = j:min(j + nb - 1, ncv)
+        mul!(view(HQk, :, r), H, view(Qk, :, r))
+    end
+    lap!(:apply, X)
+    F = eigen(_host_hermitian(Qk' * HQk))
+    Y = _to_storage(X, F.vectors[:, 1:na])
+    mul!(view(X, :, act), Qk, Y)
+    mul!(view(HX, :, act), HQk, Y)
+    θ[act] .= view(F.values, 1:na)
+    lap!(:rayleigh_ritz, X)
+    return deg, (q - 1) * b * deg + ncv
 end
 
 """
@@ -551,14 +665,23 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     T = eltype(op)
     R = real(T)
     rng = Random.default_rng()
+    # Wall time per phase. `lap!` waits for the device, so each phase is charged its own kernels.
+    seconds = Dict{Symbol,Float64}(k => 0.0 for k in (:start, :filter, :ortho, :apply, :rayleigh_ritz, :residuals, :accept))
+    tick = Ref(time_ns())
+    lap!(phase, like) = (_device_wait(like); t = time_ns(); seconds[phase] += (t - tick[]) * 1e-9; tick[] = t; nothing)
     ub = _chebyshev_upper_bound(op)
     s.bound === :gershgorin && ub === nothing &&
         throw(ArgumentError("ChebyshevFilter: no spectral bound is known for an operator of type $(typeof(op)), pass " *
                             "bound = an upper bound on its largest eigenvalue"))
     λmax = R(s.bound === :gershgorin ? ub : s.bound)
     hbound = ub === nothing ? λmax : ub                                         # for the roundoff floor, whatever the bound
-    X0 = _chebyshev_start(s, op, T, N, nb, warm, rng)                             # host data either way
     g = max(min(_chebyshev_guards(s.extra), nb - 1 - m), 0)                      # guards stay below the top column
+    # Krylov cycles run from the default product seed only. The product states then start the solve as they stand.
+    plan = warm === nothing && s.seed === :product ? _krylov_plan(s, N, nb) : nothing
+    P = plan === nothing ? nothing : _chebyshev_product_block(op, T, nb)
+    lazy = P !== nothing
+    lazy || (plan = nothing)
+    X0 = lazy ? P : _chebyshev_start(s, op, T, N, nb, warm, rng)               # host data either way
     H = _chebyshev_operator(op, s.on, nb)
 
     # Block, image and three scratch blocks of nb columns, all on s.on.
@@ -567,15 +690,34 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     X = similar(bufs[1])
     HX = similar(bufs[1])
     none = view(X, :, 1:0)
-
-    # The seed's Rayleigh–Ritz.
-    W, S = bufs[2], bufs[3]
-    _normalize_columns!(bufs[1])
-    _orthonormalize!(s, W, bufs[1], none, S, rng)
-    mul!(bufs[1], H, W)
+    lap!(:start, X)
     matvecs = nb
-    θ = Vector{R}(_rayleigh_ritz!(X, HX, W, bufs[1]))
+    θseed = nothing
+    if lazy
+        # The product states are orthonormal. Their Ritz values place the first filter, and the first Krylov cycle
+        # starts from `plan.block` random combinations of their Ritz vectors, kept in the first columns of X, each
+        # with the random admixture of the product seed (`_SEED_ADMIXTURE`).
+        mul!(bufs[2], H, bufs[1])
+        lap!(:apply, X)
+        F = eigen(_host_hermitian(bufs[1]' * bufs[2]))
+        θ = Vector{R}(F.values)
+        θseed = copy(θ)
+        V = view(X, :, 1:plan.block)
+        mul!(V, bufs[1], _to_storage(X, F.vectors * randn(rng, T, nb, plan.block)))
+        Rn = _to_storage(X, randn(rng, T, N, plan.block))
+        V .+= (_SEED_ADMIXTURE .* _colnorms(V) ./ _colnorms(Rn)) .* Rn
+    else
+        # The seed's Rayleigh–Ritz.
+        W, S = bufs[2], bufs[3]
+        _normalize_columns!(bufs[1])
+        _orthonormalize!(s, W, bufs[1], none, S, rng)
+        lap!(:ortho, X)
+        mul!(bufs[1], H, W)
+        lap!(:apply, X)
+        θ = Vector{R}(_rayleigh_ritz!(X, HX, W, bufs[1]))
+    end
     _check_bound(s, θ, λmax)
+    lap!(:rayleigh_ritz, X)
 
     res = fill(R(Inf), nb)
     prev = fill(R(Inf), nb)
@@ -584,21 +726,28 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     λcut = R(NaN)
     deg = 0
     need = m
+    cycles = 0
+    kmatvecs = 0
+    stallok = false                                              # whether the last step was a filter step (see below)
+    Q = HQ = nothing
     while true
         act = nlock+1:nb
-        prev[act] .= view(res, act)
-        res[act] .= _residual_norms!(view(bufs[1], :, 1:length(act)), view(X, :, act), view(HX, :, act), view(θ, act))
+        if !(lazy && it == 0)                                    # the lazy start has no Ritz vectors yet
+            prev[act] .= view(res, act)
+            res[act] .= _residual_norms!(view(bufs[1], :, 1:length(act)), view(X, :, act), view(HX, :, act), view(θ, act))
+        end
         # The seed's Rayleigh–Ritz is never trusted: every column is filtered at least once before it can
         # lock, so a small component along a state outside the seed's span is amplified first. A block
         # spanning the whole space (nb = N) is exact as it stands.
         filtered = it >= 1 || nb == N
         floor = _residual_floor(hbound, minimum(θ))
         lockable(j) = res[j] <= _lock_threshold(s.tol, floor) ||
-                      (_floor_bound(s.tol, floor) && deg > 0 &&
+                      (_floor_bound(s.tol, floor) && deg > 0 && stallok &&
                        _stalled(res[j], prev[j], floor, deg * _log_gain(θ[j], λcut, λmax)))
         while filtered && nlock < nb && lockable(nlock + 1)
             nlock += 1
         end
+        lap!(:residuals, X)
         s.callback === nothing ||
             s.callback((; iteration=it, λ=copy(θ), residuals=copy(res), n_locked=nlock, λ_cut=λcut, λ_max=λmax, degree=deg))
         need = m + _counted_guards(θ, m, g, λcut, λmax, deg)                     # m plus the counted guards
@@ -617,6 +766,34 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
         λcut < λmax || error("ChebyshevFilter: the block's largest Ritz value $(θ[nb]) reaches the upper end λ_max = $λmax " *
                              "of the filter interval ($(_bound_name(s))); the block spans the top of the spectrum " *
                              "(nb = $nb of N = $N), use Dense()")
+        # A Krylov cycle while wanted columns are unlocked, at most `s.krylov` of them, then filter steps.
+        # A cycle restarts from fewer columns than the block holds, so it can leave a column's residual higher than
+        # it found it. The stall rule, which reads an unhalved residual as a column at the roundoff floor, therefore
+        # applies after filter steps only (on the 16001-state transmon leaf on the A4500, stall locks after a cycle
+        # raised the residual error at return in 7 of 12 solves).
+        if plan !== nothing && cycles < s.krylov && (cycles == 0 || nlock < m) && na >= plan.block
+            kb = plan.block
+            if Q === nothing
+                Q = similar(X, N, plan.blocks * kb)
+                HQ = similar(X, N, plan.blocks * kb)
+            end
+            A = view(bufs[1], :, 1:kb)
+            if cycles == 0
+                copyto!(A, view(X, :, 1:kb))
+            else
+                mul!(A, view(X, :, act), _to_storage(X, randn(rng, T, na, kb)))
+            end
+            out = _krylov_cycle!(s, H, X, HX, θ, nlock, bufs, Q, HQ, λcut, λmax, kb, rng, lap!)
+            if out !== nothing
+                deg, mv = out
+                cycles += 1
+                stallok = false
+                kmatvecs += mv
+                matvecs += mv
+                _check_bound(s, view(θ, act), λmax)
+                continue
+            end
+        end
         A, B, C = (view(b, :, 1:na) for b in bufs)
         deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
         Z = _chebyshev_filter!(A, B, C, H, view(X, :, act), λcut, λmax, deg, s.rescale_every)
@@ -625,12 +802,23 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
                   "($(_bound_name(s))) is below the true largest eigenvalue, so the filter amplifies the top of the " *
                   "spectrum; use bound=:gershgorin")
         Wv, Sv = Z === A ? (B, C) : Z === B ? (C, A) : (A, B)    # the two scratch blocks the result is not in
+        lap!(:filter, X)
         _normalize_columns!(Z)
         _orthonormalize!(s, Wv, Z, view(X, :, 1:nlock), Sv, rng)
+        lap!(:ortho, X)
         HZ = mul!(Z, H, Wv)                                       # Z is free after orthonormalization
         matvecs += (deg + 1) * na
+        lap!(:apply, X)
         θ[act] .= _rayleigh_ritz!(view(X, :, act), view(HX, :, act), Wv, HZ)
         _check_bound(s, view(θ, act), λmax)
+        stallok = true
+        lap!(:rayleigh_ritz, X)
+    end
+    krylov = plan === nothing ? nothing : (; block=plan.block, cycles, matvecs=kmatvecs, fallback=false)
+    if cycles > 0 && _krylov_suspect(sort(θ), θseed, m, plan.block, 10 * max(s.tol, _residual_floor(hbound, minimum(θ))))
+        plain = ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback, 0)
+        E, V, resid, stats = _chebyshev_solve(plain, op, m, warm)
+        return E, V, resid, merge(stats, (; matvecs=stats.matvecs + matvecs, krylov=merge(krylov, (; fallback=true))))
     end
 
     # The lowest m locked pairs, checked again with a fresh application of the operator.
@@ -654,9 +842,11 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
         error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound on return")
     worst > s.tol && @debug "ChebyshevFilter: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
                             "at the roundoff floor 10 eps‖H‖ = $floor"
+    Eh, Vh = Vector{R}(E), Matrix{T}(Array(Vs))
+    lap!(:accept, X)
     stats = (; converged=m, iterations=it, matvecs, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut, λ_max=λmax,
-             floor, polish_rounds)
-    return Vector{R}(E), Matrix{T}(Array(Vs)), resid, stats
+             floor, polish_rounds, krylov, seconds=(; seconds...))
+    return Eh, Vh, resid, stats
 end
 
 """

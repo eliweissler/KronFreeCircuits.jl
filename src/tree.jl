@@ -172,6 +172,9 @@ ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdi
             certify=:auto, maxnnz=10^8) =
     ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, certify, maxnnz)
 
+# The largest `degree` a ChebyshevFilter accepts.
+const _MAX_DEGREE = 10_000
+
 """
     ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
                     bound=:gershgorin, seed=:product, on=Array, callback=nothing)
@@ -268,6 +271,28 @@ columns lock. This can fail silently with a weak filter (a low `degree`, or a sp
 block) combined with a loose `tol`, or at a small `extra`. Use `tol ≤ 1e-6` and the default or a larger
 `extra`, and `ShiftInvert()` (certified) or `Dense()` when completeness matters.
 
+# Krylov cycles
+
+With the default `seed=:product`, a block of at least 32 columns and an operator of at least 4 times the Krylov
+dimension below, the solve starts
+with up to two block Krylov cycles and finishes with the filter iterations described above. A cycle takes a start
+block of 16 to 32 columns, random combinations of the current Ritz vectors, and builds an orthonormal basis of the
+block Krylov space of the filtered operator `p(H)`, about `1.5` times the unlocked columns wide. Every new block is
+the filtered image of the previous one, orthogonalized against the locked columns and all earlier blocks. Rayleigh–Ritz
+with `H` on that basis then replaces the unlocked columns. A cycle counts as one iteration for `maxiter` and the
+`callback`, and its columns lock by the same residual rule, with the same guards. The stall rule applies after filter
+iterations only. The first cycle starts from the product states as they stand, with the random admixture added to its
+start block, so the callback's residuals at iteration 0 are `Inf`. A cycle needs far fewer filter applications than
+filter iterations on the whole block. On the A4500 the coupled zero-pi leaf at `m = 300` went from 111962 column
+applies to about 45000 and from 2.95 s to 1.2 to 1.4 s.
+
+A Krylov space holds at most as many copies of a degenerate level as its start block has columns. The solve
+therefore checks the converged energies. If one lies above the product seed's Ritz value of the same index, an upper
+bound on that eigenvalue, or if 16 or more of them cluster within `10 max(tol, floor)` starting among the lowest `m`,
+the solve runs again with filter iterations alone, which keep every column of the seed. A `seed=:random` solve, a
+small block, a small operator and a single-mode leaf above 2000 states (which has no product seed) run the filter iterations alone.
+The cycles hold two more blocks of about `1.5 nb` columns on the solver's storage.
+
 # Performance
 
 A leaf operator stored as fused global bands (no dense factor, at most 64 flat-index offsets) applies each
@@ -294,9 +319,6 @@ and 8 threads). Other operators apply `H` and update the recurrence as two passe
   for sequences of Hermitian eigenvalue problems", ACM Trans. Math. Softw. 45(2), 21 (2019),
   [doi:10.1145/3313828](https://doi.org/10.1145/3313828). A related ChFSI implementation with locking.
 """
-# The largest `degree` a ChebyshevFilter accepts.
-const _MAX_DEGREE = 10_000
-
 struct ChebyshevFilter <: Solver
     tol::Float64
     degree::Int

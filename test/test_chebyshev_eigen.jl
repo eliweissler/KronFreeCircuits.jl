@@ -1,5 +1,5 @@
 using Random
-using KronFreeCircuits: ChebyshevFilterEigen, Dense, solve, product_seed
+using KronFreeCircuits: ChebyshevFilterEigen, Dense, solve, product_seed, AxisTerm, DiagonalOp, DenseOp
 # LinearSolve is a dependency of the package and not of the test environment, so it is reached through the package.
 const LS = KronFreeCircuits.LinearSolve
 const SRP = LS.EigenvalueTarget.SmallestRealPart
@@ -72,4 +72,76 @@ const SRP = LS.EigenvalueTarget.SmallestRealPart
     @test_throws ArgumentError LS.solve(LS.EigenvalueProblem(H; num_eigenpairs=m, eigentarget=SRP, X0=randn(5, 3)), alg)
     @test_throws ArgumentError ChebyshevFilterEigen(seed=:nope)
     @test_throws ArgumentError ChebyshevFilterEigen(extra=1)
+end
+
+@testset "ChebyshevFilterEigen: Krylov cycles from the product seed" begin
+    lowpairs(H, m; kw...) = LS.solve(LS.EigenvalueProblem(H; num_eigenpairs=m, eigentarget=SRP), ChebyshevFilterEigen(; kw...))
+    # A coupled zero-pi leaf of 2567 states, large enough for the cycles (they need 4 times the Krylov dimension).
+    spec, θ = load_spec(fixture("zero_pi.json")), zero_pi_params()
+    leaf = Node([:theta => ChargeBasis(8), :phi => PhaseGrid(-6π, 6π, 151; order=6)]; solver=Dense(), keep=lowest(1))
+    H = KronFreeCircuits.operator(quiet(() -> materialize(leaf, spec, θ)))
+    Ed, Vd = solve(Dense(), H, 0)
+    Random.seed!(21)
+    its = Int[]
+    sol = lowpairs(H, 12; callback=info -> push!(its, info.iteration))
+    @test sol.stats.krylov.cycles >= 1 && sol.stats.krylov.matvecs > 0
+    @test sol.u ≈ Ed[1:12] atol=1e-7
+    check_eigenpairs(H, sol.u, sol.vectors; tol=1e-8)
+    @test maximum(sol.resid) <= 1e-8
+    @test its == 0:sol.stats.iterations                              # a cycle counts as an iteration
+    plain = lowpairs(H, 12; krylov=0)                                  # filter steps only
+    @test plain.stats.krylov === nothing
+    @test plain.u ≈ sol.u atol=1e-7
+    @test sol.stats.matvecs < plain.stats.matvecs
+    E, V = solve(ChebyshevFilter(), H, 12)                           # the package solver runs the cycles too
+    @test E ≈ Ed[1:12] atol=1e-7
+    @test lowpairs(H, 12; seed=:random).stats.krylov === nothing        # the cycles start from the product seed only
+    @test lowpairs(H, 12; krylov=2, maxiter=1).stats.iterations == 1
+    @test_throws ArgumentError ChebyshevFilterEigen(krylov=-1)
+
+    # Exactly degenerate levels in real arithmetic (two identical oscillators, 1600 states).
+    Hr = two_identical_real_oscillators(40)
+    Er, _ = solve(Dense(), Hr, 0)
+    for m in (9, 10)                                                 # m = 9 cuts through a degenerate level
+        Random.seed!(22)
+        sr = lowpairs(Hr, m)
+        @test sr.stats.krylov.cycles >= 1
+        @test sr.vectors isa Matrix{Float64}
+        @test sr.u ≈ Er[1:m] atol=1e-7
+        check_eigenpairs(Hr, sr.u, sr.vectors; tol=1e-8)
+    end
+
+    # A level of higher multiplicity than the cycles' start block has columns. Three identical oscillators of 12
+    # states have a 21-fold level at energy 5 below the 60 wanted states, and a Krylov space from 16 start columns
+    # holds 16 copies of it. The check on the converged energies sends the solve back to filter iterations alone.
+    nvec = collect(0.0:11)
+    H3 = KronFreeCircuits.KronFreeOperator([12, 12, 12], [AxisTerm(1.0, [(a, DiagonalOp(nvec))]) for a in 1:3])
+    E3 = sort(vec([i + j + k for i in nvec, j in nvec, k in nvec]))
+    Random.seed!(24)
+    s3 = lowpairs(H3, 60)
+    @test s3.stats.krylov.block == 16 && s3.stats.krylov.fallback
+    @test s3.u ≈ E3[1:60] atol=1e-7
+    check_eigenpairs(H3, s3.u, s3.vectors; tol=1e-8)
+    @test !sol.stats.krylov.fallback
+
+    # A product seed that spans an exactly invariant subspace and misses the ground state. The lowest 43 product
+    # states have energies 0 to 42, and a coupling between two product states at energies 200 and 201 pushes one
+    # state down to −0.5. The cycles reach it through the random admixture of their start block.
+    X = zeros(40, 40); X[1, 2] = X[2, 1] = 1
+    Pj = zeros(40, 40); Pj[6, 6] = 1
+    c = sqrt((402^2 - 1) / 4)
+    Ht = KronFreeCircuits.KronFreeOperator([40, 40], [AxisTerm(1.0, [(1, DiagonalOp(collect(0.0:39)))]),
+                                                      AxisTerm(40.0, [(2, DiagonalOp(collect(0.0:39)))]),
+                                                      AxisTerm(c, [(1, DenseOp(X)), (2, DenseOp(Pj))])])
+    Et, Vt = solve(Dense(), Ht, 0)
+    @test Et[1:3] ≈ [-0.5, 0, 1] atol=1e-9
+    P = product_seed(Ht, 43)
+    @test norm(Ht * P - P * (P' * (Ht * P))) == 0 && norm(P' * Vt[:, 1]) == 0
+    for tol in (1e-8, 1e-4)
+        Random.seed!(23)
+        st = lowpairs(Ht, 3; tol=tol)
+        @test st.stats.krylov.cycles >= 1
+        @test st.u ≈ Et[1:3] atol=10tol
+        check_eigenpairs(Ht, st.u, st.vectors; tol=2tol)
+    end
 end
