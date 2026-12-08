@@ -36,7 +36,7 @@ const _POLISH_ROUNDS = 3
 # the rounding left along the high end of the spectrum, and the projection removes most of it. On the 8000-point
 # fluxonium grid one round took the residuals from 8 to 10 eps·‖H‖ down to 2 to 6.6. H is applied in halves of
 # m columns, within the operator's block capacity.
-function _polish_pairs(s::ChebyshevFilter, H::KronFreeOperator, E::AbstractVector, V::AbstractMatrix, rng)
+function _polish_pairs(s, H, E::AbstractVector, V::AbstractMatrix, rng)
     m = size(V, 2)
     Z = similar(V, size(V, 1), 2m)
     copyto!(view(Z, :, 1:m), V)
@@ -69,6 +69,12 @@ end
 # from 13.8 to 8.1 s and the A4500 solve from 2.98 to 2.70 s.
 function _chebyshev_step!(C::AbstractMatrix, H::KronFreeOperator, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real)
     H.bands !== nothing && eltype(C) == eltype(H) && return _cheb_bands!(C, H.bands, B, A, 2 / e, 2c / e)
+    return _chebyshev_step_generic!(C, H, B, A, c, e)
+end
+# Any other operator: one `mul!` and one broadcast. An operator type with a fused step adds a method as above.
+_chebyshev_step!(C::AbstractMatrix, H, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real) =
+    _chebyshev_step_generic!(C, H, B, A, c, e)
+function _chebyshev_step_generic!(C, H, B, A, c, e)
     mul!(C, H, B)
     C .= (2 / e) .* (C .- c .* B) .- A
     return C
@@ -81,7 +87,7 @@ end
 scale per column. Every `rescale_every` steps the live pair is divided column-wise by the norm of the
 newer member. `A`, `B` and `C` are scratch of `X`'s size, and the result is one of them.
 """
-function _chebyshev_filter!(A, B, C, H::KronFreeOperator, X, λcut::Real, λmax::Real, degree::Int, rescale_every::Int)
+function _chebyshev_filter!(A, B, C, H, X, λcut::Real, λmax::Real, degree::Int, rescale_every::Int)
     c = (λmax + λcut) / 2
     e = (λmax - λcut) / 2
     copyto!(A, X)                                                # T_0
@@ -186,7 +192,7 @@ function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::Ab
     return W
 end
 
-_orthonormalize!(s::ChebyshevFilter, W, Z, L, S, rng) =
+_orthonormalize!(s, W, Z, L, S, rng) =
     s.ortho === :svqb ? _svqb!(W, Z, L, S, rng) : _cholqr!(W, Z, L, S, rng)
 
 # Rayleigh–Ritz on the orthonormal block W with HW = H W: the Ritz vectors and their images written
@@ -235,10 +241,10 @@ function _chebyshev_degree(degree::Int, θ1::Real, λcut::Real, λmax::Real)
     return cap >= degree ? degree : max(floor(Int, cap), 1)
 end
 
-_bound_name(s::ChebyshevFilter) = s.bound === :gershgorin ? "the Gershgorin bound" : "the user bound bound = $(s.bound)"
+_bound_name(s) = s.bound === :gershgorin ? "the Gershgorin bound" : "the user bound bound = $(s.bound)"
 
 # Any Rayleigh quotient above λmax proves the bound wrong (θ ≤ λ_max(H) ≤ bound for a valid one).
-function _check_bound(s::ChebyshevFilter, θ::AbstractVector, λmax::Real)
+function _check_bound(s, θ::AbstractVector, λmax::Real)
     slack = sqrt(eps(typeof(λmax))) * max(abs(λmax), one(λmax))
     top = maximum(θ)
     top <= λmax + slack ||
@@ -344,7 +350,7 @@ end
 const _WEAK_FILTER_GAIN = 2.0
 
 # For the maxiter error, when the last filter (cut λcut, degree deg, not lowered by the cap) was weak.
-function _weak_filter_hint(s::ChebyshevFilter, θ::AbstractVector, m::Int, λcut::Real, λmax::Real, deg::Int)
+function _weak_filter_hint(s, θ::AbstractVector, m::Int, λcut::Real, λmax::Real, deg::Int)
     deg == s.degree || return ""
     gain = deg * _log_gain(partialsort(θ, m), λcut, λmax)
     gain < _WEAK_FILTER_GAIN || return ""
@@ -366,35 +372,194 @@ function _chebyshev_done(θ::AbstractVector, nlock::Int, m::Int, need::Int=m)
 end
 
 """
-    solve(s::ChebyshevFilter, H::KronFreeOperator, m) -> (E, V)
+    ChebyshevFilterEigen(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
+                         bound=:gershgorin, seed=:product, on=Array, callback=nothing)
 
-The lowest `m` eigenpairs of `H` (`E` ascending, host arrays), by Chebyshev-filtered subspace
-iteration on a block of `nb = min(m + s.extra, N)` columns stored as `s.on` (an operator stored
-elsewhere is copied there, data and scratch, for the solve). See [`ChebyshevFilter`](@ref).
+Chebyshev-filtered subspace iteration as a LinearSolve eigenvalue algorithm, a subtype of
+`LinearSolve.AbstractEigenvalueAlgorithm`. It is the implementation behind [`ChebyshevFilter`](@ref), which
+documents the method, the options it shares with this type, the stop rule and the references.
+
+```julia
+using LinearSolve
+prob = EigenvalueProblem(H, num_eigenpairs=m, eigentarget=EigenvalueTarget.SmallestRealPart)
+sol = solve(prob, KronFreeCircuits.ChebyshevFilterEigen(on=Array))
+sol.u, sol.vectors, sol.resid, sol.stats
+```
+
+The problem's operator must be Hermitian. An operator that defines `ishermitian` is checked with it, and any other
+operator is taken to be Hermitian. Only `EigenvalueTarget.SmallestRealPart` (the lowest `num_eigenpairs`) is
+supported. A generalized problem, a shift or another target raises an `ArgumentError`.
+
+The operator is a `KronFreeOperator` or any object with `size`, `eltype` and `mul!` on blocks stored as `on`. A
+`KronFreeOperator` is copied to `on` for the solve when it is stored elsewhere, and any other operator is passed
+through `Adapt.adapt(on, A)`. With `bound=:gershgorin` the upper end of the filter interval is `gershgorin_bound`
+for a `KronFreeOperator` and the largest absolute row sum for an `AbstractMatrix`. Other operator types need a number.
+
+# The start block
+
+- `seed=:product` (the default) starts a `KronFreeOperator` from its product states, as `ChebyshevFilter` does.
+  An operator with no product structure starts from a random block.
+- `seed=:random` starts from a random block.
+- `seed` may be a matrix, or a function `A -> block` called with the problem's operator at every solve. A
+  function keeps one algorithm object reusable across a parameter sweep.
+- A warm start for one solve is the problem keyword `X0`, as in `EigenvalueProblem(H, num_eigenpairs=m,
+  eigentarget=EigenvalueTarget.SmallestRealPart, X0=V)`. `X0` may also be a keyword of `solve`, and a matrix in the
+  problem's `u0` is read the same way. A warm start takes precedence over `seed`.
+
+A block given as a matrix, by a function or as a warm start is used as it stands, with no random admixture. It may
+live on the host or on `on`. A block of `k` columns, fewer than the `num_eigenpairs + extra` the iteration holds, is
+filled up with columns `k + 1` onward of the `:product` start, which carry its random admixture, or with random
+columns for an operator without product states. Extra columns are dropped. Give fewer columns than the block holds
+when the given ones could span an invariant subspace that misses a low state, so that the filling columns can find it.
+
+# The solution
+
+`sol.u` holds the energies in ascending order and `sol.vectors` the eigenvectors as columns, both on the host.
+`sol.resid` holds the true residual norm of every returned pair, from a fresh application of the operator.
+`sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
+polish_rounds)`. A solve that does not converge raises an error, as `ChebyshevFilter` does, so a returned solution
+always has the return code `Success`.
 """
-function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
-    if s.on !== Array && Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt) === nothing
-        throw(ArgumentError("ChebyshevFilter(on=$(s.on)) needs `using CUDA, cuTENSOR` so the KronFreeCircuits CUDA extension " *
+struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
+    tol::Float64
+    degree::Int
+    extra::Int
+    maxiter::Int
+    rescale_every::Int
+    ortho::Symbol
+    bound::Union{Symbol,Float64}
+    seed::Any
+    on::Any
+    callback::Any
+    function ChebyshevFilterEigen(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
+                                  ortho::Symbol, bound::Union{Symbol,Real}, seed, on, callback)
+        _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound)
+        seed isa Symbol && !(seed in (:product, :random)) &&
+            throw(ArgumentError("ChebyshevFilter: seed must be :product, :random, a matrix or a function A -> block, got $(repr(seed))"))
+        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback)
+    end
+end
+ChebyshevFilterEigen(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
+                     seed=:product, on=Array, callback=nothing) =
+    ChebyshevFilterEigen(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback)
+ChebyshevFilterEigen(s::ChebyshevFilter) =
+    ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback)
+
+# What the iteration asks of an operator beyond `size`, `eltype` and `mul!` on blocks. Each has a fallback for any
+# operator and a method for the package operator. A fused recurrence step is a method of `_chebyshev_step!`.
+
+# An upper bound on the largest eigenvalue, or `nothing` when the operator type offers none.
+_chebyshev_upper_bound(H::KronFreeOperator) = gershgorin_bound(H)
+_chebyshev_upper_bound(A::AbstractMatrix) = maximum(sum(abs, A; dims=2))
+_chebyshev_upper_bound(A) = nothing
+
+# Raises when the storage `on` cannot hold the operator's block.
+function _chebyshev_check_storage(::KronFreeOperator, on)
+    if on !== Array && Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt) === nothing
+        throw(ArgumentError("ChebyshevFilter(on=$on) needs `using CUDA, cuTENSOR` so the KronFreeCircuits CUDA extension " *
                             "loads; without it the device path falls back to allocating methods"))
     end
-    N = size(H, 1)
+    return nothing
+end
+_chebyshev_check_storage(A, on) = nothing
+
+# The operator stored as `on`, ready to apply blocks of `nb` columns.
+function _chebyshev_operator(H::KronFreeOperator, on, nb::Int)
+    H = _on_storage(H, on; capacity=max(nb, _block_capacity(H)))             # the operator lives with the block
+    _block_capacity(H) < nb && (H = with_block_capacity(H, nb))
+    return H
+end
+_chebyshev_operator(A, on, nb::Int) = adapt(on, A)
+
+# The start block of `seed = :product` on the host, or `nothing` when the operator has no product seed.
+# The product seed gets a random admixture (`_SEED_ADMIXTURE`): its span can be
+# exactly invariant under H and miss a low state entirely, which no filter could then amplify.
+# The product seed diagonalizes every axis densely, which on one large axis is the whole problem (a single-mode
+# leaf of 8000 grid points took 37 s there and 16000 points 4.5 minutes), so above `_SEED_AXIS_MAX` it is random.
+_chebyshev_product_start(H::KronFreeOperator, ::Type{T}, nb::Int) where {T} =
+    maximum(H.dims) <= _SEED_AXIS_MAX ? _admixed_seed(T, product_seed(H, nb)) : nothing
+_chebyshev_product_start(A, ::Type, nb::Int) = nothing
+
+# The host start block of `nb` columns: the warm start `X0` when given, else the algorithm's seed. A given block of k
+# columns is used as it stands, cut to the block width or filled up to it with columns k+1 to nb of the product start
+# (random columns for an operator without one). Random filling columns put the block's top Ritz value in the middle
+# of the spectrum, and the high cut then weakens the filter (three oscillators, m = 8 of 20 columns warm from the
+# converged vectors, 5 iterations against 3 from the product seed).
+function _chebyshev_start(s, A, ::Type{T}, N::Int, nb::Int, X0, rng) where {T}
+    seed = X0 !== nothing ? X0 : s.seed isa Union{Symbol,AbstractMatrix} ? s.seed : s.seed(A)
+    if seed === :product
+        P = _chebyshev_product_start(A, T, nb)
+        return P === nothing ? randn(rng, T, N, nb) : P
+    end
+    seed === :random && return randn(rng, T, N, nb)
+    seed isa AbstractMatrix ||
+        throw(ArgumentError("ChebyshevFilter: the start block must be a matrix, got a $(typeof(seed))"))
+    size(seed, 1) == N ||
+        throw(ArgumentError("ChebyshevFilter: the start block has $(size(seed, 1)) rows, the operator dimension is $N"))
+    k = min(size(seed, 2), nb)
+    X = Matrix{T}(undef, N, nb)
+    copyto!(view(X, :, 1:k), Array(view(seed, :, 1:k)))
+    if k < nb
+        P = _chebyshev_product_start(A, T, nb)
+        copyto!(view(X, :, k+1:nb), P === nothing ? randn(rng, T, N, nb - k) : view(P, :, k+1:nb))
+    end
+    return X
+end
+
+# True residual norms ‖H v_j − E_j v_j‖ of the columns of `V` (host vector), with a fresh application of `H`.
+function _true_residuals(H, E::AbstractVector, V::AbstractMatrix)
+    R = mul!(similar(V), H, V)
+    R .-= V .* _to_storage(V, reshape(E, 1, :))
+    return vec(Array(_colnorms(R)))
+end
+
+"""
+    solve(prob::EigenvalueProblem, alg::ChebyshevFilterEigen; X0=nothing) -> EigenvalueSolution
+
+The lowest `prob.num_eigenpairs` eigenpairs of the Hermitian operator `prob.A` by Chebyshev-filtered subspace
+iteration. See [`ChebyshevFilterEigen`](@ref) for the options, the start block and the solution's fields.
+"""
+function LinearSolve.SciMLBase.solve(prob::LinearSolve.EigenvalueProblem, alg::ChebyshevFilterEigen, args...; kwargs...)
+    prob.B === nothing ||
+        throw(ArgumentError("ChebyshevFilterEigen solves the standard problem only, got a generalized one (B is given)"))
+    prob.shift === nothing ||
+        throw(ArgumentError("ChebyshevFilterEigen has no shift-and-invert, got shift = $(prob.shift)"))
+    prob.eigentarget == LinearSolve.EigenvalueTarget.SmallestRealPart ||
+        throw(ArgumentError("ChebyshevFilterEigen computes the lowest eigenpairs only, pass " *
+                            "eigentarget = EigenvalueTarget.SmallestRealPart, got $(prob.eigentarget)"))
+    A = prob.A
+    hasmethod(ishermitian, Tuple{typeof(A)}) && !ishermitian(A) &&
+        throw(ArgumentError("ChebyshevFilterEigen needs a Hermitian operator, and ishermitian(A) is false"))
+    kw = (; prob.kwargs..., kwargs...)
+    unknown = setdiff(keys(kw), (:X0,))
+    isempty(unknown) || throw(ArgumentError("ChebyshevFilterEigen: unknown keyword arguments $(Tuple(unknown)), the " *
+                                            "only one read is X0, and the options belong to the algorithm"))
+    X0 = get(kw, :X0, prob.u0)
+    m = prob.num_eigenpairs === nothing ? min(size(A, 1), 6) : Int(prob.num_eigenpairs)
+    E, V, resid, stats = _chebyshev_solve(alg, A, m, X0)
+    return LinearSolve.SciMLBase.build_eigenvalue_solution(prob, alg, E, V; resid, stats)
+end
+
+# The iteration behind `ChebyshevFilterEigen`, on a block of `nb = min(m + s.extra, N)` columns stored as `s.on`.
+# Returns the energies, the vectors (host arrays), the true residual norms and the statistics.
+function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
+    _chebyshev_check_storage(op, s.on)
+    N = size(op, 1)
     m >= 1 || throw(ArgumentError("ChebyshevFilter requires m >= 1, got $m"))
     m <= N || throw(ArgumentError("ChebyshevFilter: m = $m exceeds the operator dimension $N"))
     nb = min(m + s.extra, N)
-    T = eltype(H)
+    T = eltype(op)
     R = real(T)
     rng = Random.default_rng()
-    λmax = R(s.bound === :gershgorin ? gershgorin_bound(H) : s.bound)
-    hbound = gershgorin_bound(H)                                               # for the roundoff floor, whatever the bound
-    # Host data either way. The product seed gets a random admixture (`_SEED_ADMIXTURE`): its span can be
-    # exactly invariant under H and miss a low state entirely, which no filter could then amplify.
-    # The product seed diagonalizes every axis densely, which on one large axis is the whole problem (a single-mode
-    # leaf of 8000 grid points took 37 s there and 16000 points 4.5 minutes), so above `_SEED_AXIS_MAX` it is random.
-    product = s.seed === :product && maximum(H.dims) <= _SEED_AXIS_MAX
-    X0 = product ? _admixed_seed(T, product_seed(H, nb)) : randn(rng, T, N, nb)
+    ub = _chebyshev_upper_bound(op)
+    s.bound === :gershgorin && ub === nothing &&
+        throw(ArgumentError("ChebyshevFilter: no spectral bound is known for an operator of type $(typeof(op)), pass " *
+                            "bound = an upper bound on its largest eigenvalue"))
+    λmax = R(s.bound === :gershgorin ? ub : s.bound)
+    hbound = ub === nothing ? λmax : ub                                         # for the roundoff floor, whatever the bound
+    X0 = _chebyshev_start(s, op, T, N, nb, warm, rng)                             # host data either way
     g = max(min(_chebyshev_guards(s.extra), nb - 1 - m), 0)                      # guards stay below the top column
-    H = _on_storage(H, s.on; capacity=max(nb, _block_capacity(H)))             # the operator lives with the block
-    _block_capacity(H) < nb && (H = with_block_capacity(H, nb))
+    H = _chebyshev_operator(op, s.on, nb)
 
     # Block, image and three scratch blocks of nb columns, all on s.on.
     bufs = [adapt(s.on, Matrix{T}(X0))]
@@ -408,6 +573,7 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
     _normalize_columns!(bufs[1])
     _orthonormalize!(s, W, bufs[1], none, S, rng)
     mul!(bufs[1], H, W)
+    matvecs = nb
     θ = Vector{R}(_rayleigh_ritz!(X, HX, W, bufs[1]))
     _check_bound(s, θ, λmax)
 
@@ -417,6 +583,7 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
     it = 0
     λcut = R(NaN)
     deg = 0
+    need = m
     while true
         act = nlock+1:nb
         prev[act] .= view(res, act)
@@ -461,25 +628,47 @@ function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
         _normalize_columns!(Z)
         _orthonormalize!(s, Wv, Z, view(X, :, 1:nlock), Sv, rng)
         HZ = mul!(Z, H, Wv)                                       # Z is free after orthonormalization
+        matvecs += (deg + 1) * na
         θ[act] .= _rayleigh_ritz!(view(X, :, act), view(HX, :, act), Wv, HZ)
         _check_bound(s, view(θ, act), λmax)
     end
 
-    # The lowest m locked pairs, checked again with a fresh application of the package operator.
+    # The lowest m locked pairs, checked again with a fresh application of the operator.
     idx = sortperm(view(θ, 1:nlock))[1:m]
     E = θ[idx]
     Vs = X[:, idx]
-    worst, jw = _worst_true_residual(H, E, Vs)
+    resid = _true_residuals(H, E, Vs)
+    worst, jw = findmax(resid)
     floor = _residual_floor(hbound, E[1])
+    polish_rounds = 0
     for _ in 1:_POLISH_ROUNDS
         worst <= max(s.tol, floor) && break
         E, Vs = _polish_pairs(s, H, E, Vs, rng)
-        worst, jw = _worst_true_residual(H, E, Vs)
+        resid = _true_residuals(H, E, Vs)
+        worst, jw = findmax(resid)
+        polish_rounds += 1
     end
+    matvecs += m + 4m * polish_rounds
     bound = floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)"
     worst <= max(s.tol, floor) ||
         error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound on return")
     worst > s.tol && @debug "ChebyshevFilter: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
                             "at the roundoff floor 10 eps‖H‖ = $floor"
-    return Vector{R}(E), Matrix{T}(Array(Vs))
+    stats = (; converged=m, iterations=it, matvecs, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut, λ_max=λmax,
+             floor, polish_rounds)
+    return Vector{R}(E), Matrix{T}(Array(Vs)), resid, stats
+end
+
+"""
+    solve(s::ChebyshevFilter, H::KronFreeOperator, m) -> (E, V)
+
+The lowest `m` eigenpairs of `H` (`E` ascending, host arrays), by Chebyshev-filtered subspace
+iteration on a block of `nb = min(m + s.extra, N)` columns stored as `s.on` (an operator stored
+elsewhere is copied there, data and scratch, for the solve). See [`ChebyshevFilter`](@ref).
+It poses a LinearSolve `EigenvalueProblem` and solves it with [`ChebyshevFilterEigen`](@ref).
+"""
+function solve(s::ChebyshevFilter, H::KronFreeOperator, m::Int)
+    prob = LinearSolve.EigenvalueProblem(H; num_eigenpairs=m, eigentarget=LinearSolve.EigenvalueTarget.SmallestRealPart)
+    sol = LinearSolve.solve(prob, ChebyshevFilterEigen(s))
+    return sol.u, sol.vectors
 end
