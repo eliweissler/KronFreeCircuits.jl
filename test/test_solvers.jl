@@ -348,6 +348,23 @@ end
         E1 === nothing || @test isapprox(E, E1; atol=1e-7)
         E1 = E
     end
+    # Random start blocks that raised at return before the polish became a smoothing filter with Rayleigh–Ritz on the
+    # block. On this grid columns lock on stalled residuals of 10 to 21 eps·‖H‖, and the old polish (Rayleigh–Ritz on
+    # span[V, H V − V E]) left one or two of them above tol (seeds 1 and 8 here, about one start in four).
+    for seed in (1, 8)
+        Random.seed!(seed)
+        E, V = solve(ChebyshevFilter(), H, 8)
+        check_eigenpairs(H, E, V; tol=1e-8)
+        @test isapprox(E, E1; atol=1e-7)
+    end
+    # The 16001-state transmon charge basis at m = 50: one column locks at twice the floor and the others far below
+    # it. The old polish normalized their residuals, which are rounding and lie partly along the block, and returned
+    # residuals of 7e-3 from this start block.
+    Ht = leafop(load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3), ChargeBasis(8000))
+    Random.seed!(2)
+    Et, Vt = solve(ChebyshevFilter(), Ht, 50)
+    check_eigenpairs(Ht, Et, Vt; tol=KronFreeCircuits._residual_floor(gershgorin_bound(Ht), Et[1]))
+    @test Et ≈ solve(ShiftInvert(), Ht, 50)[1] atol=5e-7
     # The 7999-state transmon charge basis at m = 6 is a weak filter (λ_max ≈ 6.4e7 against λ_cut ≈ 2e3). The default
     # degree rises to the amplification cap and converges in a few iterations, where degree 100 took 50 (maxiter).
     spec, θ = load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3)
@@ -369,7 +386,8 @@ end
     V0 = F.vectors[:, 1:4] .+ 1e-12 .* F.vectors[:, end-3:end]                # a top-of-spectrum error
     E0 = F.values[1:4]
     r(E, V) = maximum(norm(Hs * V[:, k] - E[k] * V[:, k]) for k in 1:4)
-    Ep, Vp = KronFreeCircuits._polish_pairs(ChebyshevFilter(), Hs, E0, V0, Random.default_rng())
+    λtop = gershgorin_bound(Hs)
+    Ep, Vp, _ = KronFreeCircuits._polish_pairs(ChebyshevFilter(), Hs, E0, V0, Random.default_rng(), F.values[40], λtop, 100, Int[])
     @test r(Ep, Vp) < r(E0, V0) / 10
     @test Ep ≈ E0 atol=1e-10
     @test abs.(Vp' * F.vectors[:, 1:4]) ≈ I atol=1e-8

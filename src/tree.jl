@@ -200,8 +200,10 @@ interval and amplifies everything below it, then orthonormalizes and performs Ra
   along the top of the spectrum, which alone gives residuals of several eps·‖H‖ and grows with the grid (about 1,
   4.5, 9 and 20 eps·‖H‖ at 1000 to 16000 points of the fluxonium grid). So columns also lock below twice the floor,
   or once their residual stalls below `100` times it (less than halved by a filter that promised a factor of about
-  10). Before acceptance, pairs above the threshold are polished by up to three rounds of Rayleigh–Ritz on
-  `span[V, H V − V E]`, which removes that rounding (1 to 3 eps·‖H‖ on the 16000-point grid, below LAPACK's 5).
+  10). Before acceptance, pairs above the threshold are polished by up to three rounds. A round is a short
+  filter with its cut far above the block, which removes that rounding, then Rayleigh–Ritz on the block. The second
+  and third rounds first repeat the last filter of the solve on the wanted columns, for what a column locked on a
+  stalled residual still lacks (0.5 eps·‖H‖ on the 16000-point grid, below LAPACK's 5).
   No column locks, and the iteration does not stop, before the first filter application (unless the
   block spans the whole space, `nb = N`). The seed's own Rayleigh–Ritz is never accepted, since a seed
   spanning an invariant subspace has zero residuals there however far it lies from the lowest states.

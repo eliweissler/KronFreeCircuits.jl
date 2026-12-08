@@ -537,6 +537,28 @@ end
     @test sr.u ≈ Er[1:10] atol=1e-7
 end
 
+@testset "ChebyshevFilter on stiff single-mode leaves on the device: the polish at the roundoff floor" begin
+    # Start blocks that raised at return on the A4500 before the polish became a smoothing filter with Rayleigh–Ritz on
+    # the block (see the stiff-leaf tests of test_solvers.jl): the 16000-point fluxonium grid, where columns lock on
+    # stalled residuals near twice tol, and the 16001-state transmon charge basis, where one column locks at twice
+    # the roundoff floor.
+    leafop(spec, θ, b) = KronFreeCircuits.operator(quiet(() -> materialize(Node([only(spec.modes).name => b]; solver=ShiftInvert(),
+                                                                                compute=1, keep=lowest(1)), spec, θ)))
+    Hf = leafop(load_spec(fixture("fluxonium.json")), (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π), PhaseGrid(-10π, 10π, 16000; order=8))
+    Ef, _ = solve(ShiftInvert(), Hf, 8)
+    for seed in (1, 2, 3, 8)
+        Random.seed!(seed)
+        E, V = solve(ChebyshevFilter(on=CuArray), Hf, 8)
+        check_eigenpairs(Hf, E, V; tol=1e-8)
+        @test E ≈ Ef atol=1e-7
+    end
+    Ht = leafop(load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3), ChargeBasis(8000))
+    Random.seed!(2)
+    E, V = solve(ChebyshevFilter(on=CuArray), Ht, 50)
+    check_eigenpairs(Ht, E, V; tol=KronFreeCircuits._residual_floor(gershgorin_bound(Ht), E[1]))
+    @test E ≈ solve(ShiftInvert(), Ht, 50)[1] atol=5e-7
+end
+
 @testset "LOBPCG and ChebyshevFilter on the device in real arithmetic equal Dense on the host" begin
     Random.seed!(82)
     for (name, H, m, extra) in (("three real oscillators", real_three_oscillators(6), 8, 40),

@@ -23,35 +23,64 @@ _floor_bound(tol::Real, floor::Real) = _FLOOR_LOCK * floor > _LOCK_FRACTION * to
 # the floor and less than halved by a filter whose log-gain at its Ritz value promised at least `_STALL_GAIN` (a factor
 # of about 10). A weak filter's slow but steady progress is not a stall (the 7999-state transmon leaf at degree 100
 # gains 1.7 per iteration and would lock early, then fail the polish). The stall level grows with the grid (about 1, 4.5, 9 and 20
-# eps·‖H‖ on the 1000- to 16000-point fluxonium grids), and the polish takes it below the floor (16000 points: 15 to 23
-# down to 1 to 3 eps·‖H‖ in two rounds). A stalled column the polish cannot bring under the floor raises at return.
+# eps·‖H‖ on the 1000- to 16000-point fluxonium grids), and the polish takes it below the floor (16000 points: 10 to 21
+# down to 0.5 eps·‖H‖). A stalled column the polish cannot bring under the floor raises at return.
 const _STALL_LOCK = 100
 const _STALL_GAIN = 3.0
 _stalled(r::Real, rprev::Real, floor::Real, gain::Real) = gain >= _STALL_GAIN && r <= _STALL_LOCK * floor && r > rprev / 2
 
-# Polish rounds tried at return while a fresh residual exceeds max(tol, floor).
+# Polish rounds tried at return while a fresh residual exceeds max(tol, floor). The first is the smoothing filter
+# alone, the later ones a filter at the solve's last cut and degree before it.
 const _POLISH_ROUNDS = 3
 
-# One polish round: Rayleigh–Ritz on span[V, H V − V diag(E)], keeping the lowest m. The residual directions carry
-# the rounding left along the high end of the spectrum, and the projection removes most of it. On the 8000-point
-# fluxonium grid one round took the residuals from 8 to 10 eps·‖H‖ down to 2 to 6.6. H is applied in halves of
-# m columns, within the operator's block capacity.
-function _polish_pairs(s, H, E::AbstractVector, V::AbstractMatrix, rng)
+# The smoothing filter of the polish damps everything above this fraction of the spectrum (from the lowest energy
+# to λ_max, or above the solve's last cut if that is higher), at this degree. The wanted pairs lie far below the
+# cut, so twenty steps amplify them by about 1e5 over the top of the spectrum.
+const _SMOOTH_FRACTION = 0.1
+const _SMOOTH_DEGREE = 20
+
+# One polish round of the converged pairs (E, V). A column at the roundoff floor carries two errors. One is
+# rounding along the high end of the spectrum, which a filter step leaves behind: with the cut near the block a step
+# of the recurrence amplifies the wanted states by a factor barely above one, so the rounding of about the last
+# thousand steps is not outgrown. The other is what the column still lacks along the states next to the block,
+# hidden below the first when the column locked on a stalled residual. The smoothing filter, with its cut far above
+# the block, removes the first in a few steps. A filter at the solve's last cut `λcut` and degree `deg` before it,
+# on the columns `sel` alone (none leaves it out), reduces the second. Then the block is orthonormalized and
+# Rayleigh–Ritz is done in its
+# own m dimensions, where no direction has a large energy that rounding in the basis could mix in. On the
+# 16000-point fluxonium grid (m = 8, tol = 1e-8, residuals of 10 to 21 eps·‖H‖ at lock) the smoothing filter alone
+# left 0.5 eps·‖H‖ on most columns and 10 to 13 on one or two, and both filters left 0.5 to 0.6 on all.
+# The polish this replaces did Rayleigh–Ritz on span[V, H V − V E]. A residual at rounding level lies partly along
+# V and has a large energy, and the 16001-state transmon leaf (m = 50, one column at 1.1e-6 and the others at 1e-12)
+# came back from it with residuals of 5e-3 in about one solve of twelve. Returns E, V and the column applies.
+function _polish_pairs(s, H, E::AbstractVector, V::AbstractMatrix, rng, λcut::Real, λmax::Real, deg::Int, sel::AbstractVector{Int})
     m = size(V, 2)
-    Z = similar(V, size(V, 1), 2m)
-    copyto!(view(Z, :, 1:m), V)
-    RV = view(Z, :, m+1:2m)
-    mul!(RV, H, V)
-    RV .-= V .* _to_storage(V, reshape(E, 1, :))
+    A, B, C = similar(V), similar(V), similar(V)
+    applies = 0
+    Y = copy(V)
+    if deg > 0 && !isempty(sel)
+        k = length(sel)
+        Zs = _chebyshev_filter!(view(A, :, 1:k), view(B, :, 1:k), view(C, :, 1:k), H, V[:, sel], λcut, λmax, deg, s.rescale_every)
+        all(isfinite, Zs) || return E, V, deg * k
+        _normalize_columns!(Zs)
+        Y[:, sel] = Zs
+        applies += deg * k
+    end
+    E1 = minimum(E)
+    λs = max(E1 + _SMOOTH_FRACTION * (λmax - E1), λcut)
+    ds = min(_SMOOTH_DEGREE, _chebyshev_degree(s.degree, E1, λs, λmax))
+    Z = _chebyshev_filter!(A, B, C, H, Y, λs, λmax, ds, s.rescale_every)
+    applies += ds * m
+    all(isfinite, Z) || return E, V, applies                    # a wrong bound: the pairs stay as they are
     _normalize_columns!(Z)
-    W = similar(Z)
-    _svqb!(W, Z, view(V, :, 1:0), similar(Z), rng)
-    HW = similar(W)
-    mul!(view(HW, :, 1:m), H, view(W, :, 1:m))
-    mul!(view(HW, :, m+1:2m), H, view(W, :, m+1:2m))
+    W, S = Z === A ? (B, C) : Z === B ? (C, A) : (A, B)
+    _orthonormalize!(s, W, Z, view(V, :, 1:0), S, rng)
+    HW = mul!(Y, H, W)
+    applies += m
     F = eigen(_host_hermitian(W' * HW))
-    Vp = W * _to_storage(W, F.vectors[:, 1:m])
-    return F.values[1:m], Vp
+    Vp = W * _to_storage(W, F.vectors)
+    foreach(_release!, (A, B, C, Y))
+    return F.values, Vp, applies
 end
 
 # The Gram matrix Z'Z on Z's storage. The CUDA extension computes it with `gemm`, since cuBLAS `syrk` and `herk`, which
@@ -989,14 +1018,20 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
     worst, jw = findmax(resid)
     floor = _residual_floor(hbound, E[1])
     polish_rounds = 0
-    for _ in 1:_POLISH_ROUNDS
-        worst <= max(s.tol, floor) && break
-        E, Vs = _polish_pairs(s, H, E, Vs, rng)
-        resid = _true_residuals(H, E, Vs)
-        worst, jw = findmax(resid)
+    matvecs += m
+    for rnd in 1:_POLISH_ROUNDS
+        (worst <= max(s.tol, floor) || deg == 0) && break         # deg = 0: no filter ran (nb = N), nothing to polish
+        # The filter at the solve's cut is for the columns the smoothing round left near the threshold or above.
+        sel = rnd == 1 ? Int[] : findall(>(max(s.tol, floor) / 10), resid)
+        Ep, Vp, mv = _polish_pairs(s, H, E, Vs, rng, λcut, λmax, _chebyshev_degree(s.degree, minimum(E), λcut, λmax), sel)
+        rp = _true_residuals(H, Ep, Vp)
+        matvecs += mv + m
         polish_rounds += 1
+        maximum(rp) < worst || continue                          # a round that does not help is dropped
+        _release!(Vs)
+        E, Vs, resid = Ep, Vp, rp
+        worst, jw = findmax(resid)
     end
-    matvecs += m + 4m * polish_rounds
     bound = floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)"
     worst <= max(s.tol, floor) ||
         error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound on return")
