@@ -870,14 +870,9 @@ function product_seed(H::KronFreeOperator, k::Integer)
         end
         return X
     end
-    sums = sep.λ[1]
-    for a in 2:length(H.dims)
-        sums = vec(sums .+ transpose(sep.λ[a]))                   # axis 1 fastest
-    end
-    cart = CartesianIndices(Tuple(H.dims))
+    states = _lowest_product_states(H, sep, k)
     K = length(H.dims)
-    for (j, flat) in enumerate(partialsortperm(sums, 1:k))
-        idx = Tuple(cart[flat])
+    for (j, idx) in enumerate(states)
         if K == 1
             X[:, j] .= view(sep.U[1], :, idx[1])
         else
@@ -887,6 +882,34 @@ function product_seed(H::KronFreeOperator, k::Integer)
             end
             kron!(view(X, :, j), view(sep.U[K], :, idx[K]), v)
         end
+    end
+    return X
+end
+
+# The per-axis indices `(i_1, …, i_K)` of the `k` product states with the smallest summed energies `Σ_a λ_a[i_a]`.
+function _lowest_product_states(H::KronFreeOperator, sep, k::Integer)
+    sums = sep.λ[1]
+    for a in 2:length(H.dims)
+        sums = vec(sums .+ transpose(sep.λ[a]))                   # axis 1 fastest
+    end
+    cart = CartesianIndices(Tuple(H.dims))
+    return [Tuple(cart[flat]) for flat in partialsortperm(sums, 1:k)]
+end
+
+# `product_seed(H, k)` on the storage `on`. On a device the block is built there from the per-axis eigenvectors
+# (a few small uploads and one broadcast per axis), so its `prod(dims) × k` entries are never held or moved on the
+# host (coupled zero-pi leaf, 54300 × 340, about 0.07 s of host allocation and upload on the A4500). The columns are
+# the same products as `product_seed`'s.
+function _product_seed_on(H::KronFreeOperator, k::Integer, on)
+    sep = separable_eigenbases(H)
+    (on === Array || all(U -> U == I, sep.U)) && return adapt(on, product_seed(H, k))
+    n = prod(H.dims)
+    1 <= k <= n || throw(ArgumentError("product_seed: k must lie in 1:$n (the operator's dimension), got $k"))
+    states = _lowest_product_states(H, sep, k)
+    X = adapt(on, sep.U[1][:, [idx[1] for idx in states]])
+    for a in 2:length(H.dims)
+        Ua = adapt(on, sep.U[a][:, [idx[a] for idx in states]])
+        X = reshape(reshape(X, :, 1, k) .* reshape(Ua, 1, :, k), :, k)
     end
     return X
 end

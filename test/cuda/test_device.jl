@@ -505,6 +505,10 @@ end
         check_eigenpairs(Hx, sol.u, sol.vectors; tol=1e-8)
         @test lowpairs(Hx, 12; krylov=0).stats.krylov === nothing
     end
+    # The cycles' product states are built on the device, the same products as on the host.
+    Pd = KronFreeCircuits._product_seed_on(H, 52, CuArray)
+    @test Pd isa CuArray{Float64,2}
+    @test Array(Pd) ≈ KronFreeCircuits.product_seed(H, 52) atol=1e-14
     # A rejected first cycle under a weak filter. The second attempt reuses the work blocks and the operator copy
     # of the first, and the callback's iteration numbers run on.
     its = Int[]

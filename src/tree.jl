@@ -291,7 +291,7 @@ with `H` on that basis then replaces the unlocked columns. A cycle counts as one
 iterations only. The first cycle starts from the product states as they stand, with the random admixture added to its
 start block, so the callback's residuals at iteration 0 are `Inf`. A cycle needs far fewer filter applications than
 filter iterations on the whole block. On the A4500 the coupled zero-pi leaf at `m = 300` went from 111962 column
-applies to about 45000 and from 2.95 s to 1.2 to 1.4 s.
+applies to about 40000 and from 2.95 s to 0.66 s.
 
 A cycle restarts from fewer columns than the block holds, so under a weak filter its space can be worse than the
 block it would replace. A cycle is therefore rejected when one of its wanted Ritz values lies above the one it would

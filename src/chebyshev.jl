@@ -110,10 +110,10 @@ function _chebyshev_filter!(A, B, C, H, X, λcut::Real, λmax::Real, degree::Int
     return B
 end
 
-# Z ← Z − L (L' Z), twice (classical Gram–Schmidt against the orthonormal columns of L, repeated).
-function _project_out!(Z::AbstractMatrix, L::AbstractMatrix)
+# Z ← Z − L (L' Z), `passes` times (classical Gram–Schmidt against the orthonormal columns of L, repeated).
+function _project_out!(Z::AbstractMatrix, L::AbstractMatrix; passes::Int=2)
     size(L, 2) == 0 && return Z
-    for _ in 1:2
+    for _ in 1:passes
         mul!(Z, L, L' * Z, -one(eltype(Z)), one(eltype(Z)))
     end
     return Z
@@ -181,8 +181,10 @@ _cholqr_limit(::Type{R}) where {R} = R(0.1) / sqrt(eps(R))
 # Cholesky-QR of Z against the locked columns L into W, two passes (CholeskyQR2, S is scratch). A pass whose
 # Cholesky factorization fails or whose factor is too ill-conditioned (`_cholqr_limit`) falls back to SVQB
 # of Z, which drops and refills dependent directions. Z is left intact by the passes, so the fallback sees it.
-function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::AbstractMatrix, rng)
-    _project_out!(Z, L)
+function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::AbstractMatrix, rng; passes::Int=2, pre=(L,))
+    for Lp in pre
+        _project_out!(Z, Lp; passes)
+    end
     R = real(eltype(Z))
     src = Z
     for dst in (S, W)
@@ -193,12 +195,14 @@ function _cholqr!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::Ab
         mul!(dst, src, _to_storage(src, inv(F.U)))
         src = dst
     end
-    _project_out!(W, L)                     # round-off the U⁻¹ scaling amplified along L
+    _project_out!(W, L; passes)             # round-off the U⁻¹ scaling amplified along L
     return W
 end
 
-_orthonormalize!(s, W, Z, L, S, rng) =
-    s.ortho === :svqb ? _svqb!(W, Z, L, S, rng) : _cholqr!(W, Z, L, S, rng)
+# `passes` is the number of Gram–Schmidt passes before and after Cholesky-QR, before against the blocks `pre` and
+# after against L (SVQB always makes two against L).
+_orthonormalize!(s, W, Z, L, S, rng; passes::Int=2, pre=(L,)) =
+    s.ortho === :svqb ? _svqb!(W, Z, L, S, rng) : _cholqr!(W, Z, L, S, rng; passes, pre)
 
 # Rayleigh–Ritz on the orthonormal block W with HW = H W: the Ritz vectors and their images written
 # into Xa and HXa (which must not alias W, HW); returns the ascending Ritz values (host).
@@ -426,7 +430,8 @@ when the given ones could span an invariant subspace that misses a low state, so
 `sol.u` holds the energies in ascending order and `sol.vectors` the eigenvectors as columns, both on the host.
 `sol.resid` holds the true residual norm of every returned pair, from a fresh application of the operator.
 `sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
-polish_rounds, krylov, seconds)`. `seconds` holds the wall time of each phase. `krylov` is `nothing` when no cycle
+polish_rounds, krylov, seconds)`. `seconds` holds the wall time of each phase (`seed` is the start block built on
+the host, `start` its move to the solver's storage with the operator, and `download` the vectors' move back). `krylov` is `nothing` when no cycle
 could run, and otherwise `(; block, cycles, rejected, matvecs, fallback, checked)` with the start block's width, the
 cycles accepted and rejected, their column applies, whether the solve started again with filter iterations alone and
 whether a wide level was tested for completeness. After such a second start `iterations`, `matvecs` and `seconds` cover both attempts. A solve
@@ -498,6 +503,9 @@ end
 # The orthonormal product states themselves, with no admixture, or `nothing`.
 _chebyshev_product_block(H::KronFreeOperator, ::Type, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? product_seed(H, nb) : nothing
 _chebyshev_product_block(A, ::Type, nb::Int) = nothing
+# The same block on the storage `on`.
+_chebyshev_product_block(H::KronFreeOperator, on, ::Type, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? _product_seed_on(H, nb, on) : nothing
+_chebyshev_product_block(A, on, ::Type, nb::Int) = nothing
 
 # The host start block of `nb` columns: the warm start `X0` when given, else the algorithm's seed. A given block of k
 # columns is used as it stands, cut to the block width or filled up to it with columns k+1 to nb of the product start
@@ -539,13 +547,21 @@ end
 # (`_krylov_cycle!`) and finishes with the filter steps of subspace iteration. A cycle builds a Krylov space of about
 # `_KRYLOV_NCV` times the unlocked columns from a narrow start block, so it needs far fewer filter applications than a
 # filter step on the whole block needs to reach the same residuals. On the A4500 the coupled zero-pi leaf (54300
-# states, m = 300) went from 111962 column applies in 8 filter steps to about 45000 in two cycles and one step.
+# states, m = 300) went from 111962 column applies in 8 filter steps to about 40000 in one cycle.
 
 # The default number of cycles, `_KRYLOV_CYCLES`, is defined with `ChebyshevFilter`.
 
 # The seed of the generator behind the cycles' start blocks. It is local to a solve, so a default solve is repeatable
 # and leaves the global random stream alone, like the product seed's admixture (`_admixed_seed`).
 const _KRYLOV_RNG_SEED = 0x4b52594c
+
+# Gram–Schmidt passes of a new Krylov block against the earlier ones, before and after its Cholesky-QR. One pass
+# each is enough here. The filtered image of block i lies along blocks i − 1, i and the new one, up to round-off
+# (the three-term recurrence of block Lanczos, p(H) being Hermitian), and along the locked columns. So it is projected
+# against the locked columns and the last two blocks before Cholesky-QR, and against every earlier column once after
+# it, which removes what the factor's inverse amplified. Two passes against everything before and after, as a filter
+# step makes them, cost 0.39 s of the 1.12 s the coupled zero-pi leaf (m = 300) took on the A4500, against 0.14 s.
+const _KRYLOV_PASSES = 1
 
 # The Krylov dimension of a cycle over the number of unlocked columns (1.3 and 1.8 measured within noise of 1.5).
 const _KRYLOV_NCV = 1.5
@@ -673,7 +689,9 @@ function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, �
         Sv = Z === A ? B : A
         lap!(:filter, X)
         _normalize_columns!(Z)
-        _orthonormalize!(s, view(Q, :, nlock+i*b+1:nlock+(i+1)*b), Z, view(Q, :, 1:nlock+i*b), Sv, rng)
+        near = (view(Q, :, 1:nlock), view(Q, :, nlock+max(i-2, 0)*b+1:nlock+i*b))   # locked, and the last two blocks
+        _orthonormalize!(s, view(Q, :, nlock+i*b+1:nlock+(i+1)*b), Z, view(Q, :, 1:nlock+i*b), Sv, rng;
+                         passes=_KRYLOV_PASSES, pre=near)
         lap!(:ortho, X)
     end
     Qk = view(Q, :, nlock+1:nlock+ncv)
@@ -690,10 +708,13 @@ function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, �
     end
     Y = _to_storage(X, F.vectors[:, 1:na])
     mul!(view(X, :, act), Qk, Y)
-    mul!(view(HX, :, act), HQk, Y)
     θ[act] .= view(F.values, 1:na)
     lap!(:rayleigh_ritz, X)
-    return deg, applies, true
+    # The images of the Ritz vectors by a fresh application of H, which costs less than rotating HQ (zero-pi leaf,
+    # m = 300 on the A4500, 340 column applies in 2 ms against 55 ms for the product of 54300 × 522 by 522 × 340).
+    mul!(view(HX, :, act), H, view(X, :, act))
+    lap!(:apply, X)
+    return deg, applies + na, true
 end
 
 """
@@ -745,11 +766,11 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
     R = real(T)
     rng = Random.default_rng()
     # Wall time per phase. `lap!` waits for the device, so each phase is charged its own kernels.
-    seconds = carry === nothing ? Dict{Symbol,Float64}(k => 0.0 for k in (:start, :filter, :ortho, :apply, :rayleigh_ritz, :residuals, :check, :accept)) :
+    seconds = carry === nothing ? Dict{Symbol,Float64}(k => 0.0 for k in (:seed, :start, :filter, :ortho, :apply, :rayleigh_ritz, :residuals, :check, :accept, :download)) :
               carry.seconds
     base = carry === nothing ? 0 : carry.iterations              # iterations counted before this attempt
     tick = Ref(time_ns())
-    lap!(phase, like) = (_device_wait(like); t = time_ns(); seconds[phase] += (t - tick[]) * 1e-9; tick[] = t; nothing)
+    lap!(phase, like) = (like === nothing || _device_wait(like); t = time_ns(); seconds[phase] += (t - tick[]) * 1e-9; tick[] = t; nothing)
     ub = _chebyshev_upper_bound(op)
     s.bound === :gershgorin && ub === nothing &&
         throw(ArgumentError("ChebyshevFilter: no spectral bound is known for an operator of type $(typeof(op)), pass " *
@@ -759,14 +780,15 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
     g = max(min(_chebyshev_guards(s.extra), nb - 1 - m), 0)                      # guards stay below the top column
     # Krylov cycles run from the default product seed only. The product states then start the solve as they stand.
     plan = warm === nothing && s.seed === :product ? _krylov_plan(s, N, nb) : nothing
-    P = plan === nothing ? nothing : _chebyshev_product_block(op, T, nb)
+    P = plan === nothing ? nothing : _chebyshev_product_block(op, s.on, T, nb)   # on s.on already
     lazy = P !== nothing
     lazy || (plan = nothing)
-    X0 = lazy ? P : _chebyshev_start(s, op, T, N, nb, warm, rng)               # host data either way
+    X0 = lazy ? P : _chebyshev_start(s, op, T, N, nb, warm, rng)               # host data
+    lap!(:seed, lazy ? P : nothing)
     # The operator on s.on, and the block, its image and three scratch blocks of nb columns, all on s.on.
     if carry === nothing
         H = _chebyshev_operator(op, s.on, nb)
-        bufs = [adapt(s.on, Matrix{T}(X0))]
+        bufs = [lazy ? P : adapt(s.on, convert(Matrix{T}, X0))]
         append!(bufs, [similar(bufs[1]) for _ in 1:2])
         X = similar(bufs[1])
         HX = similar(bufs[1])
@@ -790,7 +812,7 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
         if _seed_invariant(G, bufs[2])
             lazy = false
             plan = nothing
-            copyto!(bufs[1], _admixed_seed(T, P))
+            copyto!(bufs[1], _chebyshev_product_start(op, T, nb))
             matvecs += nb
         end
     end
@@ -968,8 +990,9 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
         error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound on return")
     worst > s.tol && @debug "ChebyshevFilter: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
                             "at the roundoff floor 10 eps‖H‖ = $floor"
-    Eh, Vh = Vector{R}(E), Matrix{T}(Array(Vs))
     lap!(:accept, X)
+    Eh, Vh = convert(Vector{R}, E), convert(Matrix{T}, Vs isa Array ? Vs : Array(Vs))   # no second host copy
+    lap!(:download, X)
     Q === nothing || (_release!(Q); _release!(HQ))               # the work blocks go back to the device's pool at once
     foreach(_release!, bufs)
     _release!(X)
