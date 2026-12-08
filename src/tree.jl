@@ -175,9 +175,13 @@ ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdi
 # The largest `degree` a ChebyshevFilter accepts.
 const _MAX_DEGREE = 10_000
 
+# The default number of Krylov cycles (the `krylov` option). A second cycle pays when the product seed places the
+# first filter poorly (three-mode Fock leaf, 4 filter steps after one cycle against none after two).
+const _KRYLOV_CYCLES = 2
+
 """
     ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
-                    bound=:gershgorin, seed=:product, on=Array, callback=nothing)
+                    bound=:gershgorin, seed=:product, on=Array, callback=nothing, krylov=2)
 
 Block leaf solver using Chebyshev-filtered subspace iteration (Zhou–Saad ChFSI) on
 the package operator, on the host or a device. Each iteration applies to the unlocked columns of a
@@ -251,6 +255,9 @@ interval and amplifies everything below it, then orthonormalizes and performs Ra
 - `callback` is `nothing` or a function called once per iteration, after locking, with the named
   tuple `(; iteration, λ, residuals, n_locked, λ_cut, λ_max, degree)` of host copies. `λ_cut` and
   `degree` are those of the last filter, or `NaN` and `0` before the first. Its return value is ignored.
+- `krylov` is the largest number of block Krylov cycles that start a solve from the `:product` seed (see the Krylov
+  cycles section below). `krylov=0` turns the cycles off, and the solve then runs the filter iterations alone. A node
+  with `solver=Auto()` uses the default, so give a leaf `solver=ChebyshevFilter(krylov=0)` to turn them off there.
 
 `λ_cut` is the largest Ritz value `θ_nb` of the current block (initially of the seed's Rayleigh–Ritz).
 Every block direction is amplified, the lowest `m` the most, so the extra columns set the rate.
@@ -288,15 +295,26 @@ applies to about 45000 and from 2.95 s to 1.2 to 1.4 s.
 
 A cycle restarts from fewer columns than the block holds, so under a weak filter its space can be worse than the
 block it would replace. A cycle is therefore rejected when one of its wanted Ritz values lies above the one it would
-replace. After a rejected first cycle the solve runs again with filter iterations alone, and after a rejected later
+replace. After a rejected first cycle the solve starts again with filter iterations alone, and after a rejected later
 cycle it continues with filter iterations.
 
 A Krylov space holds at most as many copies of a degenerate level as its start block has columns. The solve
-therefore checks the converged energies. If one lies above the product seed's Ritz value of the same index, an upper
-bound on that eigenvalue, or if 16 or more of them cluster within `10 max(tol, floor)` starting among the lowest `m`,
-the solve runs again with filter iterations alone, which keep every column of the seed. A `seed=:random` solve, a
-small block, a small operator and a single-mode leaf above 2000 states (which has no product seed) run the filter iterations alone.
-The cycles hold two more blocks of about `1.5 nb` columns on the solver's storage.
+therefore checks the converged energies in two steps. If one lies above the product seed's Ritz value of the same
+index, an upper bound on that eigenvalue, the solve starts again with filter iterations alone, which keep every
+column of the seed. If as many of them as the start block has columns (16 to 32) or more cluster within
+`10 max(tol, floor)` starting among the lowest `m`, the level is tested for completeness. The start block of a solve
+without cycles is projected against the converged columns and filtered once, and Rayleigh–Ritz on it gives upper
+bounds on the eigenvalues outside the converged columns. The solve starts again only if one of them lies below the
+`m`-th energy. A complete wide level therefore costs one more filter pass on the block and no second solve.
+
+A solve that starts again counts on. The callback's iteration numbers continue, with the next number given to the
+start block of the second attempt, `maxiter` bounds both attempts together, and the work blocks and the operator
+copy are used again. A `seed=:random` solve, a small block, a small operator and a single-mode leaf above 2000
+states (which has no product seed) run the filter iterations alone, as does `krylov=0`. So does a solve whose
+product states span an invariant subspace (uncoupled modes, a diagonal operator), where the seed is the solution
+already and a filter iteration or two confirm it. The start blocks of the
+cycles come from a fixed random generator, so a default solve is repeatable and does not draw from the global one.
+The cycles hold two more blocks of about `1.5 nb` columns on the solver's storage, released when the cycles end.
 
 # Performance
 
@@ -335,16 +353,18 @@ struct ChebyshevFilter <: Solver
     seed::Symbol
     on::Any
     callback::Any
+    krylov::Int
     function ChebyshevFilter(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
-                             ortho::Symbol, bound::Union{Symbol,Real}, seed::Symbol, on, callback)
+                             ortho::Symbol, bound::Union{Symbol,Real}, seed::Symbol, on, callback, krylov::Integer=_KRYLOV_CYCLES)
         _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound)
         seed in (:product, :random) || throw(ArgumentError("ChebyshevFilter: seed must be :product or :random, got $(repr(seed))"))
-        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback)
+        krylov >= 0 || throw(ArgumentError("ChebyshevFilter: krylov must be at least 0, got $krylov"))
+        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback, krylov)
     end
 end
 ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
-                seed=:product, on=Array, callback=nothing) =
-    ChebyshevFilter(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback)
+                seed=:product, on=Array, callback=nothing, krylov=_KRYLOV_CYCLES) =
+    ChebyshevFilter(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback, krylov)
 
 # The option checks shared by `ChebyshevFilter` and `ChebyshevFilterEigen`.
 function _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound)

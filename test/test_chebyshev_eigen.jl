@@ -99,49 +99,144 @@ end
     @test lowpairs(H, 12; krylov=2, maxiter=1).stats.iterations == 1
     @test_throws ArgumentError ChebyshevFilterEigen(krylov=-1)
 
-    # Exactly degenerate levels in real arithmetic (two identical oscillators, 1600 states).
+    # The cycles' start blocks come from a generator of their own. A default solve is repeatable bit for bit and
+    # leaves the global random stream as it found it.
+    again = lowpairs(H, 12)
+    @test again.u == sol.u && again.vectors == sol.vectors && again.stats.matvecs == sol.stats.matvecs
+    Random.seed!(5); r1 = rand()
+    Random.seed!(5); lowpairs(H, 12); r2 = rand()
+    @test r1 == r2
+
+    # The `krylov` setting of the package solver turns the cycles off, at a tree leaf too.
+    @test ChebyshevFilter().krylov == 2 && ChebyshevFilter(krylov=0).krylov == 0
+    @test ChebyshevFilterEigen(ChebyshevFilter(krylov=1)).krylov == 1
+    @test_throws ArgumentError ChebyshevFilter(krylov=-1)
+    E0, V0 = solve(ChebyshevFilter(krylov=0), H, 12)
+    @test E0 == plain.u && V0 == plain.vectors
+    sys0 = quiet(() -> materialize(Node(leaf.children; solver=ChebyshevFilter(krylov=0), compute=12, keep=lowest(12)), spec, θ))
+    @test energies(sys0) == plain.u
+
+    # The cycles on a complex operator.
+    Hc = complexified(H)
+    sc = lowpairs(Hc, 12)
+    @test eltype(Hc) === ComplexF64 && sc.vectors isa Matrix{ComplexF64} && sc.stats.krylov.cycles >= 1
+    @test sc.u ≈ Ed[1:12] atol=1e-7
+    check_eigenpairs(Hc, sc.u, sc.vectors; tol=1e-8)
+
+    # A rejected first cycle. Under a weak filter (a bound far above the spectrum, a low degree) the first cycle's
+    # space is worse than the seed, so the solve starts again with filter iterations alone. The callback's iteration
+    # numbers run on, the column applies of both attempts are counted and `maxiter` bounds them together.
+    weak = (; bound=1e5, degree=60, extra=20)
+    its = Int[]
+    sw = lowpairs(H, 40; weak..., callback=info -> push!(its, info.iteration))
+    kw = sw.stats.krylov
+    @test kw.fallback && kw.cycles == 0 && kw.rejected == 1 && !kw.checked
+    @test its == 0:sw.stats.iterations
+    @test sw.u ≈ Ed[1:40] atol=1e-7
+    check_eigenpairs(H, sw.u, sw.vectors; tol=1e-8)
+    pw = lowpairs(H, 40; weak..., krylov=0)
+    @test sw.stats.iterations == pw.stats.iterations + 1               # the rejected cycle, then the plain solve
+    @test sw.stats.matvecs == pw.stats.matvecs + 60 + kw.matvecs       # plus the seed's image and the cycle
+    @test all(>=(0), values(sw.stats.seconds)) && sw.stats.seconds.filter >= pw.stats.seconds.filter / 4
+    @test lowpairs(H, 40; weak..., maxiter=sw.stats.iterations).stats.iterations == sw.stats.iterations
+    err = try lowpairs(H, 40; weak..., maxiter=sw.stats.iterations - 1); nothing catch e; e end
+    @test err isa ErrorException && occursin("maxiter = $(sw.stats.iterations - 1)", err.msg)
+
+    # A rejected later cycle. The first cycle is accepted and the second is not, and the solve goes on with filter
+    # iterations on the block the first one left.
+    sl = lowpairs(H, 40; bound=1e4, degree=25)
+    @test sl.stats.krylov.cycles == 1 && sl.stats.krylov.rejected == 1 && !sl.stats.krylov.fallback
+    @test sl.u ≈ Ed[1:40] atol=1e-7
+    check_eigenpairs(H, sl.u, sl.vectors; tol=1e-8)
+
+    # Exactly degenerate levels in real arithmetic (two identical oscillators, 1600 states). The modes are uncoupled,
+    # so the product states span an invariant subspace and the solve runs the filter iterations alone.
     Hr = two_identical_real_oscillators(40)
     Er, _ = solve(Dense(), Hr, 0)
     for m in (9, 10)                                                 # m = 9 cuts through a degenerate level
         Random.seed!(22)
         sr = lowpairs(Hr, m)
-        @test sr.stats.krylov.cycles >= 1
+        @test sr.stats.krylov === nothing
         @test sr.vectors isa Matrix{Float64}
         @test sr.u ≈ Er[1:m] atol=1e-7
         check_eigenpairs(Hr, sr.u, sr.vectors; tol=1e-8)
     end
 
-    # A level of higher multiplicity than the cycles' start block has columns. Three identical oscillators of 12
-    # states have a 21-fold level at energy 5 below the 60 wanted states, and a Krylov space from 16 start columns
-    # holds 16 copies of it. The check on the converged energies sends the solve back to filter iterations alone.
+    # A level of higher multiplicity than the cycles' start block has columns, on an invariant product seed. Three
+    # identical oscillators of 12 states have a 21-fold level at energy 5 below the 60 wanted states. The solve is
+    # the one without cycles, plus the image of the product states that showed them invariant.
     nvec = collect(0.0:11)
     H3 = KronFreeCircuits.KronFreeOperator([12, 12, 12], [AxisTerm(1.0, [(a, DiagonalOp(nvec))]) for a in 1:3])
     E3 = sort(vec([i + j + k for i in nvec, j in nvec, k in nvec]))
     Random.seed!(24)
     s3 = lowpairs(H3, 60)
-    @test s3.stats.krylov.block == 16 && s3.stats.krylov.fallback
+    p3 = lowpairs(H3, 60; krylov=0)
+    @test s3.stats.krylov === nothing && s3.u == p3.u && s3.vectors == p3.vectors
+    @test s3.stats.matvecs == p3.stats.matvecs + 100
     @test s3.u ≈ E3[1:60] atol=1e-7
     check_eigenpairs(H3, s3.u, s3.vectors; tol=1e-8)
-    @test !sol.stats.krylov.fallback
 
-    # A product seed that spans an exactly invariant subspace and misses the ground state. The lowest 43 product
-    # states have energies 0 to 42, and a coupling between two product states at energies 200 and 201 pushes one
-    # state down to −0.5. The cycles reach it through the random admixture of their start block.
+    # The same with coupled modes, where the cycles run. Every level of the first axis comes 21 times, once for each
+    # of the 21 degenerate states of the second, and a coupling that acts alike on those states keeps the levels
+    # exact. A Krylov space from 16 start columns holds 16 copies of a level in exact arithmetic. The converged block
+    # is tested for completeness with one filter pass, is found complete and is accepted, with no second start.
+    rngc = MersenneTwister(7)
+    Bc = Symmetric(randn(rngc, 40, 40)); Bc = Matrix(Bc ./ opnorm(Bc))
+    Hw = KronFreeCircuits.KronFreeOperator([40, 40], [AxisTerm(1.0, [(1, DenseOp(Matrix(SymTridiagonal(collect(0.0:39), fill(0.35, 39)))))]),
+                                                      AxisTerm(1.0, [(2, DiagonalOp(vcat(zeros(21), 50.0 .+ collect(1.0:19))))]),
+                                                      AxisTerm(0.3, [(1, DenseOp(Bc)), (2, DiagonalOp(vcat(ones(21), 0.2 .* randn(rngc, 19))))])])
+    Ew, _ = solve(Dense(), Hw, 0)
+    @test Ew[21] - Ew[1] < 1e-10 && Ew[42] - Ew[22] < 1e-10 && Ew[22] - Ew[21] > 0.1
+    its = Int[]
+    sw3 = lowpairs(Hw, 63; callback=info -> push!(its, info.iteration))
+    @test sw3.stats.krylov.block == 16 && sw3.stats.krylov.cycles >= 1 && sw3.stats.krylov.checked && !sw3.stats.krylov.fallback
+    @test its == 0:sw3.stats.iterations
+    @test sw3.u ≈ Ew[1:63] atol=1e-7
+    check_eigenpairs(Hw, sw3.u, sw3.vectors; tol=1e-8)
+    @test !sol.stats.krylov.fallback && !sol.stats.krylov.checked
+
+    # The completeness test catches a level that is incomplete. The converged columns are exact eigenvectors of the
+    # three oscillators (unit vectors), the lowest 64 or the same with one copy of the 21-fold level replaced by the
+    # next state above. The first set is complete below the 60th energy, and the second lacks a state there.
+    order = sortperm(vec([i + j + k for i in nvec, j in nvec, k in nvec]))
+    unit(idx) = (L = zeros(1728, length(idx)); for (j, i) in enumerate(idx); L[i, j] = 1; end; L)
+    alg = ChebyshevFilterEigen()
+    H3w = KronFreeCircuits.with_block_capacity(H3, 100)
+    incomplete(idx) = KronFreeCircuits._window_incomplete(alg, H3, H3w, unit(idx), E3[60], 1e-7, 7.0, 33.0,
+                                                          KronFreeCircuits._chebyshev_degree(alg.degree, 0.0, 7.0, 33.0),
+                                                          [zeros(1728, 100) for _ in 1:3], zeros(1728, 100), Random.Xoshiro(1), (phase, like) -> nothing)
+    @test E3[36] == E3[56] == 5 && E3[35] == 4 && E3[57] == E3[60] == 6
+    full, mv = incomplete(order[1:64])
+    @test !full && mv > 0
+    @test first(incomplete(order[[1:44; 46:65]]))
+    @test first(incomplete(order[[1:35; 37:65]]))
+    @test !first(incomplete(order[[1:59; 61:65]]))                    # a missing copy at the 60th energy itself changes no energy
+
+    # A product seed that spans an invariant subspace and misses a wanted state. The lowest 43 product states have
+    # energies 0 to 42, and a coupling between two product states at energies 200 and 201 pushes one state down, to
+    # −0.5 (the ground state) or to 1.5 (the third of three wanted states, at the top of the window, and outside it
+    # at m = 2). With that coupling alone the seed is exactly invariant and the solve runs filter iterations from the
+    # admixed seed. A weak coupling `ε` between the axes leaves the hidden state outside the seed and lets the cycles
+    # run, and they reach it through the random admixture of their start block.
     X = zeros(40, 40); X[1, 2] = X[2, 1] = 1
     Pj = zeros(40, 40); Pj[6, 6] = 1
-    c = sqrt((402^2 - 1) / 4)
-    Ht = KronFreeCircuits.KronFreeOperator([40, 40], [AxisTerm(1.0, [(1, DiagonalOp(collect(0.0:39)))]),
-                                                      AxisTerm(40.0, [(2, DiagonalOp(collect(0.0:39)))]),
-                                                      AxisTerm(c, [(1, DenseOp(X)), (2, DenseOp(Pj))])])
-    Et, Vt = solve(Dense(), Ht, 0)
-    @test Et[1:3] ≈ [-0.5, 0, 1] atol=1e-9
-    P = product_seed(Ht, 43)
-    @test norm(Ht * P - P * (P' * (Ht * P))) == 0 && norm(P' * Vt[:, 1]) == 0
-    for tol in (1e-8, 1e-4)
-        Random.seed!(23)
-        st = lowpairs(Ht, 3; tol=tol)
-        @test st.stats.krylov.cycles >= 1
-        @test st.u ≈ Et[1:3] atol=10tol
-        check_eigenpairs(Ht, st.u, st.vectors; tol=2tol)
+    hop = Matrix(SymTridiagonal(zeros(40), ones(39)))
+    for (hidden, k) in ((-0.5, 1), (1.5, 3)), ε in (0.0, 1e-3)
+        c = sqrt((200.5 - hidden)^2 - 1 / 4)
+        Ht = KronFreeCircuits.KronFreeOperator([40, 40], [AxisTerm(1.0, [(1, DiagonalOp(collect(0.0:39)))]),
+                                                          AxisTerm(40.0, [(2, DiagonalOp(collect(0.0:39)))]),
+                                                          AxisTerm(c, [(1, DenseOp(X)), (2, DenseOp(Pj))]),
+                                                          AxisTerm(ε, [(1, DenseOp(hop)), (2, DenseOp(hop))])])
+        Et, Vt = solve(Dense(), Ht, 0)
+        @test Et[k] ≈ hidden atol=1e-4
+        P = product_seed(Ht, 43)
+        @test norm(P' * Vt[:, k]) < 1e-12                               # the seed misses the state
+        ε == 0 && @test norm(Ht * P - P * (P' * (Ht * P))) == 0
+        for tol in (1e-8, 1e-4), m in (3, 2)
+            st = lowpairs(Ht, m; tol=tol)
+            @test ε == 0 ? st.stats.krylov === nothing : st.stats.krylov.cycles >= 1
+            @test st.u ≈ Et[1:m] atol=10tol
+            check_eigenpairs(Ht, st.u, st.vectors; tol=2tol)
+        end
     end
 end

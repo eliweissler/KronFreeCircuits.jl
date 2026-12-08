@@ -28,6 +28,7 @@ Use `Dense()` or `ChebyshevFilter()` on a leaf with exactly degenerate levels.
 
 **`ChebyshevFilter(; on=Array)`** is the default leaf solver, on the host or a GPU.
 It uses Chebyshev-filtered subspace iteration, seeded from the separable part's lowest product states plus noise and guard columns.
+On a large coupled leaf it starts with block Krylov cycles on the filtered operator, and `ChebyshevFilter(krylov=0)` turns them off.
 It has no completeness certificate.
 Keep `tol ≤ 1e-6` and the default `extra`, and use `ShiftInvert()` or `Dense()` when a missed state would matter.
 

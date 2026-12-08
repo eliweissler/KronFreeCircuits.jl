@@ -27,6 +27,22 @@ allsub(T) = isabstracttype(T) ? reduce(vcat, map(allsub, subtypes(T)); init=Any[
                                         if T !== KronFreeCircuits.SavedSolver)
     @test_throws ArgumentError JLD2.jldopen(f -> _write_value(f, "bad", x -> x), tempname() * ".jld2", "w")
 end
+@testset "a ChebyshevFilter saved before the krylov setting reads with the default" begin
+    path = tempname() * ".jld2"
+    x = ChebyshevFilter(degree=20, krylov=0)
+    JLD2.jldopen(path, "w") do f
+        _write_struct(f, "new", x)
+        f["old/type"] = "ChebyshevFilter"
+        for n in fieldnames(ChebyshevFilter)
+            n === :krylov || _write_value(f, "old/fields/$n", n === :callback ? nothing : getfield(x, n))
+        end
+    end
+    JLD2.jldopen(path, "r") do f
+        @test _read_struct(f, "new").krylov == 0
+        old = _read_struct(f, "old")
+        @test old.krylov == 2 && old.degree == 20
+    end
+end
 @testset "the on keyword replaces the saved device" begin
     path = tempname() * ".jld2"
     JLD2.jldopen(f -> _write_struct(f, "s", LOBPCG(on=Array)), path, "w")

@@ -402,7 +402,7 @@ for a `KronFreeOperator` and the largest absolute row sum for an `AbstractMatrix
 
 `krylov` is the largest number of block Krylov cycles that start a solve from the `:product` seed (see the Krylov
 cycles section of [`ChebyshevFilter`](@ref)). `krylov=0` runs the filter iterations alone. A warm start, a matrix or
-function seed and `seed=:random` never run cycles.
+function seed, `seed=:random` and product states that span an invariant subspace never run cycles.
 
 # The start block
 
@@ -427,9 +427,11 @@ when the given ones could span an invariant subspace that misses a low state, so
 `sol.resid` holds the true residual norm of every returned pair, from a fresh application of the operator.
 `sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
 polish_rounds, krylov, seconds)`. `seconds` holds the wall time of each phase. `krylov` is `nothing` when no cycle
-could run, and otherwise `(; block, cycles, matvecs, fallback)` with the start block's width, the cycles run, their
-column applies and whether the degeneracy check sent the solve back to filter iterations alone. A solve that does not converge raises an error, as `ChebyshevFilter` does, so a returned solution
-always has the return code `Success`.
+could run, and otherwise `(; block, cycles, rejected, matvecs, fallback, checked)` with the start block's width, the
+cycles accepted and rejected, their column applies, whether the solve started again with filter iterations alone and
+whether a wide level was tested for completeness. After such a second start `iterations`, `matvecs` and `seconds` cover both attempts. A solve
+that does not converge raises an error, as `ChebyshevFilter` does, so a returned solution always has the return code
+`Success`.
 """
 struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
     tol::Float64
@@ -456,7 +458,7 @@ ChebyshevFilterEigen(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_ever
                      seed=:product, on=Array, callback=nothing, krylov=_KRYLOV_CYCLES) =
     ChebyshevFilterEigen(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback, krylov)
 ChebyshevFilterEigen(s::ChebyshevFilter) =
-    ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback)
+    ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback, s.krylov)
 
 # What the iteration asks of an operator beyond `size`, `eltype` and `mul!` on blocks. Each has a fallback for any
 # operator and a method for the package operator. A fused recurrence step is a method of `_chebyshev_step!`.
@@ -539,9 +541,11 @@ end
 # filter step on the whole block needs to reach the same residuals. On the A4500 the coupled zero-pi leaf (54300
 # states, m = 300) went from 111962 column applies in 8 filter steps to about 45000 in two cycles and one step.
 
-# The default number of Krylov cycles (the `krylov` option). A second cycle pays when the product seed places the
-# first filter poorly (three-mode Fock leaf, 4 filter steps after one cycle against none after two).
-const _KRYLOV_CYCLES = 2
+# The default number of cycles, `_KRYLOV_CYCLES`, is defined with `ChebyshevFilter`.
+
+# The seed of the generator behind the cycles' start blocks. It is local to a solve, so a default solve is repeatable
+# and leaves the global random stream alone, like the product seed's admixture (`_admixed_seed`).
+const _KRYLOV_RNG_SEED = 0x4b52594c
 
 # The Krylov dimension of a cycle over the number of unlocked columns (1.3 and 1.8 measured within noise of 1.5).
 const _KRYLOV_NCV = 1.5
@@ -549,8 +553,17 @@ const _KRYLOV_NCV = 1.5
 # The start block of a cycle has a twelfth of the block's columns, between 16 and 32. A narrow block gives a deep
 # Krylov space (zero-pi m = 300, 340 columns, 1.0 to 1.4 s at widths 16 to 32 against 1.7 at 43 and 1.8 at 64). A
 # Krylov space holds at most as many copies of a degenerate level as its start block has columns, so the width is
-# also the largest multiplicity a cycle resolves (see `_krylov_suspect`).
+# also the largest multiplicity a cycle resolves (see `_krylov_wide_level`).
 _krylov_block(nb::Int) = min(nb, clamp(cld(nb, 12), 16, 32))
+
+# Whether the orthonormal block P with image HP and G = P'HP spans an invariant subspace, HP = P G. The squared
+# norm of the residual HP − P G is ‖HP‖² − ‖G‖², known to about eps ‖HP‖², so the test reads a relative residual
+# below `_SEED_INVARIANT`, well above that noise of √eps, as invariant.
+const _SEED_INVARIANT = 1e-6
+function _seed_invariant(G::AbstractMatrix, HP::AbstractMatrix)
+    h2 = sum(abs2, Array(_colnorms(HP)))
+    return h2 - sum(abs2, G) <= _SEED_INVARIANT^2 * h2
+end
 
 # The block width and the block count of the first Krylov cycle, or `nothing` when no cycle runs. The cycles need
 # a block of at least two start blocks (32 columns) and room, 4 times the Krylov dimension, so a small block or a
@@ -564,13 +577,17 @@ function _krylov_plan(s, N::Int, nb::Int)
     return (; block=b, blocks=q)
 end
 
-# Whether the converged block of a solve that ran Krylov cycles may lack copies of a degenerate level. `E` holds the
-# block's Ritz values in ascending order, `θseed` the Ritz values of the product seed and `b` the cycles' block width.
-# Two signs. The k-th energy lies above the k-th seed Ritz value, which bounds the k-th eigenvalue from above. Or a
-# cluster of `b` or more Ritz values within `δ` of their neighbours starts among the lowest `m`, as many copies as a
-# cycle can hold. The solve then runs again with filter steps alone, which keep the whole seed block.
-function _krylov_suspect(E::AbstractVector, θseed::AbstractVector, m::Int, b::Int, δ::Real)
-    any(k -> E[k] > θseed[k] + δ, 1:m) && return true
+# A Krylov space holds at most as many copies of a degenerate level as its start block has columns, so the converged
+# block of a solve that ran cycles is checked in two steps before it is accepted.
+
+# Whether one of the lowest `m` energies `E` (ascending) lies above the product seed's Ritz value of the same index,
+# which bounds that eigenvalue from above. The block then lacks a state for certain.
+_krylov_above_seed(E::AbstractVector, θseed::AbstractVector, m::Int, δ::Real) = any(k -> E[k] > θseed[k] + δ, 1:m)
+
+# Whether a cluster of `b` or more Ritz values within `δ` of their neighbours starts among the lowest `m`, as many
+# copies of one level as a cycle can hold. The level may then have more copies than the block found, or be complete
+# (`_window_incomplete` tells which).
+function _krylov_wide_level(E::AbstractVector, m::Int, b::Int, δ::Real)
     start = 1
     for k in 2:length(E)+1
         if k > length(E) || E[k] - E[k-1] > δ
@@ -579,6 +596,48 @@ function _krylov_suspect(E::AbstractVector, θseed::AbstractVector, m::Int, b::I
         end
     end
     return false
+end
+
+# Whether a state below `Etop − δ` lies outside the span of the converged columns `L`, tested directly. The start
+# block of a solve without cycles (the product seed with its admixture, which holds every copy of a level the seed
+# has) is projected against `L`, filtered once at the cut `λcut` and Rayleigh–Ritz is done on it in the complement of
+# `L`. Its Ritz values are upper bounds on eigenvalues outside `L`, so one below `Etop − δ` is a missed state. `bufs`
+# and `S` are scratch blocks (`S` receives the seed). Returns the verdict and the column applies. A wide level that
+# is complete costs one filter pass here, against a whole second solve (three identical oscillators of 12 states,
+# m = 60 with a 21-fold level, 22093 column applies with the second solve against 8760 without cycles).
+function _window_incomplete(s, op, H, L::AbstractMatrix, Etop::Real, δ::Real, λcut::Real, λmax::Real, deg::Int, bufs, S, rng, lap!)
+    A, B, C = bufs
+    copyto!(S, _chebyshev_product_start(op, eltype(S), size(S, 2)))
+    _project_out!(S, L)
+    _normalize_columns!(S)
+    lap!(:check, S)
+    Z = _chebyshev_filter!(A, B, C, H, S, λcut, λmax, deg, s.rescale_every)
+    all(isfinite, Z) || return true, (deg + 1) * size(S, 2)
+    Wv, Sv = Z === A ? (B, C) : Z === B ? (C, A) : (A, B)
+    _normalize_columns!(Z)
+    _orthonormalize!(s, Wv, Z, L, Sv, rng)
+    HZ = mul!(Z, H, Wv)
+    low = eigmin(_host_hermitian(Wv' * HZ))
+    lap!(:check, S)
+    return low < Etop - δ, (deg + 1) * size(S, 2)
+end
+
+# Frees a block's memory at once where the storage has a pool to return it to (a device), and does nothing otherwise.
+_release!(X) = nothing
+
+# What an attempt with Krylov cycles hands to the attempt with filter steps alone that replaces it. The count of
+# iterations so far, the column applies, the phase timers and the cycle statistics carry on, so the callback, the
+# `maxiter` budget and the returned statistics cover the solve as a whole. The operator copy and the work blocks
+# are used again, so the second attempt allocates nothing on the solver's storage.
+struct _ChebyshevRetry
+    iterations::Int
+    matvecs::Int
+    seconds::Dict{Symbol,Float64}
+    krylov::Any
+    H::Any
+    bufs::Any
+    X::Any
+    HX::Any
 end
 
 # One block Krylov cycle on the unlocked columns `act = nlock+1:nb`. The start block of `b` columns is in the first
@@ -667,6 +726,16 @@ end
 # The iteration behind `ChebyshevFilterEigen`, on a block of `nb = min(m + s.extra, N)` columns stored as `s.on`.
 # Returns the energies, the vectors (host arrays), the true residual norms and the statistics.
 function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
+    r = _chebyshev_attempt(s, op, m, warm, nothing)
+    r isa _ChebyshevRetry || return r
+    # The Krylov start could not be trusted. The same solve with filter steps alone, which keep the whole seed block.
+    plain = ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback, 0)
+    return _chebyshev_attempt(plain, op, m, warm, r)
+end
+
+# One attempt of the solve. Returns the result, or a `_ChebyshevRetry` when the attempt ran Krylov cycles and their
+# block was rejected. `carry` is `nothing`, or the `_ChebyshevRetry` of the attempt this one replaces.
+function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
     _chebyshev_check_storage(op, s.on)
     N = size(op, 1)
     m >= 1 || throw(ArgumentError("ChebyshevFilter requires m >= 1, got $m"))
@@ -676,7 +745,9 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     R = real(T)
     rng = Random.default_rng()
     # Wall time per phase. `lap!` waits for the device, so each phase is charged its own kernels.
-    seconds = Dict{Symbol,Float64}(k => 0.0 for k in (:start, :filter, :ortho, :apply, :rayleigh_ritz, :residuals, :accept))
+    seconds = carry === nothing ? Dict{Symbol,Float64}(k => 0.0 for k in (:start, :filter, :ortho, :apply, :rayleigh_ritz, :residuals, :check, :accept)) :
+              carry.seconds
+    base = carry === nothing ? 0 : carry.iterations              # iterations counted before this attempt
     tick = Ref(time_ns())
     lap!(phase, like) = (_device_wait(like); t = time_ns(); seconds[phase] += (t - tick[]) * 1e-9; tick[] = t; nothing)
     ub = _chebyshev_upper_bound(op)
@@ -692,24 +763,42 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     lazy = P !== nothing
     lazy || (plan = nothing)
     X0 = lazy ? P : _chebyshev_start(s, op, T, N, nb, warm, rng)               # host data either way
-    H = _chebyshev_operator(op, s.on, nb)
-
-    # Block, image and three scratch blocks of nb columns, all on s.on.
-    bufs = [adapt(s.on, Matrix{T}(X0))]
-    append!(bufs, [similar(bufs[1]) for _ in 1:2])
-    X = similar(bufs[1])
-    HX = similar(bufs[1])
+    # The operator on s.on, and the block, its image and three scratch blocks of nb columns, all on s.on.
+    if carry === nothing
+        H = _chebyshev_operator(op, s.on, nb)
+        bufs = [adapt(s.on, Matrix{T}(X0))]
+        append!(bufs, [similar(bufs[1]) for _ in 1:2])
+        X = similar(bufs[1])
+        HX = similar(bufs[1])
+    else
+        H, bufs, X, HX = carry.H, carry.bufs, carry.X, carry.HX
+        copyto!(bufs[1], Matrix{T}(X0))
+    end
+    lazy && (rng = Random.Xoshiro(_KRYLOV_RNG_SEED))
     none = view(X, :, 1:0)
     lap!(:start, X)
-    matvecs = nb
+    matvecs = nb + (carry === nothing ? 0 : carry.matvecs)
     θseed = nothing
+    G = nothing
     if lazy
-        # The product states are orthonormal. Their Ritz values place the first filter, and the first Krylov cycle
-        # starts from `plan.block` random combinations of their Ritz vectors, kept in the first columns of X, each
-        # with the random admixture of the product seed (`_SEED_ADMIXTURE`).
+        # The product states are orthonormal. When they span an invariant subspace (uncoupled modes, a diagonal
+        # operator) they are the solution already unless a state hides outside them, and filter steps from the
+        # admixed seed settle that in an iteration or two, where a cycle would start over from a narrow block.
         mul!(bufs[2], H, bufs[1])
         lap!(:apply, X)
-        F = eigen(_host_hermitian(bufs[1]' * bufs[2]))
+        G = _host_hermitian(bufs[1]' * bufs[2])
+        if _seed_invariant(G, bufs[2])
+            lazy = false
+            plan = nothing
+            copyto!(bufs[1], _admixed_seed(T, P))
+            matvecs += nb
+        end
+    end
+    if lazy
+        # Their Ritz values place the first filter, and the first Krylov cycle starts from `plan.block` random
+        # combinations of their Ritz vectors, kept in the first columns of X, each with the random admixture of the
+        # product seed (`_SEED_ADMIXTURE`).
+        F = eigen(G)
         θ = Vector{R}(F.values)
         θseed = copy(θ)
         V = view(X, :, 1:plan.block)
@@ -738,12 +827,13 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     need = m
     cycles = 0
     kmatvecs = 0
-    # The same solve with filter steps alone, for a Krylov start that cannot be trusted.
-    function restart()
-        plain = ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback, 0)
-        E, V, resid, stats = _chebyshev_solve(plain, op, m, warm)
-        return E, V, resid, merge(stats, (; matvecs=stats.matvecs + matvecs,
-                                          krylov=(; block=plan.block, cycles, matvecs=kmatvecs, fallback=true)))
+    checked = false
+    rejected = 0
+    # Hands the solve to an attempt with filter steps alone, which numbers its iterations from `next`.
+    function retry(next::Int)
+        Q === nothing || (_release!(Q); _release!(HQ))
+        return _ChebyshevRetry(next, matvecs, seconds, (; block=plan.block, cycles, rejected, matvecs=kmatvecs, fallback=true, checked),
+                               H, bufs, X, HX)
     end
     stallok = false                                              # whether the last step was a filter step (see below)
     kstop = false
@@ -767,10 +857,10 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
         end
         lap!(:residuals, X)
         s.callback === nothing ||
-            s.callback((; iteration=it, λ=copy(θ), residuals=copy(res), n_locked=nlock, λ_cut=λcut, λ_max=λmax, degree=deg))
+            s.callback((; iteration=base + it, λ=copy(θ), residuals=copy(res), n_locked=nlock, λ_cut=λcut, λ_max=λmax, degree=deg))
         need = m + _counted_guards(θ, m, g, λcut, λmax, deg)                     # m plus the counted guards
         _chebyshev_done(θ, nlock, m, need) && break
-        it >= s.maxiter &&
+        base + it >= s.maxiter &&
             error("ChebyshevFilter: within maxiter = $(s.maxiter) iterations " * _not_done_reason(θ, res, nlock, m, s.tol; need=need) *
                   (_floor_bound(s.tol, floor) ?
                        "; columns lock below $(_FLOOR_LOCK) times the roundoff floor 10 eps·‖H‖ = $floor, above tol / 2" : "") *
@@ -812,9 +902,13 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
                 _check_bound(s, view(θ, act), λmax)
                 continue
             end
-            cycles == 0 && return restart()                      # the product states were never rotated into X
-            kstop = true                                         # no further cycles; a filter step on the block as it was
+            rejected += 1
+            # The product states were never rotated into X. The rejected cycle was iteration `base + it`, and the
+            # seed's Rayleigh–Ritz of the next attempt takes its number.
+            cycles == 0 && return retry(base + it)
         end
+        kstop = true                                             # filter steps from here on, and no further cycle
+        Q === nothing || (_release!(Q); _release!(HQ); Q = HQ = nothing)
         A, B, C = (view(b, :, 1:na) for b in bufs)
         deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
         Z = _chebyshev_filter!(A, B, C, H, view(X, :, act), λcut, λmax, deg, s.rescale_every)
@@ -835,9 +929,23 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
         stallok = true
         lap!(:rayleigh_ritz, X)
     end
-    krylov = plan === nothing ? nothing : (; block=plan.block, cycles, matvecs=kmatvecs, fallback=false)
-    cycles > 0 && _krylov_suspect(sort(θ), θseed, m, plan.block, 10 * max(s.tol, _residual_floor(hbound, minimum(θ)))) &&
-        return restart()
+    if cycles > 0
+        # The converged block against the seed's upper bounds, and a wide level tested for completeness.
+        Es = sort(θ)
+        δ = 10 * max(s.tol, _residual_floor(hbound, minimum(θ)))
+        _krylov_above_seed(Es, θseed, m, δ) && return retry(base + it + 1)
+        if _krylov_wide_level(Es, m, plan.block, δ)
+            checked = true
+            Etop = sort(view(θ, 1:nlock))[m]
+            cut = _chebyshev_cut(θ, m, λmax)
+            incomplete, mv = _window_incomplete(s, op, H, view(X, :, 1:nlock), Etop, δ, cut, λmax,
+                                                _chebyshev_degree(s.degree, minimum(θ), cut, λmax), bufs, HX, rng, lap!)
+            matvecs += mv
+            incomplete && return retry(base + it + 1)
+        end
+    end
+    krylov = carry !== nothing ? carry.krylov :
+             plan === nothing ? nothing : (; block=plan.block, cycles, rejected, matvecs=kmatvecs, fallback=false, checked)
 
     # The lowest m locked pairs, checked again with a fresh application of the operator.
     idx = sortperm(view(θ, 1:nlock))[1:m]
@@ -862,7 +970,11 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
                             "at the roundoff floor 10 eps‖H‖ = $floor"
     Eh, Vh = Vector{R}(E), Matrix{T}(Array(Vs))
     lap!(:accept, X)
-    stats = (; converged=m, iterations=it, matvecs, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut, λ_max=λmax,
+    Q === nothing || (_release!(Q); _release!(HQ))               # the work blocks go back to the device's pool at once
+    foreach(_release!, bufs)
+    _release!(X)
+    _release!(HX)
+    stats = (; converged=m, iterations=base + it, matvecs, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut, λ_max=λmax,
              floor, polish_rounds, krylov, seconds=(; seconds...))
     return Eh, Vh, resid, stats
 end

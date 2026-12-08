@@ -1,10 +1,13 @@
 module KronFreeCircuitsCUDAExt
 
 using KronFreeCircuits, CUDA, cuTENSOR
-import KronFreeCircuits: _diagonal_expectation!, _contraction_operand, _gram
+import KronFreeCircuits: _diagonal_expectation!, _contraction_operand, _gram, _release!
 
 # Z'Z by `gemm`. `Z' * Z` calls cuBLAS `syrk` or `herk`, which are much slower (see `_gram` in the package).
 _gram(Z::CUDA.StridedCuMatrix{T}) where {T<:CUDA.CUBLAS.CublasFloat} = CUDA.CUBLAS.gemm('C', 'N', Z, Z)
+
+# A device block goes back to the memory pool at once, with no wait for the garbage collector.
+_release!(X::CUDA.CuArray) = (CUDA.unsafe_free!(X); nothing)
 
 # NDTensors' cuTENSOR contraction copies an operand stored at a nonzero offset (an offset column
 # view of a larger block) into a fresh array before contracting; stage it in the free scratch

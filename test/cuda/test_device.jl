@@ -489,6 +489,50 @@ end
     @test eltype(Hc) === Float64 && Hc.buf1 isa CuArray{Float64}
 end
 
+@testset "ChebyshevFilter Krylov cycles on the device, real and complex, and a second start" begin
+    LS = KronFreeCircuits.LinearSolve
+    lowpairs(H, m; kw...) = LS.solve(LS.EigenvalueProblem(H; num_eigenpairs=m, eigentarget=LS.EigenvalueTarget.SmallestRealPart),
+                                     KronFreeCircuits.ChebyshevFilterEigen(; on=CuArray, kw...))
+    θ = zero_pi_params(); spec = load_spec(fixture("zero_pi.json"))
+    leaf = Node([:theta => ChargeBasis(8), :phi => PhaseGrid(-6π, 6π, 151; order=6)]; solver=Dense(), keep=lowest(1))
+    H = KronFreeCircuits.operator(quiet(() -> materialize(leaf, spec, θ)))   # 2567 states, large enough for the cycles
+    Ed, _ = solve(Dense(), H, 0)
+    for Hx in (H, complexified(H))                                          # the real operator and its complex copy
+        sol = lowpairs(Hx, 12)
+        @test sol.stats.krylov.cycles >= 1 && !sol.stats.krylov.fallback
+        @test sol.vectors isa Matrix{eltype(Hx)}
+        @test sol.u ≈ Ed[1:12] atol=1e-7
+        check_eigenpairs(Hx, sol.u, sol.vectors; tol=1e-8)
+        @test lowpairs(Hx, 12; krylov=0).stats.krylov === nothing
+    end
+    # A rejected first cycle under a weak filter. The second attempt reuses the work blocks and the operator copy
+    # of the first, and the callback's iteration numbers run on.
+    its = Int[]
+    sw = lowpairs(H, 40; bound=1e5, degree=60, extra=20, callback=info -> push!(its, info.iteration))
+    @test sw.stats.krylov.fallback && sw.stats.krylov.rejected == 1
+    @test its == 0:sw.stats.iterations
+    @test sw.u ≈ Ed[1:40] atol=1e-7
+    check_eigenpairs(H, sw.u, sw.vectors; tol=1e-8)
+    # A wide level on coupled modes, tested for completeness on the device (a 21-fold level, 16 start columns).
+    rngc = MersenneTwister(7)
+    Bc = Symmetric(randn(rngc, 40, 40)); Bc = Matrix(Bc ./ opnorm(Bc))
+    AT, DG, DN = KronFreeCircuits.AxisTerm, KronFreeCircuits.DiagonalOp, KronFreeCircuits.DenseOp
+    Hw = KronFreeCircuits.KronFreeOperator([40, 40], [AT(1.0, [(1, DN(Matrix(SymTridiagonal(collect(0.0:39), fill(0.35, 39)))))]),
+                                                      AT(1.0, [(2, DG(vcat(zeros(21), 50.0 .+ collect(1.0:19))))]),
+                                                      AT(0.3, [(1, DN(Bc)), (2, DG(vcat(ones(21), 0.2 .* randn(rngc, 19))))])])
+    Ew, _ = solve(Dense(), Hw, 0)
+    sw3 = lowpairs(Hw, 63)
+    @test sw3.stats.krylov.cycles >= 1 && sw3.stats.krylov.checked && !sw3.stats.krylov.fallback
+    @test sw3.u ≈ Ew[1:63] atol=1e-7
+    check_eigenpairs(Hw, sw3.u, sw3.vectors; tol=1e-8)
+    # An invariant product seed (uncoupled identical oscillators) runs the filter iterations alone.
+    Hr = two_identical_real_oscillators(40)
+    Er, _ = solve(Dense(), Hr, 0)
+    sr = lowpairs(Hr, 10)
+    @test sr.stats.krylov === nothing
+    @test sr.u ≈ Er[1:10] atol=1e-7
+end
+
 @testset "LOBPCG and ChebyshevFilter on the device in real arithmetic equal Dense on the host" begin
     Random.seed!(82)
     for (name, H, m, extra) in (("three real oscillators", real_three_oscillators(6), 8, 40),

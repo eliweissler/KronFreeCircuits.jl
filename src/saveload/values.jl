@@ -112,7 +112,9 @@ function _read_struct(g, name; on=Array)
     haskey(_SAVE_TYPES, type) || throw(ArgumentError("unknown type \"$type\" at $name"))
     T = _SAVE_TYPES[type]
     fields = map(fieldnames(T)) do f
-        f === :on ? on : f === :callback ? nothing : _read_value(g, "$name/fields/$f")
+        # a ChebyshevFilter saved before the `krylov` setting existed gets the default
+        f === :on ? on : f === :callback ? nothing :
+        f === :krylov && !haskey(g, "$name/fields/$f/kind") ? _KRYLOV_CYCLES : _read_value(g, "$name/fields/$f")
     end
     return T(fields...)
 end
