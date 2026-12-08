@@ -406,7 +406,8 @@ for a `KronFreeOperator` and the largest absolute row sum for an `AbstractMatrix
 
 `krylov` is the largest number of block Krylov cycles that start a solve from the `:product` seed (see the Krylov
 cycles section of [`ChebyshevFilter`](@ref)). `krylov=0` runs the filter iterations alone. A warm start, a matrix or
-function seed, `seed=:random` and product states that span an invariant subspace never run cycles.
+function seed and `seed=:random` never run cycles. Product states that span an invariant subspace run them only
+when three filter iterations have not finished the solve.
 
 # The start block
 
@@ -576,6 +577,11 @@ _krylov_block(nb::Int) = min(nb, clamp(cld(nb, 12), 16, 32))
 # norm of the residual HP − P G is ‖HP‖² − ‖G‖², known to about eps ‖HP‖², so the test reads a relative residual
 # below `_SEED_INVARIANT`, well above that noise of √eps, as invariant.
 const _SEED_INVARIANT = 1e-6
+
+# The filter steps an invariant seed is given before a Krylov cycle runs after all. An exact seed is done in two,
+# and one with a wide level or a hidden state in three (three identical oscillators, 4877 column applies, against
+# 6417 when a cycle ran after two steps).
+const _KRYLOV_HOLD = 3
 function _seed_invariant(G::AbstractMatrix, HP::AbstractMatrix)
     h2 = sum(abs2, Array(_colnorms(HP)))
     return h2 - sum(abs2, G) <= _SEED_INVARIANT^2 * h2
@@ -802,16 +808,21 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
     matvecs = nb + (carry === nothing ? 0 : carry.matvecs)
     θseed = nothing
     G = nothing
+    hold = false                                                 # whether the cycles wait for the filter steps
     if lazy
         # The product states are orthonormal. When they span an invariant subspace (uncoupled modes, a diagonal
         # operator) they are the solution already unless a state hides outside them, and filter steps from the
         # admixed seed settle that in an iteration or two, where a cycle would start over from a narrow block.
+        # The cycles are then held back for `_KRYLOV_HOLD` filter steps, and run from the block as it stands
+        # only if the solve is not done by then (a hidden state under a weak filter, which filter steps alone
+        # can fail to resolve within `maxiter`).
         mul!(bufs[2], H, bufs[1])
         lap!(:apply, X)
         G = _host_hermitian(bufs[1]' * bufs[2])
         if _seed_invariant(G, bufs[2])
             lazy = false
-            plan = nothing
+            hold = true
+            θseed = Vector{R}(eigvals(G))
             copyto!(bufs[1], _chebyshev_product_start(op, T, nb))
             matvecs += nb
         end
@@ -901,20 +912,21 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
         # it found it. The stall rule, which reads an unhalved residual as a column at the roundoff floor, therefore
         # applies after filter steps only (on the 16001-state transmon leaf on the A4500, stall locks after a cycle
         # raised the residual error at return in 7 of 12 solves).
-        if plan !== nothing && !kstop && cycles < s.krylov && (cycles == 0 || nlock < m) && na >= plan.block
+        held = hold && it <= _KRYLOV_HOLD
+        if plan !== nothing && !kstop && !held && cycles < s.krylov && (cycles == 0 || nlock < m) && na >= plan.block
             kb = plan.block
             if Q === nothing
                 Q = similar(X, N, plan.blocks * kb)
                 HQ = similar(X, N, plan.blocks * kb)
             end
             A = view(bufs[1], :, 1:kb)
-            if cycles == 0
+            if cycles == 0 && !hold
                 copyto!(A, view(X, :, 1:kb))
             else
                 mul!(A, view(X, :, act), _to_storage(X, randn(rng, T, na, kb)))
             end
             kdeg, mv, accepted = _krylov_cycle!(s, H, X, HX, θ, nlock, bufs, Q, HQ, λcut, λmax, kb, rng, lap!,
-                                                cycles == 0 ? θseed : θ[act], max(m - nlock, 0), 10 * max(s.tol, floor))
+                                                cycles == 0 && !hold ? θseed : θ[act], max(m - nlock, 0), 10 * max(s.tol, floor))
             kmatvecs += mv
             matvecs += mv
             if accepted
@@ -927,9 +939,9 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
             rejected += 1
             # The product states were never rotated into X. The rejected cycle was iteration `base + it`, and the
             # seed's Rayleigh–Ritz of the next attempt takes its number.
-            cycles == 0 && return retry(base + it)
+            cycles == 0 && !hold && return retry(base + it)
         end
-        kstop = true                                             # filter steps from here on, and no further cycle
+        held || (kstop = true)                                   # filter steps from here on, and no further cycle
         Q === nothing || (_release!(Q); _release!(HQ); Q = HQ = nothing)
         A, B, C = (view(b, :, 1:na) for b in bufs)
         deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
@@ -967,7 +979,7 @@ function _chebyshev_attempt(s::ChebyshevFilterEigen, op, m::Int, warm, carry)
         end
     end
     krylov = carry !== nothing ? carry.krylov :
-             plan === nothing ? nothing : (; block=plan.block, cycles, rejected, matvecs=kmatvecs, fallback=false, checked)
+             plan === nothing || (hold && cycles + rejected == 0) ? nothing : (; block=plan.block, cycles, rejected, matvecs=kmatvecs, fallback=false, checked)
 
     # The lowest m locked pairs, checked again with a fresh application of the operator.
     idx = sortperm(view(θ, 1:nlock))[1:m]

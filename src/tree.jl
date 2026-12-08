@@ -310,9 +310,10 @@ bounds on the eigenvalues outside the converged columns. The solve starts again 
 A solve that starts again counts on. The callback's iteration numbers continue, with the next number given to the
 start block of the second attempt, `maxiter` bounds both attempts together, and the work blocks and the operator
 copy are used again. A `seed=:random` solve, a small block, a small operator and a single-mode leaf above 2000
-states (which has no product seed) run the filter iterations alone, as does `krylov=0`. So does a solve whose
-product states span an invariant subspace (uncoupled modes, a diagonal operator), where the seed is the solution
-already and a filter iteration or two confirm it. The start blocks of the
+states (which has no product seed) run the filter iterations alone, as does `krylov=0`. A solve whose
+product states span an invariant subspace (uncoupled modes, a single mode, a diagonal operator) starts with filter
+iterations too, since the seed is the solution already and a filter iteration or two confirm it. Its cycles run only
+when three filter iterations have not finished the solve (a state hidden from the seed). The start blocks of the
 cycles come from a fixed random generator, so a default solve is repeatable and does not draw from the global one.
 The cycles hold two more blocks of about `1.5 nb` columns on the solver's storage, released when the cycles end.
 

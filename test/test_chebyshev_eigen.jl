@@ -239,4 +239,19 @@ end
             check_eigenpairs(Ht, st.u, st.vectors; tol=2tol)
         end
     end
+
+    # An invariant seed with a hidden state under a weak filter (degree 30). Filter iterations alone do not finish
+    # within maxiter, so the cycles, held back for three filter iterations, run after all and finish the solve.
+    X = zeros(120, 120); X[1, 2] = X[2, 1] = 1
+    Pj = zeros(40, 40); Pj[6, 6] = 1
+    Hh = KronFreeCircuits.KronFreeOperator([120, 40], [AxisTerm(1.0, [(1, DiagonalOp(collect(0.0:119)))]),
+                                                       AxisTerm(150.0, [(2, DiagonalOp(collect(0.0:39)))]),
+                                                       AxisTerm(sqrt((750.5 - 59.5)^2 - 1 / 4), [(1, DenseOp(X)), (2, DenseOp(Pj))])])
+    held = lowpairs(Hh, 60; tol=1e-6, extra=16, degree=30)
+    @test held.stats.krylov !== nothing && held.stats.krylov.cycles >= 1 && !held.stats.krylov.fallback
+    @test held.stats.iterations > 3
+    @test held.u ≈ 0:59 atol=1e-5
+    check_eigenpairs(Hh, held.u, held.vectors; tol=2e-6)
+    err = try lowpairs(Hh, 60; tol=1e-6, extra=16, degree=30, krylov=0); nothing catch e; e end
+    @test err isa ErrorException && occursin("maxiter", err.msg)
 end

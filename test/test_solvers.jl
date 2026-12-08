@@ -319,12 +319,14 @@ end
     end
     # beyond Chebyshev's reach the floor does not hide unconverged columns: maxiter = 1 still raises, naming the floor
     Random.seed!(1)
-    # (filter iterations alone: with its Krylov cycle the solver converges this leaf within one iteration)
+    # (a single mode's product states are its eigenvectors, an invariant seed, so the default runs filter steps too)
     plain = KronFreeCircuits.ChebyshevFilterEigen(tol=1e-12, maxiter=1, krylov=0)
     prob = KronFreeCircuits.LinearSolve.EigenvalueProblem(H; num_eigenpairs=6, eigentarget=KronFreeCircuits.LinearSolve.EigenvalueTarget.SmallestRealPart)
     err = try KronFreeCircuits.LinearSolve.solve(prob, plain); nothing catch e; e end
     @test err isa ErrorException && occursin("maxiter", err.msg) && occursin("roundoff floor", err.msg)
-    @test solve(ChebyshevFilter(tol=1e-12, maxiter=1), H, 6)[1] ≈ energies(sd) atol=1e-9
+    err = try solve(ChebyshevFilter(tol=1e-12, maxiter=1), H, 6); nothing catch e; e end
+    @test err isa ErrorException && occursin("maxiter", err.msg)
+    @test solve(ChebyshevFilter(tol=1e-12, maxiter=2), H, 6)[1] ≈ energies(sd) atol=1e-9
 end
 
 @testset "ChebyshevFilter on stiff leaves: fine grids at the roundoff floor, a weak filter, the polish" begin
