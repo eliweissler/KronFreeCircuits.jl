@@ -585,15 +585,21 @@ end
 # columns of `bufs[1]`. Q receives the locked columns and then an orthonormal basis of the block Krylov space of p(H)
 # on the start block, with p the Chebyshev filter cut at `λcut`. Every block after the first is a filtered image,
 # orthogonalized against the locked columns and all earlier blocks. The unlocked (X, HX, θ) are replaced by the lowest
-# Ritz pairs of H in the Krylov space. Returns the degree and the column applies, or `nothing` when Q is too small.
-function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, λmax::Real, b::Int, rng, lap!)
+# Ritz pairs of H in the Krylov space. Returns the degree, the column applies and whether the cycle was accepted.
+# A cycle restarts from fewer columns than the block holds, so its space need not contain the block it replaces, and
+# under a weak filter it can be worse (a 601-state transmon leaf with `bound = 1e9` came back with residuals of 8600).
+# A better space has lower Ritz values, so the cycle is rejected, leaving (X, HX, θ) as they were, when one of its
+# lowest `nwant` Ritz values lies more than `δ` above the reference `θref` (the Ritz values it would replace).
+function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, λmax::Real, b::Int, rng, lap!,
+                        θref::AbstractVector, nwant::Int, δ::Real)
     N, nb = size(X)
     act = nlock+1:nb
     na = length(act)
     q = min(max(cld(ceil(Int, _KRYLOV_NCV * na), b), 2), (size(Q, 2) - nlock) ÷ b, size(HQ, 2) ÷ b)
     ncv = q * b
-    ncv >= na || return nothing
+    ncv >= na || return 0, 0, false
     deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
+    applies = (q - 1) * b * deg + ncv
     A, B, C = (view(u, :, 1:b) for u in bufs)
     copyto!(view(Q, :, 1:nlock), view(X, :, 1:nlock))
     _normalize_columns!(A)
@@ -619,12 +625,16 @@ function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, �
     end
     lap!(:apply, X)
     F = eigen(_host_hermitian(Qk' * HQk))
+    if any(k -> F.values[k] > θref[k] + δ, 1:min(nwant, na))
+        lap!(:rayleigh_ritz, X)
+        return deg, applies, false
+    end
     Y = _to_storage(X, F.vectors[:, 1:na])
     mul!(view(X, :, act), Qk, Y)
     mul!(view(HX, :, act), HQk, Y)
     θ[act] .= view(F.values, 1:na)
     lap!(:rayleigh_ritz, X)
-    return deg, (q - 1) * b * deg + ncv
+    return deg, applies, true
 end
 
 """
@@ -728,7 +738,15 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
     need = m
     cycles = 0
     kmatvecs = 0
+    # The same solve with filter steps alone, for a Krylov start that cannot be trusted.
+    function restart()
+        plain = ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback, 0)
+        E, V, resid, stats = _chebyshev_solve(plain, op, m, warm)
+        return E, V, resid, merge(stats, (; matvecs=stats.matvecs + matvecs,
+                                          krylov=(; block=plan.block, cycles, matvecs=kmatvecs, fallback=true)))
+    end
     stallok = false                                              # whether the last step was a filter step (see below)
+    kstop = false
     Q = HQ = nothing
     while true
         act = nlock+1:nb
@@ -771,7 +789,7 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
         # it found it. The stall rule, which reads an unhalved residual as a column at the roundoff floor, therefore
         # applies after filter steps only (on the 16001-state transmon leaf on the A4500, stall locks after a cycle
         # raised the residual error at return in 7 of 12 solves).
-        if plan !== nothing && cycles < s.krylov && (cycles == 0 || nlock < m) && na >= plan.block
+        if plan !== nothing && !kstop && cycles < s.krylov && (cycles == 0 || nlock < m) && na >= plan.block
             kb = plan.block
             if Q === nothing
                 Q = similar(X, N, plan.blocks * kb)
@@ -783,16 +801,19 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
             else
                 mul!(A, view(X, :, act), _to_storage(X, randn(rng, T, na, kb)))
             end
-            out = _krylov_cycle!(s, H, X, HX, θ, nlock, bufs, Q, HQ, λcut, λmax, kb, rng, lap!)
-            if out !== nothing
-                deg, mv = out
+            kdeg, mv, accepted = _krylov_cycle!(s, H, X, HX, θ, nlock, bufs, Q, HQ, λcut, λmax, kb, rng, lap!,
+                                                cycles == 0 ? θseed : θ[act], max(m - nlock, 0), 10 * max(s.tol, floor))
+            kmatvecs += mv
+            matvecs += mv
+            if accepted
+                deg = kdeg
                 cycles += 1
                 stallok = false
-                kmatvecs += mv
-                matvecs += mv
                 _check_bound(s, view(θ, act), λmax)
                 continue
             end
+            cycles == 0 && return restart()                      # the product states were never rotated into X
+            kstop = true                                         # no further cycles; a filter step on the block as it was
         end
         A, B, C = (view(b, :, 1:na) for b in bufs)
         deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
@@ -815,11 +836,8 @@ function _chebyshev_solve(s::ChebyshevFilterEigen, op, m::Int, warm)
         lap!(:rayleigh_ritz, X)
     end
     krylov = plan === nothing ? nothing : (; block=plan.block, cycles, matvecs=kmatvecs, fallback=false)
-    if cycles > 0 && _krylov_suspect(sort(θ), θseed, m, plan.block, 10 * max(s.tol, _residual_floor(hbound, minimum(θ))))
-        plain = ChebyshevFilterEigen(s.tol, s.degree, s.extra, s.maxiter, s.rescale_every, s.ortho, s.bound, s.seed, s.on, s.callback, 0)
-        E, V, resid, stats = _chebyshev_solve(plain, op, m, warm)
-        return E, V, resid, merge(stats, (; matvecs=stats.matvecs + matvecs, krylov=merge(krylov, (; fallback=true))))
-    end
+    cycles > 0 && _krylov_suspect(sort(θ), θseed, m, plan.block, 10 * max(s.tol, _residual_floor(hbound, minimum(θ)))) &&
+        return restart()
 
     # The lowest m locked pairs, checked again with a fresh application of the operator.
     idx = sortperm(view(θ, 1:nlock))[1:m]

@@ -286,6 +286,11 @@ start block, so the callback's residuals at iteration 0 are `Inf`. A cycle needs
 filter iterations on the whole block. On the A4500 the coupled zero-pi leaf at `m = 300` went from 111962 column
 applies to about 45000 and from 2.95 s to 1.2 to 1.4 s.
 
+A cycle restarts from fewer columns than the block holds, so under a weak filter its space can be worse than the
+block it would replace. A cycle is therefore rejected when one of its wanted Ritz values lies above the one it would
+replace. After a rejected first cycle the solve runs again with filter iterations alone, and after a rejected later
+cycle it continues with filter iterations.
+
 A Krylov space holds at most as many copies of a degenerate level as its start block has columns. The solve
 therefore checks the converged energies. If one lies above the product seed's Ritz value of the same index, an upper
 bound on that eigenvalue, or if 16 or more of them cluster within `10 max(tol, floor)` starting among the lowest `m`,
