@@ -34,15 +34,13 @@ const _POLISH_ROUNDS = 3
 const _SMOOTH_FRACTION = 0.1
 const _SMOOTH_DEGREE = 20
 
-# One polish round of the converged pairs (E, V). A column at the roundoff floor carries two errors. One is rounding
-# along the high end of the spectrum, which a filter with its cut near the block does not outgrow. The smoothing
-# filter, with its cut far above the block, removes it in a few steps. The other is what a column locked on a stalled
-# residual still lacks along the states next to the block. A filter at the solve's last cut `λcut` and degree `deg`
-# on the columns `sel` (none leaves it out) reduces that one first. Rayleigh–Ritz is then done in the block's own m
-# dimensions, where no direction has a large energy that rounding could mix in (Rayleigh–Ritz on span[V, H V − V E]
-# returned residuals of 5e-3 on the 16001-state transmon leaf in one solve of twelve). On the 16000-point fluxonium
-# grid (residuals of 10 to 21 eps·‖H‖ at lock) the smoothing filter alone left 10 to 13 on one or two columns, and
-# both filters 0.5 to 0.6 on all. Returns E, V and the column applies.
+# One polish round of the converged pairs (E, V). A column at the roundoff floor carries rounding along the high end
+# of the spectrum, which the smoothing filter removes, and a column locked on a stalled residual also lacks a little
+# along the states next to the block, which a filter at the solve's last cut `λcut` and degree `deg` on the columns
+# `sel` reduces first. Rayleigh–Ritz is then done in the block's own m dimensions, where no direction has a large
+# energy that rounding could mix in (on span[V, H V − V E] the 16001-state transmon leaf came back with residuals of
+# 5e-3 in one solve of twelve). On the 16000-point fluxonium grid, 10 to 21 eps·‖H‖ at lock, the smoothing filter
+# alone left 10 to 13 on one or two columns and both filters 0.5 to 0.6 on all. Returns E, V and the column applies.
 function _polish_pairs(s, H, E::AbstractVector, V::AbstractMatrix, rng, λcut::Real, λmax::Real, deg::Int, sel::AbstractVector{Int})
     m, k = size(V, 2), length(sel)
     bufs = (similar(V), similar(V), similar(V))
@@ -64,9 +62,9 @@ function _polish_pairs(s, H, E::AbstractVector, V::AbstractMatrix, rng, λcut::R
 end
 
 # The lowest m of the locked pairs (θ, X), checked with a fresh application of the operator and polished while a
-# residual exceeds max(tol, floor). The first polish round is the smoothing filter alone. The later ones first filter
-# the columns still within a factor 10 of the threshold at the solve's last cut. A round that does not lower the worst
-# residual is dropped. Returns E, V (on the storage), the residuals, the floor, the rounds and the column applies.
+# residual exceeds max(tol, floor). The first round is the smoothing filter alone, and the later ones first filter the
+# columns within a factor 10 of the threshold. A round that does not lower the worst residual is dropped. Returns E,
+# V (on the storage), the residuals, the floor, the rounds and the column applies.
 function _chebyshev_accept(s, H, θ::AbstractVector, X::AbstractMatrix, m::Int, hbound::Real, λcut::Real, λmax::Real, deg::Int, rng)
     idx = sortperm(θ)[1:m]
     E, V = θ[idx], X[:, idx]
@@ -110,21 +108,17 @@ function _normalize_columns!(Z::AbstractMatrix)
     return Z
 end
 
-# One step of the three-term recurrence T_{k+1} = 2 x T_k − T_{k−1} with x = (H − c) / e, `C ← (2/e)(H B − c B) − A`.
-# An operator stored as fused bands does the step in one pass (`_cheb_bands!`), which on the coupled zero-pi leaf took
-# the CPU solve from 13.8 to 8.1 s and the A4500 solve from 2.98 to 2.70 s. Any other operator does one `mul!` and
-# one broadcast. An operator type with a fused step adds a method.
-function _chebyshev_step!(C::AbstractMatrix, H::KronFreeOperator, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real)
-    H.bands !== nothing && eltype(C) == eltype(H) && return _cheb_bands!(C, H.bands, B, A, 2 / e, 2c / e)
-    return _chebyshev_step_generic!(C, H, B, A, c, e)
-end
-_chebyshev_step!(C::AbstractMatrix, H, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real) =
-    _chebyshev_step_generic!(C, H, B, A, c, e)
-function _chebyshev_step_generic!(C, H, B, A, c, e)
+# One step of the three-term recurrence T_{k+1} = 2 x T_k − T_{k−1} with x = (H − c) / e, `C ← (2/e)(H B − c B) − A`,
+# as one `mul!` and one broadcast. An operator type with a fused step adds a method. An operator stored as fused
+# bands does the step in one pass, which took the coupled zero-pi solve from 13.8 to 8.1 s on the CPU.
+function _chebyshev_step!(C::AbstractMatrix, H, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real)
     mul!(C, H, B)
     C .= (2 / e) .* (C .- c .* B) .- A
     return C
 end
+_chebyshev_step!(C::AbstractMatrix, H::KronFreeOperator, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real) =
+    H.bands !== nothing && eltype(C) == eltype(H) ? _cheb_bands!(C, H.bands, B, A, 2 / e, 2c / e) :
+                                                    @invoke _chebyshev_step!(C, H::Any, B, A, c, e)
 
 """
     _chebyshev_filter!(A, B, C, H, X, λcut, λmax, degree, rescale_every) -> Z
@@ -193,8 +187,8 @@ end
 
 # SVQB of Z against the locked columns L into W (same width as Z), two passes. Dropped directions are refilled with
 # random vectors orthogonalized the same way. A random column that loses all but a √eps fraction of its norm to the
-# projections has no room left and is zeroed, and after 10 refill rounds short of the width the solve raises. A final
-# projection against L removes round-off the 1/√λ scaling amplified along it. Z and S are consumed as scratch.
+# projections has no room left and is zeroed, and after 10 refill rounds short of the width the solve raises. Z and
+# S are consumed as scratch.
 function _svqb!(W::AbstractMatrix, Z::AbstractMatrix, L::AbstractMatrix, S::AbstractMatrix, rng)
     N, na = size(Z)
     _project_out!(Z, L)
@@ -273,11 +267,10 @@ end
 # True residual norms of the pairs (E, V), with a fresh application of `H`.
 _true_residuals(H, E::AbstractVector, V::AbstractMatrix) = (HV = mul!(similar(V), H, V); _residual_norms!(HV, V, HV, E))
 
-# The lower end of the damped interval is the largest Ritz value θ_nb of the block (Zhou–Saad's choice). Every block
-# direction is then amplified, the lowest m the most. A cut at θ_{m+1} took 2 to 3 times the iterations on the
-# zero-pi leaf, since it leaves the extra columns in the damped interval. A block that reaches the top of the
-# spectrum (nb close to N) can hold Ritz values at λ_max up to round-off, so the cut is the largest Ritz value
-# clearly below λ_max, and the filter leaves the top columns unamplified (T_d(1) = 1).
+# The lower end of the damped interval is the largest Ritz value θ_nb of the block (Zhou–Saad's choice), so every
+# block direction is amplified. A cut at θ_{m+1} took 2 to 3 times the iterations on the zero-pi leaf. A block that
+# reaches the top of the spectrum can hold Ritz values at λ_max up to round-off, so the cut is the largest Ritz
+# value clearly below λ_max, and the filter leaves the top columns unamplified (T_d(1) = 1).
 function _chebyshev_cut(θ::AbstractVector, m::Int, λmax::Real)
     k = findlast(<(λmax - 1000 * eps(typeof(λmax)) * max(abs(λmax), one(λmax))), θ)
     return k === nothing ? θ[end] : θ[k]
@@ -285,13 +278,12 @@ end
 
 # The degree applied in one iteration is `degree`, lowered so that the filter amplifies the lowest Ritz value θ_1
 # at most 1/√eps over the cut, cosh(d acosh|x(θ_1)|) ≤ 1/√eps. Past that the filtered block's condition number
-# exceeds 1/√eps, Cholesky-QR breaks down and SVQB's truncation stalls the lowest residuals near √eps ‖H‖. On a
-# narrow spectrum the cap binds hard (three oscillators, λ_max ≈ 17 against a ground state at 0.46, degree 14 of
-# 100), and on a grid leaf moderately (the small zero-pi leaf runs at degree 65 to 81 of 100).
+# exceeds 1/√eps, Cholesky-QR breaks down and SVQB's truncation stalls the lowest residuals near √eps ‖H‖. The cap
+# binds hard on a narrow spectrum (three oscillators, degree 14 of 100) and near 80 on the zero-pi grid leaves.
 function _chebyshev_degree(degree::Int, θ1::Real, λcut::Real, λmax::Real)
-    x = abs((θ1 - (λmax + λcut) / 2) / ((λmax - λcut) / 2))
-    x > 1 || return degree
-    cap = acosh(inv(sqrt(eps(typeof(x))))) / acosh(x)
+    gain = _log_gain(θ1, λcut, λmax)
+    gain > 0 || return degree
+    cap = acosh(inv(sqrt(eps(typeof(gain))))) / gain
     return cap >= degree ? degree : max(floor(Int, cap), 1)
 end
 
@@ -312,10 +304,9 @@ end
 const _SEED_AXIS_MAX = 2000
 
 # The relative size of the random block added to the product seed, whose span can be exactly invariant under H and
-# miss a low state. A filter step's gain is capped at about 1/√eps ≈ 7e7 over λ_cut, so a component of relative size
-# δ along a missed state reaches O(1) after about log(1/δ) / log(7e7) filter steps beyond the first. At δ = √eps it
-# is still ≈ 1e-8 after one step, below the lowest columns, which are then exact and lock at once. At δ = 1e-2 it
-# dominates a column within the first iteration or two.
+# miss a low state. A filter step's gain is capped at about 1/√eps ≈ 7e7 over λ_cut. At δ = √eps a component along
+# a missed state is still ≈ 1e-8 after one step, below the lowest columns, which are then exact and lock at once. At
+# δ = 1e-2 it dominates a column within the first iteration or two.
 const _SEED_ADMIXTURE = 1e-2
 
 # The guard columns beyond m that must also lock before the iteration stops, as LOBPCG's `n_conv_check = m + g`, up
@@ -325,16 +316,13 @@ const _CHEBYSHEV_GUARDS = 4
 _chebyshev_guards(extra::Int) = min(extra - 1, _CHEBYSHEV_GUARDS)
 
 # A guard column counts only while the last filter's log-gain at its Ritz value, deg · acosh|x(θ_j)|, is at least this
-# fraction of the log-gain at the m-th lowest Ritz value θ_m. A column's residual falls by about exp(−log-gain) per
-# iteration. A guard (near-)degenerate with the top column, which sets the cut, has log-gain ≈ 0, would never lock
-# and is waived. Under a filter that is weak everywhere the ratios stay near 1 and the guards are kept (a test on
-# the absolute gain waived them all there and accepted a block that had not yet surfaced a missing low state). The
-# reference is θ_m and not θ_1, since a ground state far below the rest (θ_1 = −1e4, the others near 0) gave every
-# guard a ratio of ≈ 0.03 and a state at −0.5 outside the seed span was missed with passing residuals. A counted
-# guard needs at most about 10 times the iterations of the m-th column (three oscillators, m = 8, extra = 5, 7
-# iterations against 2 with no guards). A larger fraction is not safe. At 0.5 a weak-filter solve with extra = 2
-# waived its guard while the column carrying the missing state descended through the guard's energy and returned a
-# wrong ground state, and at 0.1 that solve raises the maxiter error instead.
+# fraction of the log-gain at the m-th lowest Ritz value θ_m. A guard (near-)degenerate with the top column, which
+# sets the cut, has log-gain ≈ 0, would never lock and is waived. Under a filter that is weak everywhere the ratios
+# stay near 1 and the guards are kept (a test on the absolute gain waived them all there and accepted a block that
+# had not yet surfaced a missing low state). The reference is θ_m and not θ_1, since a ground state far below the
+# rest gave every guard a ratio of ≈ 0.03 and a state outside the seed span was missed with passing residuals. A
+# larger fraction is not safe. At 0.5 a weak-filter solve with extra = 2 waived its guard while the column carrying
+# the missing state descended through the guard's energy, and returned a wrong ground state.
 const _GUARD_GAIN_FRACTION = 0.1
 
 # The filter's log-gain at Ritz value t per unit degree, acosh|x(t)|, zero at or inside the damped interval.
@@ -446,8 +434,7 @@ when the given ones could span an invariant subspace that misses a low state, so
 polish_rounds, krylov)`. `krylov` is `nothing` when no cycle ran, and otherwise `(; block, cycles, rejected, matvecs,
 fallback, checked)` with the start block's width, the cycles accepted and rejected, their column applies, whether
 the solve started again with filter iterations alone and whether a wide level was tested for completeness. A solve
-that does not converge raises an error, as `ChebyshevFilter` does, so a returned solution always has the return code
-`Success`.
+that does not converge raises an error, so a returned solution always has the return code `Success`.
 """
 struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
     solver::ChebyshevFilter
@@ -503,9 +490,7 @@ end
 
 # The host start block of `nb` columns from `start`, which is `:product`, `:random` or a matrix. A matrix of k columns
 # is used as it stands, cut to the block width or filled up to it with columns k+1 to nb of the product start (random
-# columns for an operator without one). Random filling columns put the block's top Ritz value in the middle of the
-# spectrum, and the high cut then weakens the filter (three oscillators, m = 8 of 20 columns warm from the converged
-# vectors, 5 iterations against 3 from the product seed).
+# columns for an operator without one, which put the cut in the middle of the spectrum and weaken the filter).
 function _chebyshev_start(A, ::Type{T}, N::Int, nb::Int, start, rng) where {T}
     start isa Union{Symbol,AbstractMatrix} ||
         throw(ArgumentError("ChebyshevFilter: the start block must be a matrix, got a $(typeof(start))"))
@@ -531,20 +516,20 @@ function _seed_ritz!(s, H, X, HX, bufs, rng, λmax::Real)
 end
 
 # Krylov cycles. From the default product seed the solve starts with block Krylov cycles on the filtered operator
-# (`_krylov_cycle!`) and finishes with the filter steps of subspace iteration. A cycle builds a Krylov space of about
-# `_KRYLOV_NCV` times the unlocked columns from a narrow start block, so it needs far fewer filter applications than a
-# filter step on the whole block needs to reach the same residuals. On the A4500 the coupled zero-pi leaf (54300
-# states, m = 300) went from 111962 column applies in 8 filter steps to about 40000 in one cycle.
+# and finishes with the filter steps of subspace iteration. A cycle builds a Krylov space of about `_KRYLOV_NCV`
+# times the unlocked columns from a narrow start block, so it needs far fewer filter applications than filter steps
+# on the whole block. On the A4500 the coupled zero-pi leaf (54300 states, m = 300) went from 111962 column applies
+# in 8 filter steps to about 40000 in one cycle.
 
 # The seed of the generator behind the cycles' start blocks. It is local to a solve, so a default solve is repeatable
 # and leaves the global random stream alone.
 const _KRYLOV_RNG_SEED = 0x4b52594c
 
 # Gram–Schmidt passes of a new Krylov block against the earlier ones, before and after its Cholesky-QR. The filtered
-# image of block i lies along blocks i − 1, i and the new one up to round-off (block Lanczos, p(H) being Hermitian),
-# and along the locked columns. So it is projected against the locked columns and the last two blocks before
-# Cholesky-QR, and against every earlier column once after it. Two passes against everything before and after, as a
-# filter step makes them, cost 0.39 s of the 1.12 s the coupled zero-pi leaf (m = 300) took on the A4500, against 0.14 s.
+# image of block i lies along blocks i − 1, i and the new one up to round-off (block Lanczos), and along the locked
+# columns. So it is projected against the locked columns and the last two blocks before Cholesky-QR, and against
+# every earlier column once after it. Two passes against everything, as a filter step makes them, cost 0.39 s of the
+# 1.12 s the coupled zero-pi leaf (m = 300) took on the A4500, against 0.14 s.
 const _KRYLOV_PASSES = 1
 
 # The Krylov dimension of a cycle over the number of unlocked columns (1.3 and 1.8 measured within noise of 1.5).
@@ -595,13 +580,11 @@ function _krylov_wide_level(E::AbstractVector, m::Int, b::Int, δ::Real)
     return false
 end
 
-# Whether a state below `Etop − δ` lies outside the span of the converged columns `L`, tested directly. The start
-# block of a solve without cycles (the product seed with its admixture, which holds every copy of a level the seed
-# has) is projected against `L`, filtered once at the cut `λcut` and Rayleigh–Ritz is done on it in the complement of
-# `L`. Its Ritz values are upper bounds on eigenvalues outside `L`, so one below `Etop − δ` is a missed state. `bufs`
-# and `S` are scratch blocks (`S` receives the seed). Returns the verdict and the column applies. A wide level that
-# is complete costs one filter pass here, against a whole second solve (three identical oscillators of 12 states,
-# m = 60 with a 21-fold level, 22093 column applies with the second solve against 8760 without cycles).
+# Whether a state below `Etop − δ` lies outside the span of the converged columns `L`. The start block of a solve
+# without cycles (the admixed product seed, which holds every copy of a level the seed has) is projected against `L`
+# and filtered once at the cut `λcut`. Its Ritz values in the complement of `L` are upper bounds on the eigenvalues
+# outside `L`, so one below `Etop − δ` is a missed state. `bufs` and `S` are scratch (`S` receives the seed). Returns
+# the verdict and the column applies. A complete wide level costs one filter pass here, against a second solve.
 function _window_incomplete(s, op, H, L::AbstractMatrix, Etop::Real, δ::Real, λcut::Real, λmax::Real, deg::Int, bufs, S, rng)
     copyto!(S, _product_start(op, eltype(S), size(S, 2)))
     _project_out!(S, L)
@@ -611,23 +594,20 @@ function _window_incomplete(s, op, H, L::AbstractMatrix, Etop::Real, δ::Real, �
     return eigmin(_host_hermitian(W' * mul!(Z, H, W))) < Etop - δ, (deg + 1) * size(S, 2)
 end
 
-# One block Krylov cycle on the unlocked columns `act = nlock+1:nb`. The start block of `b` columns is in the first
-# columns of `bufs[1]`. Q receives the locked columns and then an orthonormal basis of the block Krylov space of p(H)
-# on the start block, with p the Chebyshev filter cut at `λcut`. Every block after the first is a filtered image,
-# orthogonalized against the locked columns and all earlier blocks. The unlocked (X, HX, θ) are replaced by the lowest
-# Ritz pairs of H in the Krylov space. Returns the degree, the column applies and whether the cycle was accepted.
-# A cycle restarts from fewer columns than the block holds, so its space need not contain the block it replaces, and
-# under a weak filter it can be worse (a 601-state transmon leaf with `bound = 1e9` came back with residuals of 8600).
-# A better space has lower Ritz values, so the cycle is rejected, leaving (X, HX, θ) as they were, when one of its
-# lowest `nwant` Ritz values lies more than `δ` above the reference `θref` (the Ritz values it would replace).
+# One block Krylov cycle on the unlocked columns `act = nlock+1:nb`, from the start block in the first `b` columns of
+# `bufs[1]`. Q receives the locked columns and then an orthonormal basis of the block Krylov space of p(H) on the
+# start block, with p the Chebyshev filter cut at `λcut`. The unlocked (X, HX, θ) are replaced by the lowest Ritz
+# pairs of H in that space. Returns the degree, the column applies and whether the cycle was accepted. A cycle
+# restarts from fewer columns than the block holds, so under a weak filter its space can be worse than the block it
+# replaces (a 601-state transmon leaf with `bound = 1e9` came back with residuals of 8600). The cycle is rejected,
+# leaving (X, HX, θ) as they were, when one of its lowest `nwant` Ritz values lies more than `δ` above `θref`.
 function _krylov_cycle!(s, H, X, HX, θ, nlock::Int, bufs, Q, HQ, λcut::Real, λmax::Real, b::Int, rng,
                         θref::AbstractVector, nwant::Int, δ::Real)
     nb = size(X, 2)
     act = nlock+1:nb
     na = length(act)
-    q = min(max(cld(ceil(Int, _KRYLOV_NCV * na), b), 2), (size(Q, 2) - nlock) ÷ b, size(HQ, 2) ÷ b)
+    q = min(max(cld(ceil(Int, _KRYLOV_NCV * na), b), 2), (size(Q, 2) - nlock) ÷ b)    # q b ≥ na, since nb ≥ 2b
     ncv = q * b
-    ncv >= na || return 0, 0, false
     deg = _chebyshev_degree(s.degree, minimum(θ), λcut, λmax)
     applies = (q - 1) * b * deg + ncv
     small = map(u -> view(u, :, 1:b), bufs)

@@ -283,41 +283,35 @@ block) combined with a loose `tol`, or at a small `extra`. Use `tol ≤ 1e-6` an
 # Krylov cycles
 
 With the default `seed=:product`, a block of at least 32 columns and an operator of at least 4 times the Krylov
-dimension below, the solve starts
-with up to two block Krylov cycles and finishes with the filter iterations described above. A cycle takes a start
-block of 16 to 32 columns, random combinations of the current Ritz vectors, and builds an orthonormal basis of the
-block Krylov space of the filtered operator `p(H)`, about `1.5` times the unlocked columns wide. Every new block is
-the filtered image of the previous one, orthogonalized against the locked columns and all earlier blocks. Rayleigh–Ritz
-with `H` on that basis then replaces the unlocked columns. A cycle counts as one iteration for `maxiter` and the
-`callback`, and its columns lock by the same residual rule, with the same guards. The stall rule applies after filter
-iterations only. The first cycle starts from the product states as they stand, with the random admixture added to its
-start block, so the callback's residuals at iteration 0 are `Inf`. A cycle needs far fewer filter applications than
-filter iterations on the whole block. On the A4500 the coupled zero-pi leaf at `m = 300` went from 111962 column
-applies to about 40000 and from 2.95 s to 0.66 s.
+dimension below, the solve starts with up to `krylov` block Krylov cycles and finishes with the filter iterations
+described above. A cycle takes a start block of 16 to 32 columns, random combinations of the current Ritz vectors,
+and builds an orthonormal basis of the block Krylov space of the filtered operator `p(H)`, about `1.5` times the
+unlocked columns wide. Rayleigh–Ritz with `H` on that basis then replaces the unlocked columns. A cycle counts as
+one iteration for `maxiter` and the `callback`, and its columns lock by the same residual rule, with the same guards.
+The first cycle starts from the product states as they stand, so the callback's residuals at iteration 0 are `Inf`.
+A cycle needs far fewer filter applications than filter iterations on the whole block. On the A4500 the coupled
+zero-pi leaf at `m = 300` went from 111962 column applies to about 40000 and from 2.95 s to 0.66 s.
 
-A cycle restarts from fewer columns than the block holds, so under a weak filter its space can be worse than the
-block it would replace. A cycle is therefore rejected when one of its wanted Ritz values lies above the one it would
-replace. After a rejected first cycle the solve starts again with filter iterations alone, and after a rejected later
-cycle it continues with filter iterations.
+A cycle restarts from fewer columns than the block holds, and its Krylov space holds at most as many copies of a
+degenerate level as its start block has columns. Three checks cover that.
 
-A Krylov space holds at most as many copies of a degenerate level as its start block has columns. The solve
-therefore checks the converged energies in two steps. If one lies above the product seed's Ritz value of the same
-index, an upper bound on that eigenvalue, the solve starts again with filter iterations alone, which keep every
-column of the seed. If as many of them as the start block has columns (16 to 32) or more cluster within
-`10 max(tol, floor)` starting among the lowest `m`, the level is tested for completeness. The start block of a solve
-without cycles is projected against the converged columns and filtered once, and Rayleigh–Ritz on it gives upper
-bounds on the eigenvalues outside the converged columns. The solve starts again only if one of them lies below the
-`m`-th energy. A complete wide level therefore costs one more filter pass on the block and no second solve.
+- A cycle is rejected when one of its wanted Ritz values lies above the one it would replace, as happens under a
+  weak filter. After a rejected first cycle the solve starts again with filter iterations alone, and after a
+  rejected later cycle it continues with them.
+- A converged energy above the product seed's Ritz value of the same index, an upper bound on that eigenvalue,
+  starts the solve again with filter iterations alone, which keep every column of the seed.
+- A level with as many copies as the start block has columns, or more, within `10 max(tol, floor)` among the lowest
+  `m` is tested for completeness. The start block of a solve without cycles is projected against the converged
+  columns and filtered once, and the solve starts again only if one of its Ritz values lies below the `m`-th energy.
 
-A solve that starts again counts on. The callback's iteration numbers continue, with the next number given to the
-start block of the second attempt, `maxiter` bounds both attempts together, and the work blocks and the operator
-copy are used again. A `seed=:random` solve, a small block, a small operator and a single-mode leaf above 2000
-states (which has no product seed) run the filter iterations alone, as does `krylov=0`. A solve whose
-product states span an invariant subspace (uncoupled modes, a single mode, a diagonal operator) starts with filter
-iterations too, since the seed is the solution already and a filter iteration or two confirm it. Its cycles run only
-when three filter iterations have not finished the solve (a state hidden from the seed). The start blocks of the
-cycles come from a fixed random generator, so a default solve is repeatable and does not draw from the global one.
-The cycles hold two more blocks of about `1.5 nb` columns on the solver's storage, released when the cycles end.
+A solve that starts again counts on. The callback's iteration numbers continue and `maxiter` bounds both attempts
+together. Product states that span an invariant subspace (uncoupled modes, a single mode, a diagonal operator)
+start with filter iterations, which confirm the seed in an iteration or two, and run cycles only when three filter
+iterations have not finished the solve (a state hidden from the seed). A `seed=:random` solve, a small block, a
+small operator, a single-mode leaf above 2000 states (which has no product seed) and `krylov=0` run the filter
+iterations alone. The start blocks of the cycles come from a fixed random generator, so a default solve is
+repeatable and does not draw from the global one. The cycles hold two more blocks of about `1.5 nb` columns on the
+solver's storage, released when the cycles end.
 
 # Performance
 
