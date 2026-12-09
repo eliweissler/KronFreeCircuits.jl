@@ -137,7 +137,6 @@ end
     pw = lowpairs(H, 40; weak..., krylov=0)
     @test sw.stats.iterations == pw.stats.iterations + 1               # the rejected cycle, then the plain solve
     @test sw.stats.matvecs == pw.stats.matvecs + 60 + kw.matvecs       # plus the seed's image and the cycle
-    @test all(>=(0), values(sw.stats.seconds)) && sw.stats.seconds.filter >= pw.stats.seconds.filter / 4
     @test lowpairs(H, 40; weak..., maxiter=sw.stats.iterations).stats.iterations == sw.stats.iterations
     err = try lowpairs(H, 40; weak..., maxiter=sw.stats.iterations - 1); nothing catch e; e end
     @test err isa ErrorException && occursin("maxiter = $(sw.stats.iterations - 1)", err.msg)
@@ -204,7 +203,7 @@ end
     H3w = KronFreeCircuits.with_block_capacity(H3, 100)
     incomplete(idx) = KronFreeCircuits._window_incomplete(alg, H3, H3w, unit(idx), E3[60], 1e-7, 7.0, 33.0,
                                                           KronFreeCircuits._chebyshev_degree(alg.degree, 0.0, 7.0, 33.0),
-                                                          [zeros(1728, 100) for _ in 1:3], zeros(1728, 100), Random.Xoshiro(1), (phase, like) -> nothing)
+                                                          Tuple(zeros(1728, 100) for _ in 1:3), zeros(1728, 100), Random.Xoshiro(1))
     @test E3[36] == E3[56] == 5 && E3[35] == 4 && E3[57] == E3[60] == 6
     full, mv = incomplete(order[1:64])
     @test !full && mv > 0
