@@ -849,66 +849,37 @@ function separable_eigenbases(H::KronFreeOperator)
 end
 
 """
-    product_seed(H::KronFreeOperator, k::Integer) -> Matrix
+    product_seed(H::KronFreeOperator, k::Integer, on=Array) -> Matrix
 
-`k` orthonormal product states on the host, of size `(prod(dims), k)`. They are the columns
-`⊗_a U_a[:, i_a]` (axis 1 fastest) of `separable_eigenbases(H)` with the `k` smallest summed energies
+`k` orthonormal product states of size `(prod(dims), k)`, stored as `on` (the host by default). They are the
+columns `⊗_a U_a[:, i_a]` (axis 1 fastest) of `separable_eigenbases(H)` with the `k` smallest summed energies
 `Σ_a λ_a[i_a]` (`partialsortperm` over the length-`prod(dims)` Kronecker sum of the `λ_a`, which is
-smaller than the result), each column built by `kron` of the small per-axis vectors.
+smaller than the result). The block is built on `on` from the chosen per-axis eigenvectors with one broadcast per
+axis, so on a device its entries are never held or moved on the host (coupled zero-pi leaf, 54300 × 340, about
+0.07 s of host allocation and upload on the A4500).
 When every `U_a` is the identity (a branch, whose axes are already eigenbases) the columns are the
 unit vectors of the `k` smallest entries of the full diagonal `_full_diagonal(H)` (the fused diagonal plus the
 diagonals of the kept terms, which include diagonal matrices that are not `DiagonalOp`s and the port couplings).
 """
-function product_seed(H::KronFreeOperator, k::Integer)
+function product_seed(H::KronFreeOperator, k::Integer, on=Array)
     n = prod(H.dims)
     1 <= k <= n || throw(ArgumentError("product_seed: k must lie in 1:$n (the operator's dimension), got $k"))
     sep = separable_eigenbases(H)
-    X = zeros(eltype(H), n, k)
     if all(U -> U == I, sep.U)
+        X = zeros(eltype(H), n, k)
         for (j, i) in enumerate(partialsortperm(Array(_full_diagonal(H)), 1:k))
             X[i, j] = 1
         end
-        return X
+        return adapt(on, X)
     end
-    states = _lowest_product_states(H, sep, k)
-    K = length(H.dims)
-    for (j, idx) in enumerate(states)
-        if K == 1
-            X[:, j] .= view(sep.U[1], :, idx[1])
-        else
-            v = sep.U[1][:, idx[1]]
-            for a in 2:K-1
-                v = kron(view(sep.U[a], :, idx[a]), v)
-            end
-            kron!(view(X, :, j), view(sep.U[K], :, idx[K]), v)
-        end
-    end
-    return X
-end
-
-# The per-axis indices `(i_1, …, i_K)` of the `k` product states with the smallest summed energies `Σ_a λ_a[i_a]`.
-function _lowest_product_states(H::KronFreeOperator, sep, k::Integer)
     sums = sep.λ[1]
     for a in 2:length(H.dims)
         sums = vec(sums .+ transpose(sep.λ[a]))                   # axis 1 fastest
     end
-    cart = CartesianIndices(Tuple(H.dims))
-    return [Tuple(cart[flat]) for flat in partialsortperm(sums, 1:k)]
-end
-
-# `product_seed(H, k)` on the storage `on`. On a device the block is built there from the per-axis eigenvectors
-# (a few small uploads and one broadcast per axis), so its `prod(dims) × k` entries are never held or moved on the
-# host (coupled zero-pi leaf, 54300 × 340, about 0.07 s of host allocation and upload on the A4500). The columns are
-# the same products as `product_seed`'s.
-function _product_seed_on(H::KronFreeOperator, k::Integer, on)
-    sep = separable_eigenbases(H)
-    (on === Array || all(U -> U == I, sep.U)) && return adapt(on, product_seed(H, k))
-    n = prod(H.dims)
-    1 <= k <= n || throw(ArgumentError("product_seed: k must lie in 1:$n (the operator's dimension), got $k"))
-    states = _lowest_product_states(H, sep, k)
-    X = adapt(on, sep.U[1][:, [idx[1] for idx in states]])
+    states = CartesianIndices(Tuple(H.dims))[partialsortperm(sums, 1:k)]
+    X = adapt(on, sep.U[1][:, getindex.(states, 1)])
     for a in 2:length(H.dims)
-        Ua = adapt(on, sep.U[a][:, [idx[a] for idx in states]])
+        Ua = adapt(on, sep.U[a][:, getindex.(states, a)])
         X = reshape(reshape(X, :, 1, k) .* reshape(Ua, 1, :, k), :, k)
     end
     return X

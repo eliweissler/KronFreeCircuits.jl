@@ -470,7 +470,7 @@ end
 _chebyshev_operator(A, on, nb::Int) = adapt(on, A)
 
 # The lowest `nb` orthonormal product states on the storage `on`, or `nothing` when the operator has none.
-_product_block(H::KronFreeOperator, on, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? _product_seed_on(H, nb, on) : nothing
+_product_block(H::KronFreeOperator, on, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? product_seed(H, nb, on) : nothing
 _product_block(A, on, nb::Int) = nothing
 
 # The start block of `seed = :product` on the host, or `nothing`. It is the product states plus, column by column, a
