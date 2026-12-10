@@ -528,7 +528,7 @@ function _chebyshev_solve(s::ChebyshevFilter, op, m::Int, start)
     if P !== nothing
         mul!(bufs[2], H, P)
         G = _host_hermitian(P' * bufs[2])
-        kfrom = _krylov_hold(G, bufs[2])                         # optional (the invariant-seed hold): without this line kfrom stays 1
+        kfrom = _krylov_hold(G, bufs[2])                         # optional, the invariant-seed hold (without this line kfrom stays 1)
         if kfrom > 1
             # Cycles that wait start from the block the filter steps leave, so those start from the admixed seed.
             θseed = Vector{R}(eigvals(G))
@@ -595,7 +595,7 @@ function _chebyshev_solve(s::ChebyshevFilter, op, m::Int, start)
             δ = 10 * max(s.tol, floor)
             lacking = _above_seed(Es, θseed, m, δ)
             wide = !lacking && _krylov_wide_level(Es, m, kb, δ)
-            if wide                                              # optional (the completeness test): without this block every wide level takes the restart
+            if wide                                              # optional, the completeness test (without this block every wide level takes the restart)
                 wide, mv = _completeness_test(s, op, H, X, HX, bufs, θ, nlock, m, δ, λmax, rng)
                 matvecs += mv
                 checked = true
