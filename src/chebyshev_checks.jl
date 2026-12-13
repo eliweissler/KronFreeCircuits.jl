@@ -1,13 +1,15 @@
 # The validation of ChebyshevFilter. chebyshev.jl is the algorithm, and every rule that decides whether its input or
 # its output can be trusted is here, with what it guards against and the test or probe that reaches it. Test names
-# are testsets of test/test_solvers.jl and test/test_chebyshev_eigen.jl, and p1 to p11 are the reviewer probes.
+# are testsets of test/test_solvers.jl and test/test_chebyshev_eigen.jl, and p1 to p11 are the reviewer probes. The
+# Krylov testset is "ChebyshevFilterEigen: Krylov cycles from the product seed" and the problem testset is
+# "ChebyshevFilterEigen through LinearSolve's EigenvalueProblem".
 # The last two sections are optional checks. Each is reached through one line of `_chebyshev_solve` marked `optional`,
 # and deleting that line with its section removes the check.
 
 # Options, problem and start block
 
 # An option outside its range, such as `extra = 1`, which leaves no guard column. Reached by the `@test_throws`
-# lines of "ChebyshevFilter equals Dense; seeds; bound safety" and "ChebyshevFilterEigen: Krylov cycles".
+# lines of "ChebyshevFilter equals Dense; seeds; bound safety" and the Krylov testset.
 function _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, krylov)
     tol > 0 && isfinite(tol) || throw(ArgumentError("ChebyshevFilter: tol must be positive and finite, got $tol"))
     1 <= degree <= _MAX_DEGREE || throw(ArgumentError("ChebyshevFilter: degree must lie in 1:$_MAX_DEGREE, got $degree"))
@@ -23,8 +25,8 @@ function _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, or
     return nothing
 end
 
-# A seed symbol of `ChebyshevFilterEigen` other than the two known. Reached by "ChebyshevFilterEigen through
-# LinearSolve's EigenvalueProblem", as are the next three.
+# A seed symbol of `ChebyshevFilterEigen` other than the two known. Reached by the problem testset, as are the next
+# three.
 _check_eigen_seed(seed) = seed isa Symbol && !(seed in (:product, :random)) &&
     throw(ArgumentError("ChebyshevFilter: seed must be :product, :random, a matrix or a function A -> block, got $(repr(seed))"))
 
@@ -113,9 +115,10 @@ _check_refills(refills::Int, short::Int) = refills <= 10 ||
 # Columns lock below this fraction of tol, leaving the fresh acceptance residual a margin over the Rayleigh–Ritz one.
 const _LOCK_FRACTION = 0.5
 
-# Columns also lock below this multiple of the roundoff floor 10 eps·‖H‖. A block vector carries rounding of a few
-# eps along the high end of the spectrum, which alone gives a residual of several eps·‖H‖ (7 to 11 on the 8000-point
-# fluxonium grid, against 5.3 for LAPACK's own eigenvectors). Pairs locked at the floor are polished before acceptance.
+# Columns also lock below this multiple of the roundoff floor 10 eps·‖H‖. A block vector carries rounding of a few eps
+# along the high end of the spectrum, which alone gives a residual of several eps·‖H‖ (7 to 11 on the 8000-point
+# fluxonium grid, against 5.3 for LAPACK's own eigenvectors). Pairs locked at the floor are polished before
+# acceptance.
 const _FLOOR_LOCK = 2
 _lock_threshold(tol::Real, floor::Real) = max(_LOCK_FRACTION * tol, _FLOOR_LOCK * floor)
 _floor_bound(tol::Real, floor::Real) = _FLOOR_LOCK * floor > _LOCK_FRACTION * tol
@@ -137,8 +140,8 @@ _lockable(s, r::Real, rprev::Real, floor::Real, gain::Real) =
 
 # The locked count after an iteration, a prefix of the block. The seed's Rayleigh–Ritz (`deg = 0`) locks nothing, so
 # every column is filtered once first and a small component along a state outside the seed's span is amplified. A
-# block spanning the whole space (`exact`) is exact as it stands. Reached by "an exactly invariant product seed that
-# excludes the ground state".
+# block spanning the whole space (`exact`) is exact as it stands. No test of test_solvers.jl or
+# test_chebyshev_eigen.jl fails without the first rule, which matters for a start block of exact eigenvectors.
 function _lock_count(s, θ::AbstractVector, res::AbstractVector, prev::AbstractVector, nlock::Int, floor::Real,
                      λcut::Real, λmax::Real, deg::Int, exact::Bool)
     deg > 0 || exact || return nlock
@@ -258,7 +261,7 @@ _krylov_slack(s, floor::Real) = 10 * _accept_limit(s, floor)
 # The rejection rule. Whether one of the lowest `nwant` Ritz values of a cycle lies more than `δ` above the value it
 # would replace. A cycle restarts from fewer columns than the block holds, so under a weak filter its space can be
 # worse than the block (a 601-state transmon leaf with `bound = 1e9` came back with residuals of 8600). Reached by
-# the rejected first and later cycles of "ChebyshevFilterEigen: Krylov cycles" and the weak-filter device test.
+# the rejected first and later cycles of the Krylov testset and the weak-filter device test.
 _cycle_worse(values::AbstractVector, θref::AbstractVector, nwant::Int, δ::Real) = any(k -> values[k] > θref[k] + δ, 1:nwant)
 
 # The interlacing check on a block that cycles built. Whether one of the lowest `m` energies lies more than `δ` above
@@ -269,7 +272,7 @@ _above_seed(E::AbstractVector, θseed::AbstractVector, m::Int, δ::Real) = any(k
 # The cluster check on a block that cycles built. Whether a cluster of `b` or more energies within `δ` of their
 # neighbours starts among the lowest `m`. A Krylov space holds at most as many copies of a degenerate level as its
 # start block has columns (`b`), so such a level may lack copies. Reached by the coupled 21-fold levels of
-# "ChebyshevFilterEigen: Krylov cycles" and probes p1, p4 and p7.
+# the Krylov testset and probes p1, p4 and p7.
 function _krylov_wide_level(E::AbstractVector, m::Int, b::Int, δ::Real)
     start = 1
     for k in 2:length(E)+1
@@ -286,8 +289,8 @@ end
 
 # Whether the converged block, which has a wide level, lacks a state below its m-th energy, and the column applies
 # spent. The cut and the degree are those of the next filter step. `HX` and `bufs` are consumed as scratch, so the
-# caller either stops or starts again. Reached by the coupled 21-fold levels of "ChebyshevFilterEigen: Krylov
-# cycles", which asserts `stats.krylov.checked`, on the host and in the device tests.
+# caller either stops or starts again. Reached by the coupled 21-fold levels of the Krylov testset, which asserts
+# `stats.krylov.checked`, on the host and in the device tests.
 function _completeness_test(s, op, H, X, HX, bufs, θ::AbstractVector, nlock::Int, m::Int, δ::Real, λmax::Real, rng)
     cut = _chebyshev_cut(θ, λmax)
     return _window_incomplete(s, op, H, view(X, :, 1:nlock), sort(view(θ, 1:nlock))[m], δ, cut, λmax,
@@ -298,7 +301,7 @@ end
 # which holds every copy of a level the seed has, is projected against `L` and filtered once at the cut `λcut`. Its
 # Ritz values in the complement of `L` bound the eigenvalues outside `L` from above, so one below `Etop − δ` is a
 # missed state. `bufs` and `S` are scratch. Reached directly, on complete and incomplete sets of exact eigenvectors,
-# in "ChebyshevFilterEigen: Krylov cycles".
+# in the Krylov testset.
 function _window_incomplete(s, op, H, L::AbstractMatrix, Etop::Real, δ::Real, λcut::Real, λmax::Real, deg::Int, bufs, S, rng)
     copyto!(S, _product_start(op, eltype(S), size(S, 2)))
     _project_out!(S, L)
@@ -321,10 +324,10 @@ const _SEED_INVARIANT = 1e-6
 
 # The first iteration that may be a Krylov cycle, 1 for a coupled product seed and `_KRYLOV_HOLD + 1` when the
 # orthonormal product states `P` with image `HP` and `G = P'HP` span an invariant subspace (uncoupled modes, a
-# diagonal operator). Such a seed is the solution already unless a state hides outside it, which filter steps from
-# the admixed seed settle in an iteration or two, where a cycle would start over from a narrow block. Reached by the
-# uncoupled oscillators, the hidden states at `ε = 0` and the held solve at degree 30 of "ChebyshevFilterEigen:
-# Krylov cycles", and by probes p2 and p10.
+# diagonal operator). Such a seed is the solution already unless a state hides outside it, which filter steps from the
+# admixed seed settle in an iteration or two, where a cycle would start over from a narrow block. Reached by the
+# uncoupled oscillators, the hidden states at `ε = 0` and the held solve at degree 30 of the Krylov testset, and by
+# probes p2 and p10.
 function _krylov_hold(G::AbstractMatrix, HP::AbstractMatrix)
     h2 = sum(abs2, Array(_colnorms(HP)))
     return h2 - sum(abs2, G) <= _SEED_INVARIANT^2 * h2 ? _KRYLOV_HOLD + 1 : 1

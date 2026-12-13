@@ -15,7 +15,7 @@ _gram(Z::AbstractMatrix) = Z' * Z
 _release!(X) = nothing
 
 # The Hermitian part of a small matrix, on the host.
-_host_hermitian(G::AbstractMatrix) = (Gh = Array(G); Hermitian((Gh + Gh') / 2))
+_host_hermitian(G::AbstractMatrix) = hermitianpart(Array(G))
 
 # Divide every column of `Z` by its norm (a zero column stays zero).
 _normalize_columns!(Z::AbstractMatrix) = Z ./= max.(_colnorms(Z), floatmin(real(eltype(Z))))
@@ -74,9 +74,8 @@ function _project_out!(Z::AbstractMatrix, L::AbstractMatrix; passes::Int=2)
     return Z
 end
 
-# One SVQB pass. The Gram matrix of Z with unit diagonal, its eigendecomposition on the host, and the directions
-# with eigenvalue above `_SVQB_CUTOFF` times the largest, written orthonormal into the first k columns of W.
-# Returns k (0 for an all-zero block).
+# One SVQB pass. The directions of Z whose eigenvalue of the unit-diagonal Gram matrix lies above `_SVQB_CUTOFF`
+# times the largest are written orthonormal into the first k columns of W. Returns k (0 for an all-zero block).
 function _svqb_pass!(W::AbstractMatrix, Z::AbstractMatrix)
     size(Z, 2) == 0 && return 0
     G = _host_hermitian(_gram(Z))
@@ -149,8 +148,8 @@ end
 _orthonormalize!(s, W, Z, L, S, rng; passes::Int=2, pre=(L,)) =
     s.ortho === :svqb ? _svqb!(W, Z, L, S, rng) : _cholqr!(W, Z, L, S, rng; passes, pre)
 
-# Rayleigh–Ritz on the orthonormal block W with HW = H W. The Ritz vectors and their images are written into Xa and
-# HXa (which must not alias W, HW). Returns the ascending Ritz values (host).
+# Rayleigh–Ritz on the orthonormal block W with HW = H W. Writes the Ritz vectors and their images into Xa and HXa
+# (which must not alias W, HW) and returns the ascending Ritz values (host).
 function _rayleigh_ritz!(Xa, HXa, W, HW)
     F = eigen(_host_hermitian(W' * HW))
     Q = _to_storage(W, F.vectors)
@@ -621,7 +620,7 @@ function _chebyshev_solve(s::ChebyshevFilter, op, m::Int, start)
     end
     E, V, resid, floor, polish_rounds, mv = _chebyshev_accept(s, H, view(θ, 1:nlock), X, m, hbound, λcut, λmax, deg, rng)
     Vh = adapt(Array, V)                                         # the only host copy of the vectors
-    foreach(_release!, (Q, HQ, bufs..., X, HX, V))               # the work blocks go back to the device's pool at once
+    foreach(_release!, (Q, HQ, bufs..., X, HX, V))
     krylov = cycles + rejected == 0 ? nothing : (; block=kb, cycles, rejected, matvecs=kmatvecs, fallback, checked)
     stats = (; converged=m, iterations=it, matvecs=matvecs + mv, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut,
              λ_max=λmax, floor, polish_rounds, krylov)
