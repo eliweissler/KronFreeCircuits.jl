@@ -375,7 +375,8 @@ the node's kind, product dimension and storage.
   16 000 states it took 0.1 to 0.5 s with its inertia certificate, against 0.1 to 0.5 s for `ChebyshevFilter` on an
   A4500 GPU with no certificate. The parent copies the kept result onto its own storage.
 - Otherwise, at a coupled leaf (two or more basis children), `ChebyshevFilter(on=on)`, on the host or a device. On the coupled
-  zero-pi leaf (54 300 states, lowest 300) it took 8.1 s on 8 CPU threads against 22 s for `ShiftInvert()`. Pass
+  zero-pi leaf (54 300 states, lowest 300) it took 4.3 s on 8 CPU threads against 34 s for `ShiftInvert()`, and
+  0.65 s on an A4500 GPU. Pass
   `ShiftInvert()` explicitly on the CPU when the inertia certificate matters, or on a fine phase grid where
   Chebyshev's residuals stall (see [`ChebyshevFilter`](@ref)).
 - Otherwise, at a branch, `LOBPCG(preconditioner=:ritz, seed=:product, on=on)`.

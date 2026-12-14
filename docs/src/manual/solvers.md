@@ -15,6 +15,21 @@ To write your own, see [Extending](@ref).
 
 `compute = 0` (all eigenpairs) needs a node whose solver is, or resolves to, `Dense`.
 
+The resolved solvers take their default settings, listed below.
+For other settings, pass the solver explicitly.
+
+| solver | default settings |
+|:-------|:-----------------|
+| `Dense()` | none |
+| `ShiftInvert()` | `tol=1e-8`, `shift=:auto`, `shift_margin=5.0`, `inner_tol=1e-13`, `krylovdim=0`, `maxiter=100`, `certify=:auto`, `maxnnz=10^8` |
+| `ChebyshevFilter()` | `tol=1e-8`, `degree=2000`, `extra=40`, `maxiter=50`, `rescale_every=20`, `ortho=:cholqr`, `bound=:gershgorin`, `seed=:product`, `krylov=2`, `on=Array` |
+| `LOBPCG()` | `tol=1e-8`, `maxiter=1000`, `preconditioner=:ritz`, `eta=0.01`, `guard=4`, `seed=:product`, `on=Array` |
+| `Lanczos()` | `tol=1e-10`, `krylovdim=0`, `maxiter=1000`, `on=Array` |
+
+`tol` is a residual norm in the Hamiltonian's energy units.
+`krylovdim=0` lets the solver choose the Krylov dimension.
+`degree` is the largest Chebyshev degree, and the filter picks a lower one when that is enough.
+
 ## The solvers
 
 **`Dense()`** diagonalizes the full product-space matrix.
@@ -26,7 +41,7 @@ It works in the operator's element type, so a real node factors a real matrix (s
 By default, an inertia count certifies that no state was missed, and it raises when Lanczos missed copies of a degenerate level.
 Use `Dense()` or `ChebyshevFilter()` on a leaf with exactly degenerate levels.
 
-**`ChebyshevFilter(; on=Array)`** is the default leaf solver, on the host or a GPU.
+**`ChebyshevFilter(; on=Array)`** is the default solver for a large coupled leaf, on the host or a GPU.
 It uses Chebyshev-filtered subspace iteration, seeded from the separable part's lowest product states plus noise and guard columns.
 On a large coupled leaf it starts with block Krylov cycles on the filtered operator, and `ChebyshevFilter(krylov=0)` turns them off.
 It has no completeness certificate.
