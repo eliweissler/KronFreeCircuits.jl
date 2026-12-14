@@ -137,7 +137,8 @@ end
 function _host_axis!(Y, X, stride, d, W, offs, shift)
     rest = length(Y) ÷ (stride * d)
     if stride == 1 && shift === nothing
-        return _host_bands!(reshape(Y, d, rest), reshape(X, d, rest), W, Tuple(offs), false, false, nothing)
+        _host_bands!(reshape(Y, d, rest), reshape(X, d, rest), W, Tuple(offs), false, false, nothing)
+        return Y
     end
     Yr, Xr = reshape(Y, stride, d, rest), reshape(X, stride, d, rest)
     npairs = d * rest
