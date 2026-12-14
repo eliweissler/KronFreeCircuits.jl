@@ -1,0 +1,1672 @@
+{
+    "runs": [
+        {
+            "flat_dim": "63806760000",
+            "points": [
+                {
+                    "bytes_allocated": 317703472,
+                    "first_seconds": 32.243668051,
+                    "gc_seconds": 0.057130333,
+                    "energies": [
+                        13.63944495102471,
+                        13.640303950155877,
+                        13.80278601624768,
+                        13.803644969773496,
+                        16.723238430154236,
+                        16.724050053145337,
+                        16.88548253501353,
+                        16.886294797904736
+                    ],
+                    "nodes": [
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 0.000191388,
+                            "modes": [
+                                "c"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 7.7298e-5,
+                            "solve_seconds": 0.00019192,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 5.9846e-5,
+                            "modes": [
+                                "f1"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 3.9753e-5,
+                            "solve_seconds": 0.000162104,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 400,
+                            "kept": 60,
+                            "operator_seconds": 8.1244e-5,
+                            "modes": [
+                                "c",
+                                "f1"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000928593,
+                            "solve_seconds": 0.016417717,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000242537,
+                            "modes": [
+                                "q1"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000587986,
+                            "solve_seconds": 0.021170346,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000149888,
+                            "modes": [
+                                "f3"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.006764087,
+                            "solve_seconds": 7.3906e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000155362,
+                            "modes": [
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002134418,
+                            "solve_seconds": 0.07369123,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                60,
+                                60
+                            ],
+                            "n_matvec": 1997,
+                            "dim": 3600,
+                            "kept": 120,
+                            "operator_seconds": 0.000189817,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 120,
+                            "warm": false,
+                            "real": true,
+                            "iterations": 33,
+                            "assemble_seconds": 0.056218866,
+                            "solve_seconds": 0.462923974,
+                            "solver": "LOBPCG"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000315001,
+                            "modes": [
+                                "q2"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000622938,
+                            "solve_seconds": 0.02160209,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000183039,
+                            "modes": [
+                                "f2"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 5.1327e-5,
+                            "solve_seconds": 7.8006e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000110711,
+                            "modes": [
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002099996,
+                            "solve_seconds": 0.080171324,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                120,
+                                60
+                            ],
+                            "n_matvec": 120,
+                            "dim": 7200,
+                            "kept": 8,
+                            "operator_seconds": 0.000471468,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3",
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 8,
+                            "warm": false,
+                            "real": true,
+                            "iterations": 14,
+                            "assemble_seconds": 0.00096672,
+                            "solve_seconds": 0.043192903,
+                            "solver": "LOBPCG"
+                        }
+                    ],
+                    "seconds": 0.792679726,
+                    "root_dim": 7200,
+                    "root_seconds_per_matvec": 0.00035994085833333334,
+                    "transitions": [
+                        0.0008589991311662715,
+                        0.1633410652229692,
+                        0.16420001874878487,
+                        3.0837934791295254,
+                        3.0846051021206264,
+                        3.2460375839888194,
+                        3.246849846880025
+                    ],
+                    "point": 0,
+                    "memory": {
+                        "maxrss_bytes": 1279229952,
+                        "system_bytes": 19722744
+                    },
+                    "repeat_seconds": [
+                        0.792679726
+                    ]
+                },
+                {
+                    "bytes_allocated": 339293816,
+                    "first_seconds": 1.604296594,
+                    "gc_seconds": 0.05699196,
+                    "energies": [
+                        13.716051867881674,
+                        14.09512063987588,
+                        14.095205619088986,
+                        14.76473592841904,
+                        16.799343782914278,
+                        17.175904957924082,
+                        17.175986475173364,
+                        17.8406171249582
+                    ],
+                    "nodes": [
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 0.000205055,
+                            "modes": [
+                                "c"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 8.1207e-5,
+                            "solve_seconds": 0.000164409,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 6.404e-5,
+                            "modes": [
+                                "f1"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.7671e-5,
+                            "solve_seconds": 0.000125422,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 400,
+                            "kept": 60,
+                            "operator_seconds": 8.9867e-5,
+                            "modes": [
+                                "c",
+                                "f1"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000968196,
+                            "solve_seconds": 0.015258766,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000257743,
+                            "modes": [
+                                "q1"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000534463,
+                            "solve_seconds": 0.020766104,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000166079,
+                            "modes": [
+                                "f3"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.4441e-5,
+                            "solve_seconds": 5.5741e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000103537,
+                            "modes": [
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002061503,
+                            "solve_seconds": 0.072389732,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                60,
+                                60
+                            ],
+                            "n_matvec": 2116,
+                            "dim": 3600,
+                            "kept": 120,
+                            "operator_seconds": 0.000178206,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 120,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 50,
+                            "assemble_seconds": 0.015722845,
+                            "solve_seconds": 0.523576237,
+                            "solver": "LOBPCG"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000321569,
+                            "modes": [
+                                "q2"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000585726,
+                            "solve_seconds": 0.020812633,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000173324,
+                            "modes": [
+                                "f2"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.9038e-5,
+                            "solve_seconds": 6.1585e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000102131,
+                            "modes": [
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.003348695,
+                            "solve_seconds": 0.077637473,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                120,
+                                60
+                            ],
+                            "n_matvec": 258,
+                            "dim": 7200,
+                            "kept": 8,
+                            "operator_seconds": 0.000471122,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3",
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 8,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 56,
+                            "assemble_seconds": 0.000682885,
+                            "solve_seconds": 0.100336766,
+                            "solver": "LOBPCG"
+                        }
+                    ],
+                    "seconds": 0.857780381,
+                    "root_dim": 7200,
+                    "root_seconds_per_matvec": 0.00038890219379844956,
+                    "transitions": [
+                        0.37906877199420563,
+                        0.379153751207312,
+                        1.048684060537365,
+                        3.0832919150326035,
+                        3.459853090042408,
+                        3.4599346072916894,
+                        4.124565257076526
+                    ],
+                    "point": 0.1,
+                    "memory": {
+                        "maxrss_bytes": 1279229952,
+                        "system_bytes": 19722744
+                    },
+                    "repeat_seconds": [
+                        0.857780381
+                    ]
+                },
+                {
+                    "bytes_allocated": 356717032,
+                    "first_seconds": 0.94435219,
+                    "gc_seconds": 0.056311077,
+                    "energies": [
+                        14.523343914958904,
+                        15.3610494688134,
+                        15.36111291781058,
+                        16.37745431923754,
+                        17.601155152343694,
+                        18.43209748901462,
+                        18.432163418711422,
+                        19.362398961627523
+                    ],
+                    "nodes": [
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 0.000216219,
+                            "modes": [
+                                "c"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 7.5871e-5,
+                            "solve_seconds": 0.000162732,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 6.465e-5,
+                            "modes": [
+                                "f1"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.9512e-5,
+                            "solve_seconds": 0.000129371,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 400,
+                            "kept": 60,
+                            "operator_seconds": 9.0368e-5,
+                            "modes": [
+                                "c",
+                                "f1"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000923358,
+                            "solve_seconds": 0.013859971,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000230136,
+                            "modes": [
+                                "q1"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000543647,
+                            "solve_seconds": 0.02069456,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000150158,
+                            "modes": [
+                                "f3"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.198e-5,
+                            "solve_seconds": 5.4433e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 9.6108e-5,
+                            "modes": [
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.00203435,
+                            "solve_seconds": 0.072550897,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                60,
+                                60
+                            ],
+                            "n_matvec": 2594,
+                            "dim": 3600,
+                            "kept": 120,
+                            "operator_seconds": 0.000185324,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 120,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 60,
+                            "assemble_seconds": 0.058552773,
+                            "solve_seconds": 0.604690275,
+                            "solver": "LOBPCG"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000310316,
+                            "modes": [
+                                "q2"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000607606,
+                            "solve_seconds": 0.021209587,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000168553,
+                            "modes": [
+                                "f2"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.993e-5,
+                            "solve_seconds": 6.0293e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000101391,
+                            "modes": [
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002131677,
+                            "solve_seconds": 0.076170365,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                120,
+                                60
+                            ],
+                            "n_matvec": 156,
+                            "dim": 7200,
+                            "kept": 8,
+                            "operator_seconds": 0.000496387,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3",
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 8,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 20,
+                            "assemble_seconds": 0.000700778,
+                            "solve_seconds": 0.059265582,
+                            "solver": "LOBPCG"
+                        }
+                    ],
+                    "seconds": 0.937027725,
+                    "root_dim": 7200,
+                    "root_seconds_per_matvec": 0.00037990757692307693,
+                    "transitions": [
+                        0.8377055538544962,
+                        0.837769002851676,
+                        1.8541104042786358,
+                        3.0778112373847897,
+                        3.9087535740557158,
+                        3.908819503752518,
+                        4.839055046668619
+                    ],
+                    "point": 0.2,
+                    "memory": {
+                        "maxrss_bytes": 1279229952,
+                        "system_bytes": 19722744
+                    },
+                    "repeat_seconds": [
+                        0.937027725
+                    ]
+                },
+                {
+                    "bytes_allocated": 339010840,
+                    "first_seconds": 0.894420627,
+                    "gc_seconds": 0.055900667,
+                    "energies": [
+                        16.041418151822104,
+                        17.11739861775309,
+                        17.1174050973747,
+                        18.159154722872902,
+                        19.106241339485063,
+                        20.169565361663437,
+                        20.16967851764202,
+                        20.880506990747715
+                    ],
+                    "nodes": [
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 0.000211172,
+                            "modes": [
+                                "c"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 7.5652e-5,
+                            "solve_seconds": 0.000166445,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 6.5098e-5,
+                            "modes": [
+                                "f1"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.8511e-5,
+                            "solve_seconds": 0.000135932,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 400,
+                            "kept": 60,
+                            "operator_seconds": 8.645e-5,
+                            "modes": [
+                                "c",
+                                "f1"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000956502,
+                            "solve_seconds": 0.014711003,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000243892,
+                            "modes": [
+                                "q1"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000646443,
+                            "solve_seconds": 0.021225294,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000127528,
+                            "modes": [
+                                "f3"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.2044e-5,
+                            "solve_seconds": 5.8571e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 9.9727e-5,
+                            "modes": [
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002175467,
+                            "solve_seconds": 0.073818301,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                60,
+                                60
+                            ],
+                            "n_matvec": 2390,
+                            "dim": 3600,
+                            "kept": 120,
+                            "operator_seconds": 0.000178485,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 120,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 52,
+                            "assemble_seconds": 0.028826838,
+                            "solve_seconds": 0.523651584,
+                            "solver": "LOBPCG"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000298942,
+                            "modes": [
+                                "q2"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000657483,
+                            "solve_seconds": 0.021595642,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000143225,
+                            "modes": [
+                                "f2"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 5.0699e-5,
+                            "solve_seconds": 6.3126e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 9.9566e-5,
+                            "modes": [
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.04416923,
+                            "solve_seconds": 0.076394944,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                120,
+                                60
+                            ],
+                            "n_matvec": 221,
+                            "dim": 7200,
+                            "kept": 8,
+                            "operator_seconds": 0.000452235,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3",
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 8,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 35,
+                            "assemble_seconds": 0.00066426,
+                            "solve_seconds": 0.08464144,
+                            "solver": "LOBPCG"
+                        }
+                    ],
+                    "seconds": 0.897109634,
+                    "root_dim": 7200,
+                    "root_seconds_per_matvec": 0.0003829929411764706,
+                    "transitions": [
+                        1.0759804659309857,
+                        1.0759869455525966,
+                        2.1177365710507985,
+                        3.0648231876629595,
+                        4.128147209841334,
+                        4.128260365819916,
+                        4.839088838925612
+                    ],
+                    "point": 0.3,
+                    "memory": {
+                        "maxrss_bytes": 1279229952,
+                        "system_bytes": 19722744
+                    },
+                    "repeat_seconds": [
+                        0.897109634
+                    ]
+                },
+                {
+                    "bytes_allocated": 351967624,
+                    "first_seconds": 0.980669753,
+                    "gc_seconds": 0.057479035,
+                    "energies": [
+                        17.842260216740286,
+                        18.760804230532816,
+                        18.760845868345744,
+                        19.341510972238584,
+                        20.883988617936915,
+                        21.784880137381034,
+                        21.785013514330146,
+                        22.351266284521152
+                    ],
+                    "nodes": [
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 0.000210896,
+                            "modes": [
+                                "c"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 7.5479e-5,
+                            "solve_seconds": 0.000164438,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 6.9143e-5,
+                            "modes": [
+                                "f1"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 3.8999e-5,
+                            "solve_seconds": 0.000122459,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 400,
+                            "kept": 60,
+                            "operator_seconds": 7.6433e-5,
+                            "modes": [
+                                "c",
+                                "f1"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000941083,
+                            "solve_seconds": 0.0155145,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000245784,
+                            "modes": [
+                                "q1"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000588363,
+                            "solve_seconds": 0.021284518,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000155376,
+                            "modes": [
+                                "f3"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 5.6405e-5,
+                            "solve_seconds": 6.9812e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000101697,
+                            "modes": [
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002324939,
+                            "solve_seconds": 0.07392051,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                60,
+                                60
+                            ],
+                            "n_matvec": 2592,
+                            "dim": 3600,
+                            "kept": 120,
+                            "operator_seconds": 0.000185419,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 120,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 71,
+                            "assemble_seconds": 0.02755787,
+                            "solve_seconds": 0.581437136,
+                            "solver": "LOBPCG"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.00030749,
+                            "modes": [
+                                "q2"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000570388,
+                            "solve_seconds": 0.020764822,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000164843,
+                            "modes": [
+                                "f2"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 5.6581e-5,
+                            "solve_seconds": 8.0401e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000117048,
+                            "modes": [
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.00206035,
+                            "solve_seconds": 0.075147625,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                120,
+                                60
+                            ],
+                            "n_matvec": 297,
+                            "dim": 7200,
+                            "kept": 8,
+                            "operator_seconds": 0.00047707,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3",
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 8,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 35,
+                            "assemble_seconds": 0.000674555,
+                            "solve_seconds": 0.157024455,
+                            "solver": "LOBPCG"
+                        }
+                    ],
+                    "seconds": 0.982921785,
+                    "root_dim": 7200,
+                    "root_seconds_per_matvec": 0.0005287018686868687,
+                    "transitions": [
+                        0.9185440137925305,
+                        0.9185856516054578,
+                        1.4992507554982986,
+                        3.041728401196629,
+                        3.942619920640748,
+                        3.94275329758986,
+                        4.5090060677808665
+                    ],
+                    "point": 0.4,
+                    "memory": {
+                        "maxrss_bytes": 1279229952,
+                        "system_bytes": 19722744
+                    },
+                    "repeat_seconds": [
+                        0.982921785
+                    ]
+                },
+                {
+                    "bytes_allocated": 350701464,
+                    "first_seconds": 0.960707526,
+                    "gc_seconds": 0.015876352,
+                    "energies": [
+                        19.20393091886242,
+                        19.204388634930595,
+                        19.464023950101392,
+                        19.464480573079214,
+                        22.217630608503782,
+                        22.218021286115075,
+                        22.47044453966185,
+                        22.47083157858086
+                    ],
+                    "nodes": [
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 0.000216411,
+                            "modes": [
+                                "c"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 8.2576e-5,
+                            "solve_seconds": 0.000197046,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                30
+                            ],
+                            "n_matvec": null,
+                            "dim": 30,
+                            "kept": 20,
+                            "operator_seconds": 6.9113e-5,
+                            "modes": [
+                                "f1"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 5.0181e-5,
+                            "solve_seconds": 0.000126033,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 400,
+                            "kept": 60,
+                            "operator_seconds": 9.0766e-5,
+                            "modes": [
+                                "c",
+                                "f1"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000968257,
+                            "solve_seconds": 0.015483401,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000237704,
+                            "modes": [
+                                "q1"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.000595528,
+                            "solve_seconds": 0.02146638,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000147446,
+                            "modes": [
+                                "f3"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.3029e-5,
+                            "solve_seconds": 5.7931e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 0.000102937,
+                            "modes": [
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.002187374,
+                            "solve_seconds": 0.074287933,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                60,
+                                60
+                            ],
+                            "n_matvec": 2689,
+                            "dim": 3600,
+                            "kept": 120,
+                            "operator_seconds": 0.000186813,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3"
+                            ],
+                            "compute": 120,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 76,
+                            "assemble_seconds": 0.016377711,
+                            "solve_seconds": 0.610507391,
+                            "solver": "LOBPCG"
+                        },
+                        {
+                            "dims": [
+                                421
+                            ],
+                            "n_matvec": null,
+                            "dim": 421,
+                            "kept": 40,
+                            "operator_seconds": 0.000308341,
+                            "modes": [
+                                "q2"
+                            ],
+                            "compute": 40,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.00072621,
+                            "solve_seconds": 0.035618295,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 20,
+                            "kept": 20,
+                            "operator_seconds": 0.000160973,
+                            "modes": [
+                                "f2"
+                            ],
+                            "compute": 20,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 4.8176e-5,
+                            "solve_seconds": 7.2848e-5,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                40,
+                                20
+                            ],
+                            "n_matvec": null,
+                            "dim": 800,
+                            "kept": 60,
+                            "operator_seconds": 9.3765e-5,
+                            "modes": [
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 60,
+                            "warm": null,
+                            "real": true,
+                            "iterations": null,
+                            "assemble_seconds": 0.00296004,
+                            "solve_seconds": 0.076883066,
+                            "solver": "Dense"
+                        },
+                        {
+                            "dims": [
+                                120,
+                                60
+                            ],
+                            "n_matvec": 166,
+                            "dim": 7200,
+                            "kept": 8,
+                            "operator_seconds": 0.000503604,
+                            "modes": [
+                                "c",
+                                "f1",
+                                "q1",
+                                "f3",
+                                "q2",
+                                "f2"
+                            ],
+                            "compute": 8,
+                            "warm": true,
+                            "real": true,
+                            "iterations": 16,
+                            "assemble_seconds": 0.000680631,
+                            "solve_seconds": 0.060651755,
+                            "solver": "LOBPCG"
+                        }
+                    ],
+                    "seconds": 0.922534283,
+                    "root_dim": 7200,
+                    "root_seconds_per_matvec": 0.00036537201807228915,
+                    "transitions": [
+                        0.00045771606817623933,
+                        0.26009303123897354,
+                        0.26054965421679555,
+                        3.0136996896413635,
+                        3.014090367252656,
+                        3.266513620799433,
+                        3.2669006597184413
+                    ],
+                    "point": 0.5,
+                    "memory": {
+                        "maxrss_bytes": 1279229952,
+                        "system_bytes": 19722744
+                    },
+                    "repeat_seconds": [
+                        0.922534283
+                    ]
+                }
+            ],
+            "label": "binary sheared k1 40/20 k2 60 kM 120",
+            "settings": {
+                "k1q": 40,
+                "nfock": {
+                    "f2": 20,
+                    "f3": 20,
+                    "c": 30,
+                    "f1": 30
+                },
+                "tree": "binary, f2 f3 sheared",
+                "k1f": 20,
+                "grid": "PhaseGrid(-7.0π, 7.0π, 421; order=8)",
+                "k2": 60,
+                "kM": 120
+            }
+        }
+    ],
+    "environment": {
+        "commit": "51289d2120319b8d8df25473543a8a22b7a882bc",
+        "date": "2026-11-16T21:17:14.777",
+        "tol": 1.0e-6,
+        "smoke": false,
+        "baseline_maxrss_bytes": 711233536,
+        "cpu": "11th Gen Intel(R) Core(TM) i7-11700K @ 3.60GHz",
+        "threads": 8,
+        "blas_threads": 8,
+        "host": "eliweissler-Precision-3650-Tower",
+        "repeats": 1,
+        "julia": "1.13.2",
+        "device": "cpu",
+        "fluxes": [
+            0,
+            0.1,
+            0.2,
+            0.3,
+            0.4,
+            0.5
+        ],
+        "dirty": false,
+        "cores": 16,
+        "case": "hensel_two_fluxonia",
+        "package_version": "0.1.0"
+    },
+    "published": [
+        {
+            "source": "arXiv:2611.05627v1 Table tab:cost, sum over grid points 2-6 / 5",
+            "solver": "exact HD, Lanczos, m = 14 (7.5 M states)",
+            "peak_GB": 16,
+            "seconds_per_point": 816
+        },
+        {
+            "source": "arXiv:2611.05627v1 Table tab:cost, sum over grid points 2-6 / 5",
+            "solver": "TN, bond cap 8",
+            "peak_GB": 0.66,
+            "seconds_per_point": 144
+        },
+        {
+            "source": "arXiv:2611.05627v1 Table tab:cost, sum over grid points 2-6 / 5",
+            "solver": "TN, bond cap 64",
+            "peak_GB": 2.1,
+            "seconds_per_point": 1044
+        }
+    ],
+    "summaries": [
+        {
+            "accurate": null,
+            "rungs": [
+                {
+                    "complete": true,
+                    "label": "binary sheared k1 40/20 k2 60 kM 120",
+                    "change_to_next": null,
+                    "seconds_per_point": 0.922534283
+                }
+            ],
+            "target_GHz": 0.001,
+            "reference": null,
+            "ladder": "binary sheared"
+        },
+        {
+            "accurate": null,
+            "rungs": [
+                {
+                    "complete": true,
+                    "label": "binary sheared k1 40/20 k2 60 kM 120",
+                    "change_to_next": null,
+                    "seconds_per_point": 0.922534283
+                }
+            ],
+            "target_GHz": 1.0e-5,
+            "reference": null,
+            "ladder": "binary sheared"
+        }
+    ]
+}

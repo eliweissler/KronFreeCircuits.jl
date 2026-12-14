@@ -1,0 +1,71 @@
+normal modes ω_μ/2π (GHz): [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]   paper: [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]
+local oscillators Ω_μ (GHz): [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]   paper: [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]
+junction q1: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction q2: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction c: N_eff = 1.13 (paper: qubits 2.0, coupler 1.1)
+local coordinates: E_C diag [0.5534, 0.5534, 0.7748, 0.3874, 0.3874, 0.3874], E_L diag [1.635, 1.635, 12.113, 3.269, 7.56, 68.387]
+full shear a* (rows f1 f2 f3; columns q1 q2 c):
+3×3 Matrix{Float64}:
+  0.0      0.0      0.5
+ -0.0089  -0.0089  -0.0
+ -0.0293  -0.0293  -0.0
+
+columns: worst transition error among the lowest 8 levels over six fluxes (kHz), warm s per point
+
+## small binary tree, f1 onto q1 by a (f2, f3 full): sum of the lowest 8 levels at Φ_c = 0.3 above its minimum over the scan (kHz)
+value         k2 30, kM 60
+-0.050             591.355
+0.000              330.028
+0.050              174.534
+0.100               94.126
+0.150               54.785
+0.200                9.317
+0.250                5.171
+0.300                0.000
+0.350                4.267
+0.400               37.298
+0.450              404.153
+0.500             1076.736
+parabola min         0.302
+
+## small binary tree, f3 onto q2 by s a* (f3 onto q1, f2 full; f1 none): sum of the lowest 8 levels at Φ_c = 0.3 above its minimum over the scan (kHz)
+value         k2 30, kM 60
+0.800             2047.357
+0.825             1496.953
+0.850             1034.241
+0.875              657.963
+0.900              367.089
+0.925              160.817
+0.950               38.570
+0.975                0.000
+1.000               44.988
+1.025              173.641
+1.050              386.295
+1.075              683.513
+1.100             1066.087
+parabola min         0.974
+
+## junction-pair tree (q1,c), (q2,f3), (f1,f2): f1 fraction onto c (f2, f3 full)
+frame                                             k 30
+s_f1 = 0.00                             297.06   4.29s
+s_f1 = 0.10                             193.45   1.22s
+s_f1 = 0.20                             128.80   1.21s
+s_f1 = 0.25                             107.70   1.07s
+s_f1 = 0.30                              92.98   1.09s
+s_f1 = 0.40                              81.39   1.18s
+s_f1 = 0.50                             100.79   1.27s
+s_f1 = 0.75                             557.18   1.20s
+s_f1 = 1.00                            2979.20   2.14s
+
+## junction-pair tree, f1 onto c by s a* (f2, f3 full): sum of the lowest 8 levels at Φ_c = 0.3 above its minimum over the scan (kHz)
+value                 k 30
+0.000              304.618
+0.100              145.291
+0.200               51.521
+0.250               22.543
+0.300                3.939
+0.400                0.000
+0.500               61.400
+0.750             1127.664
+1.000             7789.158
+parabola min         0.356

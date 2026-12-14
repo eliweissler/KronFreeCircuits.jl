@@ -1,0 +1,28 @@
+full shear a* (rows f1 f2 f3; columns q1 q2 c):
+ [[ 0.      0.      0.5   ]
+ [-0.0089 -0.0089 -0.    ]
+ [-0.0293 -0.0293 -0.    ]]
+
+(frame, junction): g = E_L[f,J]; Om_f unsheared; junction leaf (Schur E_L) w1 = 4EC/<dx^2>, w2 = 8EC sqrt(<n^2>/<dx^2>),
+the same from the classical potential alone (lin), the leaf's 0-1 transition; rule s* (leaf moments | linearized | harmonic Om/(Om+w_well))
+f3-q1            g= 2.0009 Om_f=14.558 (at s*: 14.567) | w1= 0.320 w2= 1.351 (lin  0.299  1.394; well  6.492, x0 -2.66) w01= 0.013 | s* = 0.971 | 0.972 | 0.692 | rms coupling out of the f vacuum (GHz): s=0 1.7168, s=1 0.1593, s* 0.1509
+f2-q1            g= 0.0671 Om_f= 4.840 (at s*:  4.841) | w1= 0.320 w2= 1.351 (lin  0.299  1.394; well  6.492, x0 -2.66) w01= 0.013 | s* = 0.881 | 0.880 | 0.427 | rms coupling out of the f vacuum (GHz): s=0 0.0999, s=1 0.0279, s* 0.0246
+f1-c Phi_c=0.0   g=-1.6346 Om_f= 3.183 (at s*:  3.235) | w1= 9.402 w2= 9.402 (lin  9.577  9.577; well  9.577, x0 -0.00) w01= 9.401 | s* = 0.256 | 0.252 | 0.252 | rms coupling out of the f vacuum (GHz): s=0 0.6548, s=1 1.7477, s* 0.0035
+f1-c Phi_c=0.1   g=-1.6346 Om_f= 3.183 (at s*:  3.236) | w1= 9.275 w2= 9.276 (lin  9.446  9.446; well  9.446, x0 -0.14) w01= 9.273 | s* = 0.259 | 0.255 | 0.255 | rms coupling out of the f vacuum (GHz): s=0 0.6593, s=1 1.7361, s* 0.0078
+f1-c Phi_c=0.2   g=-1.6346 Om_f= 3.183 (at s*:  3.239) | w1= 8.895 w2= 8.898 (lin  9.044  9.044; well  9.044, x0 -0.26) w01= 8.887 | s* = 0.267 | 0.264 | 0.264 | rms coupling out of the f vacuum (GHz): s=0 0.6732, s=1 1.7006, s* 0.0142
+f1-c Phi_c=0.3   g=-1.6346 Om_f= 3.183 (at s*:  3.245) | w1= 8.284 w2= 8.290 (lin  8.362  8.362; well  8.362, x0 -0.31) w01= 8.272 | s* = 0.281 | 0.280 | 0.280 | rms coupling out of the f vacuum (GHz): s=0 0.6976, s=1 1.6417, s* 0.0191
+f1-c Phi_c=0.4   g=-1.6346 Om_f= 3.183 (at s*:  3.254) | w1= 7.590 w2= 7.594 (lin  7.478  7.478; well  7.478, x0 -0.24) w01= 7.582 | s* = 0.300 | 0.303 | 0.303 | rms coupling out of the f vacuum (GHz): s=0 0.7288, s=1 1.5711, s* 0.0173
+f1-c Phi_c=0.5   g=-1.6346 Om_f= 3.183 (at s*:  3.259) | w1= 7.242 w2= 7.243 (lin  6.951  6.951; well  6.951, x0 -0.00) w01= 7.242 | s* = 0.310 | 0.319 | 0.319 | rms coupling out of the f vacuum (GHz): s=0 0.7461, s=1 1.5341, s* 0.0073
+
+zero-point couplings of the harmonic diagonals (GHz): phi-phi g sig_J sig_f unsheared; charge 8 EC'[J,f] / (4 sig_J sig_f') fully sheared
+f3-q1: phi-phi 0.5922, charge 0.1084 (half of it, the archive README's convention: 0.0542); ratio 0.183; harmonic w_J/Om_f' = 0.181 (w_J  2.64, Om_f' 14.58)
+f2-q1: phi-phi 0.0345, charge 0.0190 (half of it, the archive README's convention: 0.0095); ratio 0.551; harmonic w_J/Om_f' = 0.546 (w_J  2.64, Om_f'  4.84)
+f1-c: phi-phi 0.6821, charge 1.6488 (half of it, the archive README's convention: 0.8244); ratio 2.417; harmonic w_J/Om_f' = 2.146 (w_J  8.37, Om_f'  3.90)
+
+harmonic-block estimate of the shear of f1 onto q1 (tree-aware optimum: 0.15-0.19)
+   coupler-like mode 9.87 GHz, (v_c, v_y) = (1.00, -0.058): its coupling to q1 vanishes at a = 0.45 (w -> 0), 0.28 (plasmon)
+Phi_c=0.0: block modes [3.09 9.87] GHz; a = 0.055 (q1 transition w -> 0), 0.041 (sum-rule w1, w2 of the fluxonium), 0.008 (plasmon 5.7 GHz); cancelling x_c x_q1 outright needs a = 0.50
+   coupler-like mode 8.68 GHz, (v_c, v_y) = (1.00, -0.078): its coupling to q1 vanishes at a = 0.43 (w -> 0), 0.26 (plasmon)
+Phi_c=0.3: block modes [3.06 8.68] GHz; a = 0.061 (q1 transition w -> 0), 0.045 (sum-rule w1, w2 of the fluxonium), 0.009 (plasmon 5.7 GHz); cancelling x_c x_q1 outright needs a = 0.50
+   coupler-like mode 7.39 GHz, (v_c, v_y) = (1.00, -0.114): its coupling to q1 vanishes at a = 0.41 (w -> 0), 0.23 (plasmon)
+Phi_c=0.5: block modes [3.   7.39] GHz; a = 0.068 (q1 transition w -> 0), 0.051 (sum-rule w1, w2 of the fluxonium), 0.010 (plasmon 5.7 GHz); cancelling x_c x_q1 outright needs a = 0.50

@@ -1,0 +1,38 @@
+normal modes ω_μ/2π (GHz): [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]   paper: [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]
+local oscillators Ω_μ (GHz): [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]   paper: [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]
+junction q1: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction q2: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction c: N_eff = 1.13 (paper: qubits 2.0, coupler 1.1)
+local coordinates: E_C diag [0.5534, 0.5534, 0.7748, 0.3874, 0.3874, 0.3874], E_L diag [1.635, 1.635, 12.113, 3.269, 7.56, 68.387]
+full shear a* (rows f1 f2 f3; columns q1 q2 c):
+3×3 Matrix{Float64}:
+  0.0      0.0      0.5
+ -0.0089  -0.0089  -0.0
+ -0.0293  -0.0293  -0.0
+
+columns: worst transition error among the lowest 8 levels over six fluxes (kHz), warm s per point
+
+## junction-pair tree (q1,c), (q2,f3), (f1,f2): f1 fraction onto c (f2, f3 full)
+frame                                             k 40
+s_f1 = 0.00                              16.60   2.19s
+s_f1 = 0.10                               8.88   1.83s
+s_f1 = 0.20                               4.65   1.79s
+s_f1 = 0.25                               3.41   1.85s
+s_f1 = 0.30                               2.62   1.85s
+s_f1 = 0.40                               2.19   1.97s
+s_f1 = 0.50                               3.56   2.02s
+s_f1 = 0.75                              41.11   2.10s
+s_f1 = 1.00                             338.28   3.67s
+
+## junction-pair tree, f1 onto c by s a* (f2, f3 full): sum of the lowest 8 levels at Φ_c = 0.3 above its minimum over the scan (kHz)
+value                 k 40
+0.000               13.655
+0.100                5.802
+0.200                1.775
+0.250                0.655
+0.300                0.000
+0.400                0.187
+0.500                3.794
+0.750               84.811
+1.000              826.559
+parabola min         0.341

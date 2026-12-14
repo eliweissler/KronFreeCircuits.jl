@@ -1,0 +1,17 @@
+normal modes ω_μ/2π (GHz): [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]   paper: [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]
+local oscillators Ω_μ (GHz): [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]   paper: [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]
+junction q1: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction q2: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction c: N_eff = 1.13 (paper: qubits 2.0, coupler 1.1)
+local coordinates: E_C diag [0.5534, 0.5534, 0.7748, 0.3874, 0.3874, 0.3874], E_L diag [1.635, 1.635, 12.113, 3.269, 7.56, 68.387]
+one evaluation: 38.19 s (with compilation)
+from shear f2,f3: sum of 8 lowest 148.768738 -> 148.762810 GHz in 150 iterations, 5215 s (converged false)
+   frame rows f1, f2, f3 (q1 q2 c | f1 f2 f3): 0.188-0.006-0.0120.9830.280-0.002  |  -0.012-0.0100.042-0.1800.9600.001  |  -0.019-0.028-0.0100.025-0.0011.000
+from unsheared: sum of 8 lowest 148.853468 -> 148.762814 GHz in 150 iterations, 2809 s (converged false)
+   frame rows f1, f2, f3 (q1 q2 c | f1 f2 f3): 0.154-0.0090.0030.9870.226-0.002  |  -0.000-0.0340.030-0.1600.974-0.004  |  -0.001-0.029-0.0070.0050.0011.000
+
+benchmark binary tree (k1 40/20, k2 60): worst transition error vs converged reference (kHz), warm s per point
+frame                                        kM 30               kM 60              kM 120              kM 240
+shear f2,f3 (benchmark)           10166.83   0.52s     5981.30   0.65s      174.36   1.43s        3.93   3.86s
+tree-optimized from shear          9639.24   0.61s     4014.59   1.15s      166.50   2.93s        3.53   9.56s
+tree-optimized from unsheared      9405.77   0.59s     4123.56   1.26s      169.72   4.08s        3.65   7.66s

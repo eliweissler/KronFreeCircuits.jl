@@ -1,0 +1,59 @@
+
+[58262] signal 11 (1): Segmentation fault
+in expression starting at /home/eweissler/src/KronFreeCircuits-bench/bench/hensel_two_fluxonia/frame_opt/run.jl:57
+gc_mark_obj8 at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:1717
+gc_mark_outrefs at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:2486 [inlined]
+gc_mark_and_steal at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:2590
+gc_mark_loop_parallel at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:2737 [inlined]
+gc_mark_loop at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:2756 [inlined]
+_jl_gc_collect at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:3123
+ijl_gc_collect at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:3563
+maybe_collect at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:355 [inlined]
+jl_gc_small_alloc_inner at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:734 [inlined]
+jl_gc_small_alloc_noinline at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:792 [inlined]
+jl_gc_alloc_ at /cache/build/builder-amdci4-4/julialang/julia-ci/src/gc-stock.c:806
+jl_alloc_genericmemory_unchecked at /cache/build/builder-amdci4-4/julialang/julia-ci/src/genericmemory.c:41
+GenericMemory at ./boot.jl:588 [inlined]
+new_as_memoryref at ./boot.jl:605 [inlined]
+Array at ./boot.jl:652 [inlined]
+Array at /home/eweissler/src/KronFreeCircuits-bench/src/apply.jl:469
+solve at /home/eweissler/src/KronFreeCircuits-bench/src/solvers.jl:47
+unknown function (ip: 0x76e01b300bae) at (unknown file)
+#_solve_node#260 at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:771
+_solve_node at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:746 [inlined]
+#_materialize#259 at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:723
+_materialize at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:707
+unknown function (ip: 0x76e01af5b141) at (unknown file)
+#_materialize#259 at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:719
+_materialize at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:707
+unknown function (ip: 0x76e01af5b141) at (unknown file)
+#_materialize#259 at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:719
+_materialize at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:707
+unknown function (ip: 0x76e01af55fe5) at (unknown file)
+#_materialize_terms#229 at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:205
+_materialize_terms at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:197 [inlined]
+#materialize#224 at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:177 [inlined]
+materialize at /home/eweissler/src/KronFreeCircuits-bench/src/materialize.jl:177
+unknown function (ip: 0x76e01af4dad0) at (unknown file)
+macro expansion at ./timing.jl:463 [inlined]
+top-level scope at /home/eweissler/src/KronFreeCircuits-bench/bench/hensel_two_fluxonia/frame_opt/run.jl:65
+jl_toplevel_eval_flex at /cache/build/builder-amdci4-4/julialang/julia-ci/src/toplevel.c:731
+jl_eval_toplevel_stmts at /cache/build/builder-amdci4-4/julialang/julia-ci/src/toplevel.c:585
+jl_toplevel_eval_flex at /cache/build/builder-amdci4-4/julialang/julia-ci/src/toplevel.c:683
+ijl_toplevel_eval at /cache/build/builder-amdci4-4/julialang/julia-ci/src/toplevel.c:754
+ijl_toplevel_eval_in at /cache/build/builder-amdci4-4/julialang/julia-ci/src/toplevel.c:799
+eval at ./boot.jl:489
+include_string at ./loading.jl:3045
+_include at ./loading.jl:3105
+include at ./Base.jl:309
+exec_options at ./client.jl:344
+_start at ./client.jl:577
+jfptr__start_60477.1 at /home/eweissler/.julia/juliaup/julia-1.13.2+0.x64.linux.gnu/lib/julia/sys.so (unknown line)
+jl_apply at /cache/build/builder-amdci4-4/julialang/julia-ci/src/julia.h:2319 [inlined]
+true_main at /cache/build/builder-amdci4-4/julialang/julia-ci/src/jlapi.c:985
+jl_repl_entrypoint at /cache/build/builder-amdci4-4/julialang/julia-ci/src/jlapi.c:1152
+main at /cache/build/builder-amdci4-4/julialang/julia-ci/cli/loader_exe.c:58
+unknown function (ip: 0x76e0b7e2a1c9) at /lib/x86_64-linux-gnu/libc.so.6
+__libc_start_main at /lib/x86_64-linux-gnu/libc.so.6 (unknown line)
+unknown function (ip: 0x4010b8) at /workspace/srcdir/glibc-2.17/csu/../sysdeps/x86_64/start.S
+Allocations: 15272925889 (Pool: 15272923675; Big: 2214); GC: 24825

@@ -1,0 +1,61 @@
+normal modes ω_μ/2π (GHz): [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]   paper: [3.088, 4.84, 6.804, 6.807, 9.903, 14.581]
+local oscillators Ω_μ (GHz): [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]   paper: [3.063, 4.839, 2.607, 2.598, 8.734, 14.576]
+junction q1: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction q2: N_eff = 2.01 (paper: qubits 2.0, coupler 1.1)
+junction c: N_eff = 1.13 (paper: qubits 2.0, coupler 1.1)
+local coordinates: E_C diag [0.5534, 0.5534, 0.7748, 0.3874, 0.3874, 0.3874], E_L diag [1.635, 1.635, 12.113, 3.269, 7.56, 68.387]
+full shear a* (rows f1 f2 f3; columns q1 q2 c):
+3×3 Matrix{Float64}:
+  0.0      0.0      0.5
+ -0.0089  -0.0089  -0.0
+ -0.0293  -0.0293  -0.0
+
+columns: worst transition error among the lowest 8 levels over six fluxes (kHz), warm s per point
+
+## binary tree: f3 fraction (f2 full, f1 none)
+frame                                            kM 60              kM 120              kM 240
+s_f3 = 0.00                            9813.89   0.81s     1045.53   0.95s      252.34   1.92s
+s_f3 = 0.25                            8137.24   0.52s      591.66   0.92s      125.01   1.85s
+s_f3 = 0.50                            6926.92   0.51s      314.58   1.04s       49.94   1.86s
+s_f3 = 0.75                            6203.31   0.51s      191.11   0.92s       12.32   1.95s
+s_f3 = 0.90                            6009.31   0.58s      176.19   0.91s        3.98   1.93s
+s_f3 = 0.95                            5985.15   0.51s      174.47   0.94s        3.92   1.87s
+s_f3 = 1.00                            5981.30   0.51s      174.36   0.92s        3.93   1.90s
+s_f3 = 1.05                            5997.77   0.51s      175.85   1.03s        3.99   1.86s
+s_f3 = 1.10                            6034.57   0.50s      178.93   0.93s        5.73   1.88s
+s_f3 = 1.25                            6266.53   0.51s      197.87   0.94s       18.22   1.98s
+
+## binary tree: f3 onto q2 only (across the root cut; f3 onto q1 full)
+frame                                            kM 60              kM 120              kM 240
+s_f3,q2 = 0.00                         9813.89   0.53s     1045.53   0.96s      252.34   1.92s
+s_f3,q2 = 0.50                         6926.92   0.50s      314.58   1.25s       49.94   1.95s
+s_f3,q2 = 0.90                         6009.31   0.52s      176.19   0.95s        3.98   1.93s
+s_f3,q2 = 1.10                         6034.57   0.52s      178.93   1.11s        5.73   2.36s
+
+## binary tree: f3 onto q1 only (inside M; f3 onto q2 full)
+frame                                            kM 60              kM 120              kM 240
+s_f3,q1 = 0.00                         5981.30   0.73s      174.36   1.34s        3.93   2.72s
+s_f3,q1 = 0.50                         5981.30   0.66s      174.36   1.27s        3.93   2.57s
+s_f3,q1 = 0.90                         5981.30   0.57s      174.36   1.20s        3.93   2.48s
+s_f3,q1 = 1.10                         5981.30   0.60s      174.36   1.09s        3.93   4.59s
+
+## binary tree: f2 fraction (f3 full, f1 none)
+frame                                            kM 60              kM 120              kM 240
+s_f2 = 0.00                            5982.30   1.45s      174.31   3.03s        3.93   2.53s
+s_f2 = 0.50                            5981.40   1.26s      174.34   1.11s        3.93   2.45s
+s_f2 = 1.50                            5982.01   0.61s      174.37   1.23s        3.93   2.83s
+
+## binary tree: f1 fraction onto c (f2, f3 full)
+frame                                            kM 60              kM 120              kM 240
+s_f1 = 0.25                            5981.30   0.71s      174.36   1.30s        3.93   2.89s
+s_f1 = 0.50                            5981.30   0.72s      174.36   1.39s        3.93   2.56s
+s_f1 = 0.75                            5981.30   0.60s      174.36   1.29s        3.93   2.92s
+s_f1 = 1.00                            5981.30   0.79s      174.32   2.04s        3.92   3.27s
+
+## binary tree: f1 onto q1 by a (no direct coupling; the tree-aware optimum has 0.15-0.19)
+frame                                            kM 60              kM 120              kM 240
+a_f1,q1 = -0.10                        5981.31   0.69s      175.01   1.54s        4.79   3.73s
+a_f1,q1 = 0.10                         5981.29   0.68s      174.21   1.37s        3.76   3.02s
+a_f1,q1 = 0.17                         5981.29   0.92s      174.17   1.41s        3.71   3.20s
+a_f1,q1 = 0.25                         5981.29   0.88s      174.11   1.65s        3.63   4.23s
+a_f1,q1 = 0.40                         5981.30   1.54s      174.08   3.65s        3.53   8.35s
