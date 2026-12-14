@@ -22,7 +22,7 @@ export Spec, load_spec, parse_spec, numeric_spec, spec_json, save_spec, substitu
        bare_overlaps, decompose, dressed_index, dressed_state_string, constant_term, GivenSystem, character,
        arithmetic, circuit_quantization, QuantizedCircuit, record_json, save_record, load_record, suggest_bases,
        derivatives, blocks, block_levels, spectrum, phase_wavefunction, charge_wavefunction, port_operator,
-       qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, Frame, to_lab, save_system, load_system,
+       qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, Frame, to_lab, save_system, load_system,
        system_nodes, load_node, load_metadata
 # Supported but not exported (write `KronFreeCircuits.name`): the operator machinery, the custom-solver interface
 # (see the `Solver` docstring), basis augmentation, and types and helpers rarely named directly.
@@ -40,6 +40,7 @@ include("terms.jl")
 include("localops.jl")
 include("bases.jl")
 include("apply.jl")
+include("liouvillian.jl")
 include("tree.jl")
 include("given.jl")
 include("character.jl")

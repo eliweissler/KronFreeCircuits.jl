@@ -7,7 +7,8 @@ using LinearAlgebra
 using QuantumToolbox
 using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, Frame, diagonal, operator, materialized, _on_storage, adapt
-import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, to_lab, _rotate_back
+import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
+                         _rotate_back
 
 const SMO = QuantumToolbox.SciMLOperators
 
@@ -361,6 +362,108 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
 end
 
 to_lab(frame::Frame, ψ::QuantumObject, t::Real) =
-    frame.ω === nothing ? ψ : Qobj(_rotate_back(frame.ω, ψ.data, t); type=ψ.type, dims=ψ.dimensions)
+    frame.ω === nothing ? ψ : Qobj(_rotate_back(frame.ω, ψ.data, t, frame.density); type=ψ.type, dims=ψ.dimensions)
+
+# ---- master equation in the dressed basis (secular model), on vec(ρ):
+#      dρ/dt = −i [H, ρ] + Σ_ij R_ij (|i⟩⟨j| ρ |j⟩⟨i| − ½{|j⟩⟨j|, ρ}) + Σ_l 2g_l (|l⟩⟨l| ρ |l⟩⟨l| − ½{|l⟩⟨l|, ρ}),
+#      which in the dressed basis is dρ_ij = −i[H, ρ]_ij + damp_ij ρ_ij + δ_ij (R diag ρ)_i, with q_j = Σ_i R_ij,
+#      damp_ii = −q_i and damp_ij = −(q_i + q_j)/2 − g_i − g_j.
+# The drive part of [H, ρ] is Y − Y† with Y = V ρ, V = Σ_k f_k 2π P_k Hermitian (real f_k) and ρ Hermitian. In the
+# interaction picture ρ_I = D ρ D†, D = diag e^{iΩt}, and [H_I, ρ_I] = D [V, D† ρ_I D] D†; H0 drops out and the
+# dissipator, diagonal in the dressed basis, is unchanged. Real ports share one real product on [Re | Im].
+mutable struct DressedLiouvillian{V,C,M,RM,RV,O<:Tuple,F<:Tuple}
+    Ω::V                 # rad/ns
+    interaction::Bool
+    ops::O               # 2π P_k, real or complex Hermitian
+    fs::F                # f_k(p, t), real
+    hasc::Bool           # some port is complex
+    damp::RM             # n×n
+    rates::RM            # jumps, zero diagonal
+    ph::C                # e^{iΩt}
+    ρr::M                # D† ρ_I D, kept only for complex ports
+    Yc::M                # the complex ports applied to ρr
+    xr::RM               # [Re ρr | Im ρr]
+    yr::RM               # the real ports applied to xr
+    pop::RV              # diag ρ
+    gain::RV             # rates · pop
+end
+
+# yr = Σ f_k P_k xr over the real ports and Yc = Σ f_k P_k ρr over the complex ones, by recursion (concretely typed);
+# the first port of each kind overwrites. Returns whether any real port wrote yr.
+_liouvillian_drives!(L, ::Tuple{}, ::Tuple{}, p, t, r::Bool, c::Bool) = r
+function _liouvillian_drives!(L, ops::Tuple, fs::Tuple, p, t, r::Bool, c::Bool)
+    P = first(ops)
+    a = Float64(first(fs)(p, t))
+    if eltype(P) <: Real
+        mul!(L.yr, P, L.xr, a, r)
+        r = true
+    else
+        mul!(L.Yc, P, L.ρr, a, c)
+        c = true
+    end
+    return _liouvillian_drives!(L, Base.tail(ops), Base.tail(fs), p, t, r, c)
+end
+
+function _apply!(L::DressedLiouvillian, w, v, p, t, α, β)
+    n = length(L.Ω)
+    ρ = reshape(v, n, n); W = reshape(w, n, n)
+    L.interaction && (L.ph .= cis.(L.Ω .* t))
+    KronFreeCircuits._density_pack!(L.xr, L.ρr, ρ, L.ph, L.interaction, L.hasc)
+    _liouvillian_drives!(L, L.ops, L.fs, p, t, false, false) || fill!(L.yr, 0)
+    KronFreeCircuits._density_rhs!(W, ρ, L.yr, L.Yc, L.damp, L.ph, L.Ω, L.interaction, L.hasc, α, β)
+    dg = diagind(ρ)
+    L.pop .= real.(view(vec(ρ), dg))
+    mul!(L.gain, L.rates, L.pop)
+    view(vec(W), dg) .+= α .* L.gain
+    return w
+end
+(L::DressedLiouvillian)(w, v, u, p, t) = _apply!(L, w, v, p, t, true, false)
+(L::DressedLiouvillian)(w, v, u, p, t, α, β) = _apply!(L, w, v, p, t, α, β)
+(L::DressedLiouvillian)(v, u, p, t) = _apply!(L, similar(v, ComplexF64), v, p, t, true, false)
+
+function _rate_tables(jumps, dephasing, n)
+    R = jumps === nothing ? zeros(n, n) : Matrix{Float64}(jumps)
+    g = dephasing === nothing ? zeros(n) : Vector{Float64}(dephasing)
+    size(R) == (n, n) || throw(ArgumentError("jumps must be $n×$n for n = $n kept states, got $(size(R))"))
+    length(g) == n || throw(ArgumentError("dephasing must have n = $n entries, got $(length(g))"))
+    all(>=(0), R) || throw(ArgumentError("jumps has a negative rate"))
+    all(>=(0), g) || throw(ArgumentError("dephasing has a negative rate"))
+    R[diagind(R)] .= 0
+    q = vec(sum(R; dims=1))                                   # outgoing rate of each state
+    damp = [i == j ? -q[i] : -(q[i] + q[j]) / 2 - g[i] - g[j] for i in 1:n, j in 1:n]
+    return R, damp
+end
+
+function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.root.node; jumps=nothing,
+                           dephasing=nothing, n=nothing, frame::Symbol=:interaction, on=Array)
+    frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
+    n = _check_request(sys, node, :dressed, n, Array)            # the dressed basis, here also on the device
+    _check_drives(drives)
+    R, damp = _rate_tables(jumps, dephasing, n)
+    E = energies(sys, node)
+    Ω = 2π .* (E[1:n] .- E[1])
+    hops = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
+    for ((k, _), P) in zip(drives, hops)
+        ishermitian(P) || norm(P - P') <= 1e-12 * norm(P) ||
+            throw(ArgumentError("the port $k is not Hermitian on the kept states, so it cannot drive a Lindblad Hamiltonian"))
+    end
+    ops = Tuple(adapt(on, P) for P in hops)
+    Ωd = adapt(on, Ω)
+    Rd = adapt(on, R)
+    hasc = any(P -> !(eltype(P) <: Real), ops)
+    m = hasc ? n : 0                                              # complex buffers only for complex ports
+    ph = fill!(similar(Ωd, ComplexF64), 1)
+    A = DressedLiouvillian(Ωd, frame === :interaction, ops, Tuple(f for (_, f) in drives), hasc, adapt(on, damp), Rd,
+                           ph, similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
+                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd))
+    F = _function_operator(A, n^2, on, false; hermitian=false, constant=false)
+    return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true)
+end
+
+# The dims of a superoperator on n-state densities, as QuantumToolbox's own `liouvillian` gives them.
+function _liouville_dims(n::Int)
+    S = QuantumToolbox.LiouvilleSpace(QuantumToolbox.Dimensions(QuantumToolbox.Space(n), QuantumToolbox.Space(n)))
+    return QuantumToolbox.Dimensions(S, S)
+end
 
 end # module

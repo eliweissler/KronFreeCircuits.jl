@@ -12,30 +12,38 @@
 #   either.
 
 """
-    Frame(ω)
+    Frame(ω, density=false)
 
-The frame a [`drive_hamiltonian`](@ref) is written in. `ω === nothing` is the lab frame, else `ω` holds the angular
-frequencies Ω (rad/ns, one per basis state) of the interaction picture, `ψ_I(t) = e^{iΩt} ψ_lab(t)`.
+The frame a [`drive_hamiltonian`](@ref) or [`drive_liouvillian`](@ref) is written in. `ω === nothing` is the lab
+frame, else `ω` holds the angular frequencies Ω (rad/ns, one per basis state) of the interaction picture,
+`ψ_I(t) = e^{iΩt} ψ_lab(t)`. With `density = true` the states are density matrices, `ρ_I(t) = e^{iΩt} ρ_lab(t) e^{−iΩt}`,
+and [`to_lab`](@ref) rotates both sides.
 """
 struct Frame
     ω::Union{Nothing,Vector{Float64}}
+    density::Bool
 end
+Frame(ω) = Frame(ω, false)
 
 """
     to_lab(frame, ψ, t)
 
 The lab-frame state `e^{−iΩt} ψ` of an interaction-picture state `ψ` at time `t` (ns). `ψ` is a vector, an N×m block
 (each row rotated by its Ω) or, with the QuantumToolbox extension, a `Ket`/`Operator`, and the result has the same type
-and dims, on the host or the device, wherever `ψ` lives. For the lab frame (`frame.ω === nothing`) this is the
-identity and returns `ψ` itself.
+and dims, on the host or the device, wherever `ψ` lives. A density frame (`frame.density`, from
+[`drive_liouvillian`](@ref)) takes a density matrix `ρ` to `e^{−iΩt} ρ e^{iΩt}`. For the lab frame
+(`frame.ω === nothing`) this is the identity and returns `ψ` itself.
 """
-to_lab(frame::Frame, ψ, t::Real) = frame.ω === nothing ? ψ : _rotate_back(frame.ω, ψ, t)
+to_lab(frame::Frame, ψ, t::Real) = frame.ω === nothing ? ψ : _rotate_back(frame.ω, ψ, t, frame.density)
 
-function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat, t::Real)
+function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat, t::Real, density::Bool=false)
     size(ψ, 1) == length(ω) ||
         throw(DimensionMismatch("to_lab: the frame has $(length(ω)) frequencies, the state $(size(ψ, 1)) rows"))
     w = copyto!(similar(ψ, Float64, length(ω)), ω)                    # ω where ψ lives
-    return cis.(-w .* t) .* ψ
+    density || return cis.(-w .* t) .* ψ
+    size(ψ) == (length(ω), length(ω)) ||
+        throw(DimensionMismatch("to_lab: a density frame of $(length(ω)) states needs a square density, got $(size(ψ))"))
+    return cis.(-w .* t) .* ψ .* transpose(cis.(w .* t))
 end
 
 const _QT_HINT = "load QuantumToolbox to use the time-evolution interface (`using QuantumToolbox`)"
@@ -100,9 +108,35 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function drive_hamiltonian end
 
+"""
+    drive_liouvillian(sys, drives, node=root; jumps=nothing, dephasing=nothing, n=nothing, frame=:interaction, on=Array)
+        -> (L::QobjEvo, frame::Frame)
+
+The secular Lindblad master equation on the `n` lowest kept dressed states of `node`, for `mesolve(L, ρ0, tlist)`.
+`L` is a `SuperOperator` acting on `vec(ρ)`, applied without forming the n²×n² Liouvillian.
+
+The Hamiltonian is that of [`drive_hamiltonian`](@ref) for the same `drives`, `2π [H0 − E₀ + Σ_k f_k(t) O_k]` in
+rad/ns. The coefficients `f_k(p, t)` must be real. The dissipator has the jumps `√jumps[i, j] |i⟩⟨j|` (rate from state
+`j` to state `i`, in 1/ns, either direction, diagonal ignored) and the dephasing `√(2 dephasing[l]) |l⟩⟨l|`, so a
+coherence `ρ_kl` decays at `dephasing[k] + dephasing[l]` besides half the outgoing jump rates of `k` and `l`. In the
+dressed basis this model needs only the populations and the elementwise coherences, so a call costs one product per
+drive and O(n²) besides.
+
+`frame = :interaction` (the default) evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}` with Ω the diagonal of `2π (H0 − E₀)`. The
+returned density [`Frame`](@ref) takes a solution back with [`to_lab`](@ref). Populations are the same in both frames,
+but `e_ops` with off-diagonal elements and the saved states are in the rotating frame. `frame = :lab` evolves `ρ`.
+
+`ρ` must stay Hermitian. The commutator is formed from one product `Y = H ρ` as `Y − Y†`. A channel is therefore
+reconstructed from Hermitian inputs (four for a qubit), not from the operator basis `|i⟩⟨j|`.
+
+`on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` and the state on the device. Give `ρ0` there too.
+Defined by the QuantumToolbox extension, so $_QT_HINT.
+"""
+function drive_liouvillian end
+
 # A MethodError on a time-evolution function with no method means the extension is not loaded; say how to load it.
 function _qt_hint(io::IO, exc::MethodError, argtypes, kwargs)
-    exc.f in (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian) || return
+    exc.f in (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian) || return
     Base.get_extension(@__MODULE__, :KronFreeCircuitsQuantumToolboxExt) === nothing || return
     print(io, "\n", _QT_HINT)
 end

@@ -123,6 +123,7 @@ qt_operator
 qt_ket
 to_dressed
 drive_hamiltonian
+drive_liouvillian
 Frame
 to_lab
 ```

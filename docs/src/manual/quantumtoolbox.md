@@ -49,3 +49,64 @@ sol = sesolve(H, ψ0, range(0, 20; length=21); progress_bar=Val(false))
 U = to_dressed(sys, to_lab(frame, sol.states[end], 20.0))            # dressed amplitudes at t = 20 ns, one column each
 round.(abs2.(U[1:4, :]); digits=3)                                   # populations of the four lowest dressed states
 ```
+
+## Evolving a child node
+
+Every function here takes a node after its other arguments, so a subsystem evolves in its own bases.
+The dressed basis is then the node's own kept eigenstates, and the matrix-free basis is the product of its children's kept states.
+
+Here three transmons form the tree `root(pair(1, 2), 3)`, and a drive on transmon 1 evolves the `pair` node alone, in both bases.
+
+```@example qt
+spec3 = load_spec("three_transmons.json")
+leaf3(i) = Node([Symbol("phi_$i") => ChargeBasis(15)]; keep=lowest(6), ports=[(Symbol("phi_$i"), nport())])
+pair = Node([leaf3(1), leaf3(2)]; solver=Dense(), keep=lowest(20), ports=[(:phi_1, nport())])
+root3 = Node([pair, leaf3(3)]; solver=Dense(), keep=lowest(30))
+sys3 = materialize(root3, spec3, (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0,
+                                  E_J3=20.0, E_C3=0.8, n_g3=0.1, g=0.3))
+
+Ep = energies(sys3, pair)
+fp(p, t) = 0.2 * cos(2π * (Ep[2] - Ep[1]) * t)                       # GHz, at the pair's lowest transition
+drive = [(:phi_1, nport()) => fp]
+Hd, frd = drive_hamiltonian(sys3, drive, pair; frame=:interaction)      # the pair's 20 dressed states
+Hf, frf = drive_hamiltonian(sys3, drive, pair; basis=:free)             # the pair's 36 product states
+ψd = sesolve(Hd, qt_ket(sys3, (1, 1), pair), [0.0, 20.0]; progress_bar=Val(false)).states[end]
+ψf = sesolve(Hf, qt_ket(sys3, (1, 1), pair; basis=:free), [0.0, 20.0]; progress_bar=Val(false)).states[end]
+pd = abs2.(to_lab(frd, ψd, 20.0).data[1:4])                            # dressed populations, from the dressed solve
+pf = abs2.(to_dressed(sys3, ψf, pair).data[1:4])                        # and from the product-basis solve
+round.([pd pf]; digits=3)
+```
+
+## Noisy evolution
+
+`drive_liouvillian(sys, drives, node; jumps, dephasing, n)` builds the master equation on the `n` lowest dressed states of `node`, for `mesolve`.
+The jumps go between dressed states, `jumps[i, j]` being the rate from state `j` to state `i` in 1/ns.
+Each state `l` also dephases at the rate `dephasing[l]`.
+This is the secular model, in which populations exchange through the jumps and every coherence decays on its own.
+In this model each step costs one product per drive, and the `n²×n²` Liouvillian is never formed.
+
+This builds the model as explicit collapse operators for QuantumToolbox's own `mesolve`, and then as `drive_liouvillian`.
+
+```@example qt
+using SparseArrays, LinearAlgebra
+
+n = 10
+P = port(sys3, :phi_1, nport(), pair)[1:n, 1:n]
+jumps = [i < j ? 1e-3 * abs2(P[i, j]) : 0.0 for i in 1:n, j in 1:n]   # 1/ns, decay through the charge
+dephasing = [0.0; fill(2e-4, n - 1)]                                   # 1/ns
+c_ops = [Qobj(sqrt(jumps[i, j]) * sparse([i], [j], [1.0], n, n); dims=n) for j in 1:n for i in 1:n if jumps[i, j] > 0]
+append!(c_ops, [Qobj(sqrt(2dephasing[l]) * sparse([l], [l], [1.0], n, n); dims=n) for l in 2:n])
+
+ρ0 = ket2dm(qt_ket(sys3, (1, 1), pair; n))
+H, _ = drive_hamiltonian(sys3, drive, pair; n)
+ρ_native = mesolve(H, ρ0, [0.0, 20.0], c_ops; progress_bar=Val(false)).states[end]
+
+L, frame = drive_liouvillian(sys3, drive, pair; jumps, dephasing, n)
+ρ = to_lab(frame, mesolve(L, ρ0, [0.0, 20.0]; progress_bar=Val(false)).states[end], 20.0)
+round.([real(diag(ρ_native.data))[1:4] real(diag(ρ.data))[1:4]]; digits=3)
+```
+
+The two agree to the solver's tolerance.
+`drive_liouvillian` works in the interaction picture by default, and its density `Frame` rotates both sides of `ρ` in `to_lab`.
+The commutator is formed from a single product, which needs a Hermitian `ρ`, so a channel is reconstructed from Hermitian inputs (four for a qubit).
+With `on=CuArray` the operator and the state live on the GPU.
