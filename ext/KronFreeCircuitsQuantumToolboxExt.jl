@@ -250,23 +250,103 @@ end
 (A::InteractionApply)(w, v, u, p, t, α, β) = _apply!(A, w, v, p, t, α, β)
 (A::InteractionApply)(v, u, p, t) = _apply!(A, similar(v, ComplexF64), v, p, t, true, false)
 
+# Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k (D† V)], so a call costs
+# one product per drive and O(n m) phases, never the O(n²) rebuild of H_I(t). The real ports share one real product
+# on the packed block [Re | Im] (as KronFreeApply); a complex port multiplies the complex block. A SciMLOperator of its
+# own rather than a FunctionOperator, whose buffers fix the shape, so it takes a ket or an n×m block like a matrix;
+# `concretize` (QobjEvo's H(p, t)) forms H_I(t) at the last update. Buffers follow the block width.
+mutable struct DressedInteraction{O<:Tuple,F<:Tuple} <: SMO.AbstractSciMLOperator{ComplexF64}
+    Ω::Vector{Float64}       # rad/ns
+    ops::O                   # 2π P_k: Matrix{Float64} (real port) or Matrix{ComplexF64}
+    fs::F                    # f_k(p, t)
+    c::Vector{ComplexF64}    # f_k at the last update
+    ph::Vector{ComplexF64}   # e^{iΩt} at the last update
+    X::Matrix{ComplexF64}    # D† V
+    acc::Matrix{ComplexF64}  # Σ_k f_k 2π P_k X
+    xr::Matrix{Float64}      # [Re X | Im X]
+    yr::Matrix{Float64}      # a real port applied to xr
+end
+
+function DressedInteraction(Ω::Vector{Float64}, ops::Tuple, fs::Tuple)
+    n = length(Ω)
+    return DressedInteraction(Ω, ops, fs, zeros(ComplexF64, length(ops)), ones(ComplexF64, n), zeros(ComplexF64, n, 0),
+                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0))
+end
+
+Base.size(L::DressedInteraction) = (n = length(L.Ω); (n, n))
+SMO.getops(::DressedInteraction) = ()
+SMO.isconstant(::DressedInteraction) = false
+SMO.islinear(::DressedInteraction) = true
+SMO.isconvertible(::DressedInteraction) = true
+SMO.has_adjoint(::DressedInteraction) = false
+LinearAlgebra.ishermitian(L::DressedInteraction) = false     # f_k(t) may be complex
+
+function SMO.update_coefficients!(L::DressedInteraction, u, p, t; kwargs...)
+    L.ph .= cis.(L.Ω .* t)
+    for (k, f) in enumerate(L.fs)
+        L.c[k] = ComplexF64(f(p, t))
+    end
+    return nothing
+end
+function SMO.update_coefficients(L::DressedInteraction, u, p, t; kwargs...)
+    L2 = DressedInteraction(L.Ω, L.ops, L.fs)
+    SMO.update_coefficients!(L2, u, p, t; kwargs...)
+    return L2
+end
+
+function Base.convert(::Type{AbstractMatrix}, L::DressedInteraction)
+    M = zeros(ComplexF64, size(L))
+    for (c, P) in zip(L.c, L.ops)
+        M .+= c .* L.ph .* P .* L.ph'
+    end
+    return M
+end
+
+# acc += c_k P_k X for each drive, by recursion so every call is concretely typed; xr is packed already.
+_dressed_drives!(L, ::Tuple{}, k, m) = nothing
+function _dressed_drives!(L, ops::Tuple, k, m)
+    P = first(ops)
+    if eltype(P) <: Real
+        mul!(L.yr, P, L.xr)
+        L.acc .+= L.c[k] .* complex.(view(L.yr, :, 1:m), view(L.yr, :, m+1:2m))
+    else
+        mul!(L.acc, P, L.X, L.c[k], true)
+    end
+    return _dressed_drives!(L, Base.tail(ops), k + 1, m)
+end
+
+function _dressed_apply!(w, L::DressedInteraction, v, α, β)
+    n = length(L.Ω)
+    V = reshape(v, n, :); W = reshape(w, n, :)
+    m = size(V, 2)
+    if size(L.X, 2) != m
+        L.X = zeros(ComplexF64, n, m); L.acc = similar(L.X)
+        L.xr = zeros(n, 2m); L.yr = similar(L.xr)
+    end
+    L.X .= conj.(L.ph) .* V
+    if any(P -> eltype(P) <: Real, L.ops)
+        L.xr[:, 1:m] .= real.(L.X); L.xr[:, m+1:2m] .= imag.(L.X)
+    end
+    fill!(L.acc, 0)
+    _dressed_drives!(L, L.ops, 1, m)
+    if iszero(β)
+        W .= α .* L.ph .* L.acc
+    else
+        W .= α .* L.ph .* L.acc .+ β .* W
+    end
+    return w
+end
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(w, L, v, true, false)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β) = _dressed_apply!(w, L, v, α, β)
+Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(similar(v, ComplexF64), L, v, true, false)
+
 function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol, n::Int, on, batch::Bool)
     E = energies(sys, node)
     if basis === :dressed
         Ω = 2π .* (E[1:n] .- E[1])
-        ops = [2π * Matrix{ComplexF64}(_dressed_port(sys, k, node, n)) for (k, _) in drives]
-        fs = Tuple(f for (_, f) in drives)
-        ph = zeros(ComplexF64, n)
-        function fill_HI!(M, u, p, t)                  # M_ij = Σ_k f_k(t) e^{iΩ_i t} (2π P_k)_ij e^{−iΩ_j t}
-            ph .= cis.(Ω .* t)
-            fill!(M, 0)
-            for (P, f) in zip(ops, fs)
-                M .+= ComplexF64(f(p, t)) .* ph .* P .* ph'
-            end
-            return M
-        end
-        M = SMO.MatrixOperator(zeros(ComplexF64, n, n); update_func! = fill_HI!)
-        return QobjEvo(M; type=Operator(), dims=n), Frame(Ω)
+        ops = Tuple(2π * _dressed_port(sys, k, node, n) for (k, _) in drives)
+        L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
+        return QobjEvo(L; type=Operator(), dims=n), Frame(Ω)
     end
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)

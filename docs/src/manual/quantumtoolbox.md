@@ -20,6 +20,7 @@ A dressed drive uses the node's own port if it has one, and otherwise projects t
 `frame=:interaction` writes `H(t)` in the frame of the diagonal of `2π (H0 − E₀)` in the evolved basis.
 
 - In the dressed basis this frame is exact, and only the rotated drives remain.
+  Each step applies the phases to the state and multiplies by each port once, so the rotated matrix is never formed.
 - In the matrix-free basis, which needs no eigenstates, the off-diagonal part of H0 stays and is rotated with the drives.
 
 The returned `Frame` takes a solution back to the lab frame with `to_lab(frame, ψ, t)`.

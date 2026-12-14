@@ -217,6 +217,30 @@ phase(Ω, t, M) = cis.(Ω .* t) .* M .* transpose(cis.(-Ω .* t))           # e^
     @test apply_at(Hfi, x, t) ≈ phase(frf.ω, t, 2π * (H0 + F0(P0, t) * Pf) - Diagonal(frf.ω)) * x
 end
 
+@testset "dressed interaction picture rotates the state, not the matrix ($kind)" for (kind, sys) in SYSTEMS
+    # a real-character and a complex-character port at once: the real split and the complex product in one call
+    extra = (:phi_1, _extra(first(sys.root.node.children[1].children).second))
+    drives = [(:phi_1, nport()) => F0, extra => (p, t) -> 0.03 * sin(2t)]
+    n = 36; t = 0.7
+    Hi, _ = drive_hamiltonian(sys, drives; n, frame=:interaction)
+    L = Hi.data
+    @test !(L isa QuantumToolbox.SciMLOperators.MatrixOperator)           # H_I(t) is not formed to apply it
+    M = Hi(P0, t).data                                                     # but can be, on request
+    E = energies(sys); Ω = 2π * (E .- E[1])
+    @test M ≈ phase(Ω, t, 2π * (F0(P0, t) * port(sys, :phi_1, nport()) + 0.03 * sin(2t) * port(sys, extra...)))
+    for v in (randn(ComplexF64, n), randn(ComplexF64, n, 3), randn(ComplexF64, n))   # widths change and change back
+        w = similar(v)
+        L(w, v, v, P0, t)
+        @test w ≈ M * v
+        w0 = randn(ComplexF64, size(v)); w5 = copy(w0)
+        L(w5, v, v, P0, t, 2.0, -0.5)
+        @test w5 ≈ 2 * M * v - 0.5 * w0
+        @test L(v, v, P0, t) ≈ M * v                                       # out of place
+        @test (@allocated L(w, v, v, P0, t)) < 256                         # no n×m buffer per call
+    end
+    @test all(isconcretetype, fieldtypes(typeof(L)))
+end
+
 @testset "drives on a child node ($kind)" for (kind, sys) in SYSTEMS
     node = sys.root.node.children[1]                                       # leaf phi_1: 6 kept of its 31 or 32
     key = (:phi_1, nport())
