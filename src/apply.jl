@@ -472,18 +472,19 @@ function _fused_bands(on, dims::AbstractVector{Int}, D::AbstractVector{T}, terms
 end
 
 # Y[i, c] = Σ_b W[i, b] X[i + offsets[b], c] for the `cc` columns of chunk `g`, the row's weights held in registers.
+# The source rows are clamped into the vector, not tested, since W is zero wherever a source leaves its axis. With a
+# branch in the band loop the compiler stopped unrolling it at 15 bands or complex weights and spilled the weights to
+# the stack, 5 to 6 times slower on an A4500.
 @kernel function _bands_kernel!(Y, @Const(X), @Const(W), offsets, cc)
     i, g = @index(Global, NTuple)
     n = size(Y, 1)
     w = ntuple(b -> @inbounds(W[i, b]), Val(length(offsets)))
+    js = ntuple(b -> clamp(i + offsets[b], 1, n), Val(length(offsets)))
     c0 = (g - 1) * cc
     @inbounds for c in c0+1:min(c0 + cc, size(Y, 2))
         acc = zero(eltype(Y))
         for b in 1:length(offsets)
-            j = i + offsets[b]
-            if 1 <= j <= n
-                acc += w[b] * X[j, c]
-            end
+            acc = muladd(w[b], X[js[b], c], acc)
         end
         Y[i, c] = acc
     end
@@ -495,16 +496,14 @@ end
     i, g = @index(Global, NTuple)
     n = size(C, 1)
     w = ntuple(b -> @inbounds(W[i, b]), Val(length(offsets)))
+    js = ntuple(b -> clamp(i + offsets[b], 1, n), Val(length(offsets)))   # clamped as in `_bands_kernel!`
     c0 = (g - 1) * cc
     @inbounds for c in c0+1:min(c0 + cc, size(C, 2))
         acc = zero(eltype(C))
         for b in 1:length(offsets)
-            j = i + offsets[b]
-            if 1 <= j <= n
-                acc += w[b] * B[j, c]
-            end
+            acc = muladd(w[b], B[js[b], c], acc)
         end
-        C[i, c] = α * acc - β * B[i, c] - A[i, c]
+        C[i, c] = muladd(α, acc, -muladd(β, B[i, c], A[i, c]))
     end
 end
 
