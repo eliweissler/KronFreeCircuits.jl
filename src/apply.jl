@@ -471,10 +471,20 @@ function _fused_bands(on, dims::AbstractVector{Int}, D::AbstractVector{T}, terms
     return (offsets=Tuple(offsets), W=adapt(on, W))
 end
 
+# acc + Σ_b w[b] X[js[b], c] as straight-line code, b = 1 first. A loop over the bands is unrolled only at the
+# compiler's discretion, and once it is not the row's weights go to the stack, about 5 times slower on an A4500.
+# A branch in the loop stopped the unrolling from 11 bands (real) or at any count (complex), and the branch-free
+# loop still stopped at some counts from 22 bands.
+@generated function _band_sum(acc, w::NTuple{N,Any}, X, js::NTuple{N,Any}, c) where {N}
+    ex = :acc
+    for b in 1:N
+        ex = :(muladd(w[$b], X[js[$b], c], $ex))
+    end
+    return Expr(:block, Expr(:meta, :inline), :(@inbounds $ex))
+end
+
 # Y[i, c] = Σ_b W[i, b] X[i + offsets[b], c] for the `cc` columns of chunk `g`, the row's weights held in registers.
-# The source rows are clamped into the vector, not tested, since W is zero wherever a source leaves its axis. With a
-# branch in the band loop the compiler stopped unrolling it at 15 bands or complex weights and spilled the weights to
-# the stack, 5 to 6 times slower on an A4500.
+# The source rows are clamped into the vector, not tested, since W is zero wherever a source leaves its axis.
 @kernel function _bands_kernel!(Y, @Const(X), @Const(W), offsets, cc)
     i, g = @index(Global, NTuple)
     n = size(Y, 1)
@@ -482,11 +492,7 @@ end
     js = ntuple(b -> clamp(i + offsets[b], 1, n), Val(length(offsets)))
     c0 = (g - 1) * cc
     @inbounds for c in c0+1:min(c0 + cc, size(Y, 2))
-        acc = zero(eltype(Y))
-        for b in 1:length(offsets)
-            acc = muladd(w[b], X[js[b], c], acc)
-        end
-        Y[i, c] = acc
+        Y[i, c] = _band_sum(zero(eltype(Y)), w, X, js, c)
     end
 end
 
@@ -499,10 +505,7 @@ end
     js = ntuple(b -> clamp(i + offsets[b], 1, n), Val(length(offsets)))   # clamped as in `_bands_kernel!`
     c0 = (g - 1) * cc
     @inbounds for c in c0+1:min(c0 + cc, size(C, 2))
-        acc = zero(eltype(C))
-        for b in 1:length(offsets)
-            acc = muladd(w[b], B[js[b], c], acc)
-        end
+        acc = _band_sum(zero(eltype(C)), w, B, js, c)
         C[i, c] = muladd(α, acc, -muladd(β, B[i, c], A[i, c]))
     end
 end
