@@ -15,6 +15,8 @@ const _EMIN_KRYLOVDIM = 30
 struct _HermitianOp{T,FT} <: AbstractMatrix{T}
     f::FT
     n::Int
+    # typed arguments, as the default `(f, n)` is ambiguous with ITensors 0.9.0's `(::Type{<:AbstractArray})(alias, A)`
+    _HermitianOp{T,FT}(f::FT, n::Int) where {T,FT} = new{T,FT}(f, n)
 end
 _HermitianOp(f, n::Int, ::Type{T}) where {T} = _HermitianOp{T,typeof(f)}(f, n)
 Base.size(A::_HermitianOp) = (A.n, A.n)
