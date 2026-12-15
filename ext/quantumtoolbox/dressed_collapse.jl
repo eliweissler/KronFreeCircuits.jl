@@ -20,6 +20,8 @@ end
     end
 end
 
+# The host backend runs kernels on tasks, so it must wait before BLAS reads the result. Device kernels and cuBLAS share
+# one stream and stay ordered, so a device sync would only stall the host (as `_density_sync`).
 _collapse_sync(backend) = backend isa KernelAbstractions.CPU && KernelAbstractions.synchronize(backend)
 
 mutable struct DressedCollapse{T<:DressedLiouvillian,V,M}
@@ -58,6 +60,8 @@ function _dressed_cops(c_ops, n::Int)
     c_ops === nothing && return Matrix{ComplexF64}[]
     c_ops isa Union{AbstractMatrix,QuantumObject} &&
         throw(ArgumentError("c_ops must be a collection of operators, got a single $(typeof(c_ops)), wrap it in [ ]"))
+    c_ops isa Union{AbstractVector,Tuple,Base.Generator} ||
+        throw(ArgumentError("c_ops must be a vector, tuple or generator of operators, got a $(typeof(c_ops))"))
     return Matrix{ComplexF64}[_dressed_cop(c, k, n) for (k, c) in enumerate(c_ops)]
 end
 
@@ -70,6 +74,8 @@ function _dressed_cop(c, k::Int, n::Int)
     else
         throw(ArgumentError("c_ops[$k] must be an n×n matrix or an Operator Qobj, got a $(typeof(c))"))
     end
+    ndims(M) == 2 && eltype(M) <: Number ||
+        throw(ArgumentError("c_ops[$k] must have numeric entries, got a $(typeof(M))"))
     size(M) == (n, n) || throw(ArgumentError("c_ops[$k] must be $n×$n for n = $n kept states, got $(size(M))"))
     L = Matrix{ComplexF64}(Array(M))
     all(isfinite, L) || throw(ArgumentError("c_ops[$k] has a non-finite entry"))

@@ -419,6 +419,18 @@ end
 (L::DressedLiouvillian)(w, v, u, p, t, α, β) = _apply!(L, w, v, p, t, α, β)
 (L::DressedLiouvillian)(v, u, p, t) = _apply!(L, similar(v, ComplexF64), v, p, t, true, false)
 
+# Whether `P`, 2π times the port `k` on the `n` lowest kept states, is Hermitian. The tolerance is relative to the port
+# on all kept states of the node, so a block that is tiny at small n (rounding of the size of the whole port) passes.
+# The whole port is formed only when the block fails on its own scale.
+function _hermitian_port(sys::System, k, node::Node, n::Int, P)
+    ishermitian(P) && return true
+    d = norm(P - P')
+    d <= 1e-12 * norm(P) && return true
+    nk = length(energies(sys, node))
+    n == nk && return false
+    return d <= 1e-12 * norm(2π * _dressed_port(sys, k, node, nk))
+end
+
 function _rate_tables(jumps, dephasing, n)
     R = jumps === nothing ? zeros(n, n) : Matrix{Float64}(jumps)
     g = dephasing === nothing ? zeros(n) : Vector{Float64}(dephasing)
@@ -453,7 +465,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     Ω = 2π .* (E[1:n] .- E[1])
     hops = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
     for ((k, _), P) in zip(drives, hops)
-        ishermitian(P) || norm(P - P') <= 1e-12 * norm(P) ||
+        _hermitian_port(sys, k, node, n, P) ||
             throw(ArgumentError("the port $k is not Hermitian on the kept states, so it cannot drive a Lindblad Hamiltonian"))
     end
     ops = Tuple(adapt(on, P) for P in hops)
