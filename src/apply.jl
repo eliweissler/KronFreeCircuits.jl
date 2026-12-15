@@ -785,19 +785,36 @@ factors of every kind, the constant and the fused diagonal conjugated with them.
 operator has a real adjoint), the storage `on`, the block capacity and the `hermitian` flag of `H`, and has scratch
 of its own.
 """
-function Base.adjoint(H::KronFreeOperator)
-    T = eltype(H)
+Base.adjoint(H::KronFreeOperator) = _rebuild(H, adjoint, conj, eltype(H), "adjoint")
+
+# H rebuilt from its terms with each factor mapped by `fop` and each coefficient by `fc`, the constant and the fused
+# diagonal mapped with them. It keeps the storage `on`, the block capacity and the `hermitian` flag of H, has scratch of
+# its own and must come out with the element type T.
+function _rebuild(H::KronFreeOperator, fop, fc, ::Type{T}, what) where {T}
     terms = AxisTerm[]
     for t in H.diagterms                              # the constant (no factor) and the terms fused into `diag`
-        push!(terms, AxisTerm(conj(t.coeff), Tuple{Int,LocalOp}[(a, op') for (a, op) in t.factors]))
+        push!(terms, AxisTerm(fc(t.coeff), Tuple{Int,LocalOp}[(a, fop(op)) for (a, op) in t.factors]))
     end
     for t in H.terms
-        push!(terms, AxisTerm(conj(t.coeff), Tuple{Int,LocalOp}[(a, op') for (a, op, _) in t.factors]))
+        push!(terms, AxisTerm(fc(t.coeff), Tuple{Int,LocalOp}[(a, fop(op)) for (a, op, _) in t.factors]))
     end
     A = KronFreeOperator(H.dims, terms; constant=zero(T), block_capacity=max(_block_capacity(H), 1), on=H.on,
                          hermitian=H.hermitian)
-    eltype(A) == T || error("adjoint of a KronFreeOperator{$T} came out as $(eltype(A))")
+    eltype(A) == T || error("$what of a KronFreeOperator{$(eltype(H))} came out as $(eltype(A)), not $T")
     return A
+end
+
+# H with every coefficient and factor in Float64 or ComplexF64 (a real number stays real). An operator in double
+# precision already is returned as is. The fused diagonal is summed again in double precision.
+_double(::Type{<:Real}) = Float64
+_double(::Type{<:Complex}) = ComplexF64
+_double(op::DenseOp) = DenseOp(Matrix{_double(eltype(op))}(op.M))
+_double(op::DiagonalOp) = DiagonalOp(Vector{_double(eltype(op))}(op.d))
+_double(op::BandedOp) = BandedOp(op.n, copy(op.offsets), [Vector{_double(eltype(op))}(w) for w in op.weights])
+_double(op::ShiftOp) = ShiftOp(op.n, op.s, _double(eltype(op))(op.factor))
+function _in_double_precision(H::KronFreeOperator)
+    eltype(H) in (Float64, ComplexF64) && return H
+    return _rebuild(H, _double, c -> _double(typeof(c))(c), _double(eltype(H)), "double precision")
 end
 
 const _MATRIX_BLOCK = 256

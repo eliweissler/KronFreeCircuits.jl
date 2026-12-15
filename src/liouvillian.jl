@@ -96,14 +96,16 @@ end
     @inbounds ph[i] = cis(Ω[i] * t)
 end
 
-# ρr = D† ρ D (interaction) or ρ (lab), and with `pack` also xr = [Re ρr | Im ρr] for the real operators. The
-# interaction frame reads the Hermitian part (ρ[i, j] + conj ρ[j, i])/2 and writes ρr in conjugate pairs, so ρr is
-# Hermitian to the bit and an anti-Hermitian part of ρ (from the solver's rounding) never reaches the operators. The
-# work item with i ≤ j writes (i, j) and (j, i), and the diagonal is real.
+# ρr = D† ρh D (interaction) or ρh (lab), ρh = (ρ + ρ†)/2 the Hermitian part of ρ, and with `pack` also
+# xr = [Re ρr | Im ρr] for the real operators. ρr is Hermitian to the bit, so an anti-Hermitian part of ρ (from the
+# solver's rounding, or in the start state) never reaches the operators, and for a ρ that is Hermitian to the bit
+# ρh = ρ. The interaction frame works in conjugate pairs, the item with i ≤ j writes (i, j) and (j, i). The lab frame
+# has each item write its own entry from (ρ[i, j] + conj ρ[j, i])/2, which is the conjugate of what item (j, i) writes
+# since the sum commutes, so its writes stay in order. The diagonal is real.
 @kernel function _bare_in_kernel!(ρr, xr, @Const(ρ), @Const(ph), interaction::Bool, pack::Bool, n::Int)
     i, j = @index(Global, NTuple)
     @inbounds if !interaction
-        z = ρ[i, j]
+        z = i == j ? complex(real(ρ[i, i])) : (ρ[i, j] + conj(ρ[j, i])) / 2
         ρr[i, j] = z
         if pack
             xr[i, j] = real(z)

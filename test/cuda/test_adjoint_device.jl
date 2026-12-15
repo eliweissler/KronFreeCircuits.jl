@@ -22,3 +22,7 @@ using KronFreeCircuits: DenseOp, DiagonalOp, BandedOp, ShiftOp, AxisTerm, KronFr
         @test S.buf1 === Od.buf1 && isapprox(Array(S * CuArray(X)), Oh' * X; rtol=1e-13)
     end
 end
+
+@testset "adjoint of a KronFreeOperator on the device, fuzzed" begin
+    check_adjoint_fuzz(CuArray)
+end

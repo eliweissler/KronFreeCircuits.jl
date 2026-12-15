@@ -695,3 +695,58 @@ function assert_same_system(a::KronFreeCircuits.System, b::KronFreeCircuits.Syst
         @test (x.report.labels, x.report.taken, x.report.dropped) == (y.report.labels, y.report.taken, y.report.dropped)
     end
 end
+
+# ---- the adjoint of a KronFreeOperator, fuzzed (test/test_adjoint.jl on the host, test/cuda on the device).
+# Four axes with an axis of size one, band offsets that repeat and that leave the matrix, shifts by zero and by more
+# than the axis, coefficients of several number types, terms without factors, no term at all, capacity 1 and 8 with
+# blocks wider than it, a real operator on a complex block, O and O' applied in turn with the same bits, each against
+# kron products of the factors.
+function _fuzz_factor(rng, T, d, kind)
+    kind == 1 && return KronFreeCircuits.DenseOp(randn(rng, T, d, d))
+    kind == 2 && return KronFreeCircuits.DiagonalOp(randn(rng, T, d))
+    if kind == 3
+        nb = rand(rng, 1:4)
+        return KronFreeCircuits.BandedOp(d, [rand(rng, -(d + 1):(d + 1)) for _ in 1:nb], [randn(rng, T, d) for _ in 1:nb])
+    end
+    return KronFreeCircuits.ShiftOp(d, rand(rng, (-d - 1, -2, -1, 0, 1, 2, d, d - 1)), T <: Real ? randn(rng) : randn(rng, ComplexF64))
+end
+# Σ_t c_t ⊗ factors + constant as a dense matrix, axis 1 fastest (the last axis is the leftmost kron factor).
+function _kron_ref(dims, terms, constant)
+    N = prod(dims); M = zeros(ComplexF64, N, N) + ComplexF64(constant) * I
+    for t in terms
+        fs = Dict(a => Matrix{ComplexF64}(KronFreeCircuits.dense(op)) for (a, op) in t.factors)
+        M += ComplexF64(t.coeff) * foldl(kron, reverse([get(fs, a, Matrix{ComplexF64}(I, dims[a], dims[a])) for a in eachindex(dims)]))
+    end
+    return M
+end
+function check_adjoint_fuzz(on)
+    rng = MersenneTwister(2026)
+    dnse(O) = (N = size(O, 1); Matrix{ComplexF64}(Array(O * on(Matrix{eltype(O)}(I, N, N)))))
+    for T in (Float64, ComplexF64), dims in ([1], [5], [2, 3, 1, 4], [3, 2, 4, 2]), cap in (1, 8), trial in 1:2
+        nax = length(dims); kinds = trial == 1 ? (2:4) : (1:4)              # trial 1 has no dense factor (global bands)
+        terms = KronFreeCircuits.AxisTerm[]
+        for _ in 1:rand(rng, 1:5)
+            axs = sort(shuffle(rng, collect(1:nax))[1:rand(rng, 0:min(3, nax))])
+            c = rand(rng, (randn(rng), T <: Real ? 2 : randn(rng, ComplexF64), T <: Real ? 1 // 3 : 2im, true))
+            push!(terms, KronFreeCircuits.AxisTerm(c, Tuple{Int,KronFreeCircuits.LocalOp}[(a, _fuzz_factor(rng, T, dims[a], rand(rng, kinds))) for a in axs]))
+        end
+        c0 = T <: Real ? randn(rng) : rand(rng, (randn(rng, ComplexF64), 0.0im))
+        O = KronFreeCircuits.KronFreeOperator(dims, terms; constant=c0, block_capacity=cap, on, hermitian=false)
+        A = O'; N = prod(dims); M = _kron_ref(dims, terms, c0); s = opnorm(M, 1) + 1e-300
+        @test eltype(A) == eltype(O) && A.on === on && !ishermitian(A) && A !== O && A.buf1 !== O.buf1 && length(A.buf1) == length(O.buf1)
+        @test (A.bands === nothing) == (O.bands === nothing)
+        @test norm(dnse(O) - M) <= 1e-13 * s && norm(dnse(A) - M') <= 1e-13 * s && norm(dnse(A') - M) <= 1e-13 * s
+        ok = true
+        for w in (1, 2, 11), XT in (eltype(O) <: Real ? (Float64, ComplexF64) : (ComplexF64,))
+            X = randn(rng, XT, N, w); Xd = on(X)
+            y1 = Array(O * Xd); a1 = Array(A * Xd); y2 = Array(O * Xd); a2 = Array(A * Xd)      # in turn
+            ok &= y1 == y2 && a1 == a2 && norm(a1 - M' * X) <= 1e-13 * s * norm(X) && norm(y1 - M * X) <= 1e-13 * s * norm(X)
+        end
+        @test ok
+    end
+    # a zero complex constant keeps the adjoint complex, and an operator with no term at all
+    Z = KronFreeCircuits.KronFreeOperator([3, 2], [KronFreeCircuits.AxisTerm(1.0, [(1, KronFreeCircuits.DenseOp(randn(rng, 3, 3)))])]; constant=0.0im, on, hermitian=false)
+    @test eltype(Z') == ComplexF64 && norm(dnse(Z') - dnse(Z)') == 0
+    E = KronFreeCircuits.KronFreeOperator([3, 2], KronFreeCircuits.AxisTerm[]; constant=0.3 - 0.2im, on, hermitian=false)
+    @test norm(dnse(E') - (0.3 + 0.2im) * I) == 0
+end

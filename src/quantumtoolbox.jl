@@ -137,8 +137,9 @@ kept eigenbasis of one child of `node`, the identity on the other axes, with `ch
 `node.children` or its axis index. A child that is a raw basis has no kept eigenbasis and takes the next form. A
 `KronFreeOperator` `O` on `node`'s product basis (such as from [`port_operator`](@ref)) may be any operator, and
 `(O, c)` with a number `c` stands for `c O`. A local operator costs three products along its axis per call. An
-operator `O` costs two block applies when it is Hermitian and three otherwise, one of them with its adjoint. An
-operator built by hand that claims `hermitian=true` and is not Hermitian is refused.
+operator `O` costs two block applies when it is flagged Hermitian and three otherwise, one of them with its adjoint.
+The `hermitian` flag of an operator built by hand is a claim that is spot-checked on a few fixed vectors, not proven.
+An operator that fails the check is refused. An operator in single precision is applied in double precision.
 
 `n` applies to the dressed basis only. In the bare basis `jumps` and `dephasing` are not available yet. There a call
 costs one block apply of the node's operator on the N columns of `ρ` and one per drive port, plus O(N²).
@@ -150,7 +151,9 @@ costs one block apply of the node's operator on the N columns of `ρ` and one pe
 but `e_ops` with off-diagonal elements and the saved states are in the rotating frame. `frame = :lab` evolves `ρ`.
 
 `ρ` must stay Hermitian. The commutator is formed from one product `Y = H ρ` as `Y − Y†`. A channel is therefore
-reconstructed from Hermitian inputs (four for a qubit), not from the operator basis `|i⟩⟨j|`.
+reconstructed from Hermitian inputs (four for a qubit), not from the operator basis `|i⟩⟨j|`. In the bare basis both
+frames act on the Hermitian part of their input and return a Hermitian matrix, so an anti-Hermitian part of `ρ0` stays
+as it is and does not reach the trace.
 
 `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` and the state on the device. Give `ρ0` there too.
 Defined by the QuantumToolbox extension, so $_QT_HINT.

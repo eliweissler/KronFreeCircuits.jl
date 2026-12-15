@@ -1,9 +1,10 @@
 # ---- the master equation in the bare basis, on vec(ρ) of the node's N product states, applied matrix free:
 #      dρ/dt = −i [H(t), ρ],  H(t) = 2π [H0 − E₀ + Σ_k f_k(t) O_k].
-# Every term acts on the lab-frame density ρr = D† ρ_I D (interaction, D = diag e^{iΩt}, Ω the subsystem frame of
-# bare_frame.jl) or ρr = ρ (lab), and adds to one accumulator Z with dρr/dt = Z + Z†. With ρ Hermitian the commutator
-# is Z = −i H ρr, one block apply of the node's operator on the N columns of ρr and one per drive port. E₀ drops out of
-# Z + Z†. The output pass forms Z + Z†, rotates it to the frame and adds i (Ω_i − Ω_j) ρ_I[i, j].
+# Every term acts on the lab-frame density ρr = D† ρh D (interaction, D = diag e^{iΩt}, Ω the subsystem frame of
+# bare_frame.jl) or ρr = ρh (lab), ρh = (ρ + ρ†)/2 the Hermitian part of the input, and adds to one accumulator Z with
+# dρr/dt = Z + Z†. With ρr Hermitian the commutator is Z = −i H ρr, one block apply of the node's operator on the N
+# columns of ρr and one per drive port. E₀ drops out of Z + Z†. The output pass forms Z + Z† in Hermitian pairs,
+# rotates it to the frame and adds i (Ω_i − Ω_j) ρh[i, j] with ρh the Hermitian part of ρ_I.
 #
 # Where noise goes. A collapse operator that is constant in the lab frame adds ½ L ρr L† − ½ L†L ρr to Z, between the
 # commutator and the output pass (`c_ops`, below). A term that acts on the rotating-frame density directly (a
@@ -235,34 +236,36 @@ function _bare_cop(node::Node, mn::MaterializedNode, c, k::Int, on)
 end
 
 # s O on the node's product basis, on `on`. A Hermitian O takes the two-apply path and any other the three-apply path
-# with its adjoint. The stored flag `ishermitian(O)` is checked by a probe. A flag that is false takes the general path
-# whatever the probe says (a flag decided factor by factor can be false for a Hermitian product). A flag that is true
-# for an operator the probe finds not Hermitian is an error, since the fast path would give a wrong dissipator.
+# with its adjoint. An operator in single (or any other) precision is rebuilt in double precision first, since ρr and
+# the output are in double precision. A flag `ishermitian(O)` that is false takes the general path whatever O is (a flag
+# decided factor by factor can be false for a Hermitian product). A flag that is true is spot-checked by a probe, and an
+# operator it finds not Hermitian is an error, since the fast path would give a wrong dissipator.
 function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::MaterializedNode, on)
     O.dims == mn.dims ||
         throw(ArgumentError("c_ops[$k] acts on dims $(O.dims), the node's product basis has dims $(mn.dims)"))
-    Od = _on_storage(O, on)
-    ishermitian(O) || return GeneralCollapse(Od, Od', s)
-    _probe_hermitian(Od) ||
-        throw(ArgumentError("c_ops[$k] is a KronFreeOperator built with hermitian=true that is not Hermitian. Build it " *
-                            "with hermitian=false"))
+    Od = _on_storage(KronFreeCircuits._in_double_precision(O), on)
+    Oa = Od'
+    ishermitian(O) || return GeneralCollapse(Od, Oa, s)
+    r = _probe_hermitian(Od, Oa, real(eltype(O)))
+    r === :nonfinite &&
+        throw(ArgumentError("c_ops[$k] is a KronFreeOperator with entries that are not finite"))
+    r || throw(ArgumentError("c_ops[$k] is a KronFreeOperator built with hermitian=true that is not Hermitian. Build it " *
+                             "with hermitian=false"))
     return OperatorCollapse(Od, s)
 end
 
-# Whether ⟨x, O y⟩ = conj⟨y, O x⟩ for two fixed vectors, to 1e-10 of the size of the two products. A block of two
-# columns, on the operator's storage. A real operator takes real vectors.
-function _probe_hermitian(O::KronFreeOperator)
-    N = size(O, 1)
+# Whether O X = O† X for a fixed block X of pseudo-random columns (4 complex or 8 real), to 1000 eps(R) of the size of
+# O X, R the real type O was built in, or `:nonfinite`. O applies through a copy with scratch of its own, so the
+# caller's operator is never applied here. A spot check, not a proof (an operator built against these columns passes).
+function _probe_hermitian(O::KronFreeOperator, Oa::KronFreeOperator, ::Type{R}) where {R<:Real}
     T = eltype(O)
-    X = T[_probe_entry(T, i, j) for i in 1:N, j in 1:2]
-    Y = Array(O * adapt(O.on, X))
-    a = dot(X[:, 1], Y[:, 2])                          # ⟨x, O y⟩
-    b = conj(dot(X[:, 2], Y[:, 1]))                    # conj⟨y, O x⟩
-    scale = norm(X[:, 1]) * norm(Y[:, 2]) + norm(X[:, 2]) * norm(Y[:, 1])
-    return abs(a - b) <= 1e-10 * scale
+    m = T <: Real ? 8 : 4
+    X = adapt(O.on, randn(KronFreeCircuits.Random.MersenneTwister(20261215), T, size(O, 1), m))
+    Y = Array(KronFreeCircuits.with_block_capacity(O, m) * X)
+    Ya = Array(Oa * X)
+    all(isfinite, Y) && all(isfinite, Ya) || return :nonfinite
+    return norm(Y - Ya) <= 1000 * eps(R) * norm(Y) + floatmin(Float64) * norm(X)
 end
-_probe_entry(::Type{<:Real}, i, j) = sin(1.3i + 2.9j^2) + 0.1j
-_probe_entry(::Type{<:Complex}, i, j) = cis(0.7i * (i + j) + 1.1j) * (1 + 0.5sin(1.7i + j))
 
 # `O` with scratch of its own for a block of m columns. An operator stored as global bands applies without scratch and
 # is returned as is.

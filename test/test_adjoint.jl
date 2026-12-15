@@ -11,14 +11,14 @@ function adjoint_factors(rng, T, d)
 end
 
 # Operators on 1 to 3 axes of unequal sizes from the factors above. One term per factor kind on a single axis, a
-# product of two kinds on two axes, a product over three axes, and a constant. `dense_only` keeps the dense factors
+# product of two kinds on two axes, a product over three axes, and a constant. `no_dense` keeps the dense factors
 # out, so that the operator is stored as global bands.
-function adjoint_cases(rng, T; dense_only=false)
+function adjoint_cases(rng, T; no_dense=false)
     cases = Tuple{Vector{Int},Vector{AxisTerm},Any}[]
     for dims in ([5], [3, 4], [2, 4, 3])
         nax = length(dims)
         fs = [adjoint_factors(rng, T, d) for d in dims]
-        kinds = dense_only ? (2:5) : (1:5)
+        kinds = no_dense ? (2:5) : (1:5)
         c() = T <: Real ? randn(rng) : randn(rng, ComplexF64)
         terms = AxisTerm[]
         for k in kinds
@@ -37,14 +37,14 @@ end
 
 @testset "adjoint of a KronFreeOperator" begin
     rng = MersenneTwister(71)
-    for T in (Float64, ComplexF64), dense_only in (false, true), cap in (1, 5)
-        for (dims, terms, c0) in adjoint_cases(rng, T; dense_only)
+    for T in (Float64, ComplexF64), no_dense in (false, true), cap in (1, 5)
+        for (dims, terms, c0) in adjoint_cases(rng, T; no_dense)
             O = KronFreeOperator(dims, terms; constant=c0, block_capacity=cap, hermitian=false)
             A = O'
             N = prod(dims)
             @test A isa KronFreeOperator && eltype(A) == eltype(O) == T && A.dims == O.dims && A.on === O.on
             @test !ishermitian(A) && length(A.buf1) == length(O.buf1)
-            @test (A.bands === nothing) == (O.bands === nothing) == !dense_only
+            @test (A.bands === nothing) == (O.bands === nothing) == !no_dense
             M = Matrix(O)
             @test isapprox(Matrix(A), M'; rtol=1e-14, atol=1e-14 * opnorm(M))
             X = randn(rng, ComplexF64, N, 3); Y = randn(rng, ComplexF64, N, 3)
@@ -71,6 +71,33 @@ end
     # a complex constant and a complex coefficient on real factors give a complex operator, and its adjoint conjugates them
     C = KronFreeOperator([3, 2], [AxisTerm(0.5im, [(1, ShiftOp(3, 1, 1.0))])]; constant=0.2 + 0.1im, hermitian=false)
     @test eltype(C') == ComplexF64 && isapprox(Matrix(C'), Matrix(C)'; atol=1e-15)
+end
+
+@testset "adjoint of a KronFreeOperator, fuzzed" begin
+    check_adjoint_fuzz(Array)
+end
+
+# Single precision rebuilt in double precision. The same terms with factors widened, real stays real, Float64 and
+# ComplexF64 operators returned as they are.
+@testset "a KronFreeOperator in double precision" begin
+    rng = MersenneTwister(75)
+    for T in (Float32, ComplexF32), hermitian in (true, false), cap in (1, 4)
+        R = real(T)
+        terms = AxisTerm[AxisTerm(R(0.5), [(1, DenseOp(randn(rng, T, 3, 3)))]), AxisTerm(R(1.5), [(2, DiagonalOp(randn(rng, T, 4)))]),
+                         AxisTerm(2, [(1, BandedOp(3, [-1, 1], [randn(rng, T, 3), randn(rng, T, 3)])), (2, ShiftOp(4, 1, T(0.7)))])]
+        O = KronFreeOperator([3, 4], terms; constant=R(0.25), block_capacity=cap, hermitian)
+        D = KronFreeCircuits._in_double_precision(O)
+        W = T <: Real ? Float64 : ComplexF64
+        @test eltype(O) == T && eltype(D) == W && ishermitian(D) == hermitian && length(D.buf1) == 12cap
+        @test all(t -> all(f -> eltype(f[2]) == W, t.factors), D.terms)
+        @test isapprox(Matrix(D), Matrix{W}(Matrix(O)); rtol=1e-6) && norm(Matrix(D) - _kron_ref([3, 4], terms, 0.25)) <= 1e-14 * norm(Matrix(D))
+        X = randn(rng, W, 12, 3)
+        @test D * X ≈ _kron_ref([3, 4], terms, 0.25) * X rtol=1e-13
+    end
+    Ob = KronFreeOperator([3, 4], [AxisTerm(1.0f0, [(1, BandedOp(3, [-1, 1], [Float32[0, 1, 2], Float32[1, 2, 0]]))])]; constant=0.0f0)
+    @test Ob.bands !== nothing && KronFreeCircuits._in_double_precision(Ob).bands !== nothing
+    O64 = KronFreeOperator([3, 4], [AxisTerm(1.0, [(1, DenseOp(randn(rng, 3, 3)))])]; hermitian=false)
+    @test KronFreeCircuits._in_double_precision(O64) === O64
 end
 
 @testset "with_shared_scratch" begin

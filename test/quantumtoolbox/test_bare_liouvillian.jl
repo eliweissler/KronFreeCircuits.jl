@@ -1200,3 +1200,282 @@ end
     A = L20.data.op
     @test (@inferred QTExt._apply!(A, w, v, true, false)) === w
 end
+
+# ---- Fix round 2 of the collapse operators. The probe of a hermitian=true flag, single precision, the Hermitian part
+#      of the input in both frames, the caller's operators, and what one application, a solve and a copy guarantee
+#      with operators that are not Hermitian.
+_DEVICES = CUDA.functional() ? (Array, CuArray) : (Array,)
+_handop(dims, terms...; hermitian=false, kw...) =
+    _KF.KronFreeOperator(dims, [_KF.AxisTerm(c, Tuple{Int,_KF.LocalOp}[(a, X isa _KF.LocalOp ? X : _KF.DenseOp(X)) for (a, X) in fs]) for (c, fs...) in terms]; hermitian, kw...)
+_rhs(L, v, t) = (w = similar(v); L.data(w, v, v, P0, t); w)
+_herm(N; seed) = (ρ = test_density(N; seed).data; (ρ + ρ') / 2)
+_antiherm(N, size; seed) = (Z = randn(MersenneTwister(seed), ComplexF64, N, N); Z = (Z - Z') / 2; size * Z / norm(Z))
+
+# An operator far from Hermitian whose anti-Hermitian part is orthogonal to the functional x†(O − O†)y of the probe of
+# the previous round (its two vectors written out here) passed that probe. The block comparison with the adjoint
+# refuses it, and twelve mistakes a caller would make, on the host and the device.
+@testset "bare c_ops: the probe refuses an operator built against the old probe, and natural wrong flags" begin
+    sys = SYSTEMS[1][2]; dims = [6, 6]; N = 36; dr = _BARE_DRIVES(sys); lo = _lower
+    old_entry(::Type{<:Real}, i, j) = sin(1.3i + 2.9j^2) + 0.1j
+    old_entry(::Type{<:Complex}, i, j) = cis(0.7i * (i + j) + 1.1j) * (1 + 0.5sin(1.7i + j))
+    ip(A, B) = real(tr(A' * B))
+    for T in (Float64, ComplexF64)
+        rng = MersenneTwister(5)
+        X = T[old_entry(T, i, j) for i in 1:N, j in 1:2]
+        F = reshape(X[:, 2], 6, 6) * reshape(X[:, 1], 6, 6)'                 # x†(K ⊗ 1)y = tr(K F)
+        if T <: Real
+            K = (R = randn(rng, 6, 6); R - R'); G = (F - F') / 2; K -= ip(G, K) / ip(G, G) * G
+            Hp = Matrix(Symmetric(randn(rng, 6, 6)))
+        else
+            P = (R = randn(rng, ComplexF64, 6, 6); R + R')
+            B1 = (F + F') / 2; B2 = (F - F') / 2im; B2 -= ip(B1, B2) / ip(B1, B1) * B1
+            P -= ip(B1, P) / ip(B1, B1) * B1; P -= ip(B2, P) / ip(B2, B2) * B2
+            K = im * P; Hp = (R = randn(rng, ComplexF64, 6, 6); R + R')
+        end
+        @test norm(K) > 0.5 * norm(Hp) && abs(tr(K * F)) < 1e-12 * norm(K) * norm(F)
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[_handop(dims, (1.0, (1, Hp + K)); hermitian=true)], frame=:lab))
+        @test m isa String && occursin("c_ops[1]", m) && occursin("hermitian=false", m)
+    end
+    rng = MersenneTwister(13)
+    S6 = Matrix(Symmetric(randn(rng, 6, 6))); A6 = (R = randn(rng, 6, 6); R - R'); Cs = (R = randn(rng, ComplexF64, 6, 6); Matrix(R + transpose(R)))
+    E = port_operator(sys, (:phi_1, exp2pin(0.1)))
+    wrong = Any[_handop(dims, (0.2, (1, lo(6))); hermitian=true), _handop(dims, (0.2, (2, lo(6))); hermitian=true),
+                _handop(dims, (0.2, (1, lo(6)), (2, Matrix(lo(6)'))); hermitian=true), _handop(dims, (0.2, (1, lo(6)), (2, lo(6))); hermitian=true),
+                _handop(dims, (1.0, (1, _KF.ShiftOp(6, 1, 1.0))); hermitian=true), _handop(dims, (1.0, (2, _KF.ShiftOp(6, -2, 1.0))); hermitian=true),
+                _handop(dims, (1.0im, (1, S6)); hermitian=true), _handop(dims, (1.0, (1, S6), (2, A6)); hermitian=true), _handop(dims, (1.0, (1, Cs)); hermitian=true),
+                _handop(dims, (1.0, (1, S6)); hermitian=true, constant=0.3im), _handop(dims, (1.0, (1, S6 + 1e-6 * A6)); hermitian=true),
+                _KF.KronFreeOperator(E.dims, E.diag, E.terms, E.buf1, E.buf2, E.on, E.inds, E.blockinds, E.diagterms, true, E.bands, E.sparse, E.gershgorin, E.separable, E.lowerbound)]
+    for O in wrong, on in _DEVICES
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[port_operator(sys, (:phi_2, nport())), (O, 0.5)], on))
+        @test m isa String && occursin("c_ops[2]", m) && occursin("hermitian=false", m)
+    end
+    # Hermitian operators of extreme size take the fast path, and the zero operator and no terms add exactly nothing
+    fine = Any[_handop(dims, (0.0, (1, S6)); hermitian=true), _KF.KronFreeOperator(dims, _KF.AxisTerm[]), _handop(dims, (1e150, (1, S6)); hermitian=true),
+               _handop(dims, (1e-170, (1, S6)); hermitian=true), _handop(dims, (1e-310, (1, S6)); hermitian=true),
+               _handop(dims, (1.0, (1, S6)); hermitian=true, constant=1e15), operator(sys)]
+    @test all(O -> only(drive_liouvillian(sys, dr; basis=:bare, c_ops=[O])[1].data.op.cops) isa QTExt.OperatorCollapse, fine)
+    v = vec(_herm(N; seed=7)); w0 = _rhs(drive_liouvillian(sys, dr; basis=:bare)[1], v, 0.7)
+    @test all(O -> _rhs(drive_liouvillian(sys, dr; basis=:bare, c_ops=[O])[1], v, 0.7) == w0, fine[1:2])
+    # an operator with an entry that is not finite is refused for that reason
+    m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[_handop(dims, (1.0, (1, [S6[1:5, :]; fill(NaN, 1, 6)])); hermitian=true)]))
+    @test m isa String && occursin("c_ops[1]", m) && occursin("not finite", m)
+end
+
+# A single-precision KronFreeOperator is rebuilt in double precision at build, with banded, dense and diagonal factors,
+# real and complex, flag true and false. The probe's tolerance follows the precision the operator was built in, so a
+# Float32 operator Hermitian to its own rounding keeps the fast path, and the same anti-Hermitian part in double
+# precision is refused. A single-precision local matrix M is taken at its value.
+@testset "bare c_ops: single-precision operators" begin
+    sys = SYSTEMS[1][2]; node = sys.root.node; dims = [6, 6]; N = 36; dr = _BARE_DRIVES(sys)
+    rng = MersenneTwister(21); lo = _lower(6)
+    for T in (Float32, ComplexF32)
+        R = real(T)
+        Sd = (X = randn(rng, T, 6, 6); X + X')                                        # Hermitian dense
+        up = T[sqrt(k) / 3 for k in 1:5]
+        cases = [(true, [(R(1), [(1, _KF.BandedOp(6, [-1, 1], [T[0; conj.(up)], T[up; 0]]))])]),                      # Hermitian bands
+                 (true, [(R(0.5), [(2, _KF.DenseOp(Sd))])]),                                                         # Hermitian dense
+                 (true, [(R(0.7), [(1, _KF.DiagonalOp(T.(real.(randn(rng, T, 6)))))])]),                             # Hermitian diagonal
+                 (false, [(R(1), [(1, _KF.BandedOp(6, [1], [T[up; 0]]))])]),                                          # lowering, bands
+                 (false, [(R(1), [(1, _KF.DenseOp(Matrix{T}(lo)))])]),                                               # lowering, dense on axis 1
+                 (false, [(R(1), [(2, _KF.DenseOp(Matrix{T}(randn(rng, T, 6, 6))))])]),                              # dense on the last axis
+                 (false, [(R(0.3), [(1, _KF.DiagonalOp(randn(rng, T, 6))), (2, _KF.DenseOp(Matrix{T}(lo')))])])]     # diagonal ⊗ dense
+        for (h, ts) in cases
+            terms = [_KF.AxisTerm(c, Tuple{Int,_KF.LocalOp}[f for f in fs]) for (c, fs) in ts]
+            O = _KF.KronFreeOperator(dims, terms; constant=R(0), hermitian=h)
+            @test eltype(O) == T
+            C = _kron_ref(dims, terms, 0)
+            for on in _DEVICES, frame in (:lab, :interaction)
+                L, fr = drive_liouvillian(sys, dr; basis=:bare, c_ops=[(O, 0.8)], frame, on)
+                c = only(L.data.op.cops)
+                @test c isa (h ? QTExt.OperatorCollapse : QTExt.GeneralCollapse) && eltype(c.O) == (T <: Real ? Float64 : ComplexF64)
+                ρ = test_density(N; seed=5).data; t = 0.7
+                H = _dense_bare_H(sys, dr, node, t); Ω = frame === :lab ? Float64[] : fr.ω
+                r = frame === :lab ? _lindblad(H, [0.8C], ρ) : _lindblad(H, [0.8C], ρ, Ω, t)
+                @test _cop_close(_rhs(L, on(vec(ρ)), t), vec(r), norm(H) + 0.64norm(C)^2, ρ, Ω)
+            end
+        end
+    end
+    # the tolerance follows the precision: a part of 1e-6 that is not Hermitian passes in single precision, not in double
+    S6 = Matrix(Symmetric(randn(rng, 6, 6))); A6 = (X = randn(rng, 6, 6); X - X')
+    for (T, ok) in ((Float32, true), (Float64, false))
+        O = _handop(dims, (one(T), (1, Matrix{T}(S6 + 1e-6 * A6))); hermitian=true, constant=zero(T))
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[O]))
+        @test ok ? m === nothing : (m isa String && occursin("hermitian=false", m))
+    end
+    # a single-precision local matrix is taken at its value
+    M = _seeded_cop(6, 9)
+    v = vec(test_density(N; seed=5).data)
+    for (a, M32) in ((1, Matrix{Float32}(real(M))), (2, Matrix{ComplexF32}(M)))
+        w32 = _rhs(drive_liouvillian(sys, dr; basis=:bare, c_ops=[a => M32])[1], v, 0.7)
+        w64 = _rhs(drive_liouvillian(sys, dr; basis=:bare, c_ops=[a => Matrix{eltype(M32) <: Real ? Float64 : ComplexF64}(M32)])[1], v, 0.7)
+        @test w32 == w64
+    end
+end
+
+# Building a Liouvillian, applying it and solving with it leave the caller's operators untouched, their scratch
+# included, with every form and both flags.
+@testset "bare c_ops: the caller's operators are not applied" begin
+    sys = SYSTEMS[1][2]; dims = [6, 6]; dr = _BARE_DRIVES(sys)
+    B = (X = randn(MersenneTwister(4), 6, 6); X + X')
+    for on in _DEVICES
+        ops = [_handop(dims, (1.0, (2, B)); hermitian=true, on), _handop(dims, (0.2, (1, _lower(6))); on),
+               port_operator(sys, (:phi_1, nport()); on), port_operator(sys, (:phi_1, exp2pin(0.1)); on),
+               _handop(dims, (1.0, (1, _KF.ShiftOp(6, 1, 1.0))); on), _KF.with_block_capacity(_handop(dims, (1.0, (2, B)); hermitian=true, on), 3)]
+        for O in ops; fill!(O.buf1, 7); fill!(O.buf2, 7); end
+        bufs = [(O.buf1, O.buf2, size(O.buf1)) for O in ops]
+        L = drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[ops[1], (ops[2], 0.3), ops[3], (ops[4], 0.2im), ops[5], ops[6]], on)[1]
+        v = on(vec(_herm(36; seed=3))); _rhs(L, v, 0.7)
+        mesolve(L, Qobj(reshape(v, 36, 36); dims=36), [0.0, 0.05]; progress_bar=Val(false))
+        @test all(((O, (b1, b2, s)),) -> O.buf1 === b1 && O.buf2 === b2 && size(O.buf1) == s && all(==(7), Array(O.buf1)) && all(==(7), Array(O.buf2)), zip(ops, bufs))
+        # an operator stored as global bands applies without scratch and may be kept as it is
+        @test all(C -> all(O -> O.bands !== nothing || (C.O !== O && C.O.buf1 !== O.buf1), ops), L.data.op.cops)
+    end
+end
+
+# The adjoint of the package's own operators, on roots, banded leaves, a joint port and a raw leaf with a real port
+# that is not Hermitian, host and device.
+@testset "bare c_ops: the adjoint of operator(sys, node) and port_operator" begin
+    ops = Any[]
+    for (kind, sys) in SYSTEMS
+        b = kind === :real ? ChargeBasis(15) : PeriodicGrid(32); root = sys.root.node
+        push!(ops, operator(sys, root), port_operator(sys, [(:phi_1, _extra(b)), (:phi_2, _extra(b))]),
+              operator(sys, root.children[1]), port_operator(sys, (:phi_1, _extra(b)), root.children[1]))
+    end
+    zp = materialize(Node([:theta => ChargeBasis(4), :phi => FockBasis(8; phi_zpf=1.5)]; solver=Dense(), keep=lowest(10)), load_spec(fixture("zero_pi.json")), zero_pi_params())
+    ez = port_operator(zp, (:theta, expiphi(1)))
+    @test eltype(ez) == Float64 && !ishermitian(ez)
+    push!(ops, operator(zp), ez)
+    for O in ops, on in _DEVICES
+        Od = _KF._on_storage(O, on); A = Od'; M = dense_operator(_KF._on_storage(O, Array)); s = opnorm(M, 1)
+        X = randn(MersenneTwister(3), eltype(O), size(O, 1), 3)
+        @test eltype(A) == eltype(O) && ishermitian(A) == ishermitian(O) && A.on === on
+        @test norm(Array(A * on(X)) - M' * X) <= 1e-13 * s * norm(X) && norm(Array(A' * on(X)) - M * X) <= 1e-13 * s * norm(X)
+    end
+end
+
+# One application with operators that are not Hermitian. The output of a Hermitian ρ is Hermitian to the bit with
+# zero trace in the 5-argument call, in mul! after update_coefficients! and in the 7-argument call with real α and β of
+# real and complex type, in both frames, host and device, at t = 0.7 and 1e5.
+function _check_general(sys, drives, node, cops; ts=(0.7, 1e5))
+    N = prod(materialized(sys, node).dims); Cs = [_dense_cop(sys, node, c) for c in cops]
+    for on in _DEVICES, frame in (:lab, :interaction)
+        L, fr = drive_liouvillian(sys, drives, node; basis=:bare, c_ops=cops, frame, on)
+        Ω = frame === :lab ? Float64[] : fr.ω
+        for t in ts
+            ρ = _herm(N; seed=7); H = _dense_bare_H(sys, drives, node, t)
+            r = frame === :lab ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, t)
+            s = norm(H) + sum(C -> norm(C)^2, Cs; init=0.0)
+            tol = 1e-12 * s * norm(ρ) * (1 + (isempty(Ω) ? 0.0 : eps() * maximum(abs, Ω) * abs(t) / 1e-13))   # rounding of Ω t
+            v = on(vec(ρ)); W = reshape(Array(_rhs(L, v, t)), N, N)
+            @test norm(W - r) <= tol && W == W' && abs(tr(W)) <= 1e-13 * s * norm(ρ)
+            w2 = similar(v); QuantumToolbox.SciMLOperators.update_coefficients!(L.data, v, P0, t); mul!(w2, L.data, v)
+            @test Array(w2) == vec(W)
+            w0 = _herm(N; seed=8)
+            for (α, β) in ((0.3, -0.7), (0.3 + 0.0im, -0.7 + 0.0im))
+                w7 = on(vec(w0)); L.data(w7, v, v, P0, t, α, β); W7 = reshape(Array(w7), N, N)
+                @test W7 == W7' && norm(W7 - (0.3 * r - 0.7 * w0)) <= tol + 1e-13 * norm(w0)
+            end
+        end
+    end
+end
+@testset "bare c_ops that are not Hermitian: Hermitian output to the bit, zero trace ($kind)" for (kind, sys) in SYSTEMS
+    rng = MersenneTwister(11); dims = [6, 6]; lo = _lower
+    ext2 = port_operator(sys, [(:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))), (:phi_2, nport())])
+    cplx = _handop(dims, (0.1 + 0.2im, (1, randn(rng, ComplexF64, 6, 6))), (0.3, (2, _KF.DiagonalOp(randn(rng, ComplexF64, 6)))); constant=0.2 - 0.1im)
+    shb = _handop(dims, (0.4, (1, _KF.ShiftOp(6, 1, 1.0)), (2, _KF.BandedOp(6, [-1, 0, 2], [randn(rng, 6) for _ in 1:3]))))     # real, bands
+    shc = _handop(dims, (0.4im, (1, _KF.ShiftOp(6, -2, 1.0 + 0.5im))); constant=0.1im)                                          # complex, bands
+    cap8 = _handop(dims, (0.2, (1, lo(6)), (2, randn(rng, 6, 6))); block_capacity=8)
+    @test shb.bands !== nothing && shc.bands !== nothing && cplx.bands === nothing
+    _check_general(sys, _BARE_DRIVES(sys), sys.root.node, Any[ext2, cplx, shb, (shc, 2), cap8, 1 => lo(6), port_operator(sys, (:phi_2, nport()))])
+end
+@testset "bare c_ops that are not Hermitian on a raw leaf" begin
+    zp = materialize(Node([:theta => ChargeBasis(4), :phi => FockBasis(8; phi_zpf=1.5)]; solver=Dense(), keep=lowest(10)), load_spec(fixture("zero_pi.json")), zero_pi_params())
+    dz = materialized(zp, zp.root.node).dims
+    _check_general(zp, [(:theta, nport()) => F0], zp.root.node,
+                   Any[_handop(dz, (0.3, (1, _KF.ShiftOp(dz[1], 1, 1.0)))), (port_operator(zp, (:theta, expiphi(1))), 0.2), (port_operator(zp, (:phi, phiport())), 0.1)]; ts=(0.7,))
+end
+
+# (O, c) for every kind of number, on the fast and on the general path, and the numbers that are refused.
+@testset "bare c_ops: (O, c) for every kind of number" begin
+    sys = SYSTEMS[1][2]; dr = _BARE_DRIVES(sys)
+    n1 = port_operator(sys, (:phi_1, nport())); a1 = _handop([6, 6], (0.2, (1, _lower(6))))
+    sval(c, O) = only(drive_liouvillian(sys, dr; basis=:bare, c_ops=[(O, c)])[1].data.op.cops).s
+    for c in Any[true, false, 0, Int8(-128), typemin(Int), typemax(Int), UInt8(200), big(2)^70, 1 // 3, big"0.1", π, ℯ, Float16(0.1), 1 + 2im,
+                 Complex{Int8}(100, 100), Complex{Bool}(true, true), (1 // 2) + (1 // 3) * im, Complex(big"0.1", big"0.2"), 1e154,
+                 prevfloat(sqrt(floatmax())), 1e-162, 5e-324, -0.0, 0.0im]
+        want = Float64(abs2(Complex{BigFloat}(c)))
+        @test sval(c, n1) === sval(c, a1) && isfinite(sval(c, n1)) && abs(sval(c, n1) - want) <= 4eps(want)
+    end
+    for c in Any[NaN, -Inf, Inf32, Complex(Inf, 0.0), Complex(0.0, NaN), Complex(1e200, 1e200), 1.4e154, nextfloat(sqrt(floatmax())), floatmax(),
+                 3 // 0, BigFloat(2)^600, big(10)^400], O in (n1, a1)
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[n1, (O, c)]))
+        @test m isa String && occursin("c_ops[2]", m) && occursin("not finite", m)
+    end
+end
+
+# A solve at mesolve's default tolerances in the bare interaction frame with operators that are not Hermitian stays
+# Hermitian to the bit with trace one, in fewer than 30000 right-hand sides (18063 on this machine, 73557 on a like
+# case before the Hermitian pairs), on the host and the device.
+@testset "bare interaction frame at default tolerances with operators that are not Hermitian" begin
+    sys = SYSTEMS[1][2]; N = 36; ncall = Ref(0)
+    E = energies(sys); ωd = 2π * (E[2] - E[1])
+    dr = [(:phi_1, nport()) => (p, t) -> (ncall[] += 1; 0.05 * cos(ωd * t)), (:phi_2, nport()) => (p, t) -> 0.02 * sin(3t) + 0.01]
+    cops = Any[_handop([6, 6], (0.1, (1, _lower(6)))), (port_operator(sys, (:phi_1, exp2pin(0.1))), 0.05), (port_operator(sys, (:phi_2, nport())), 0.03)]
+    ρ0 = Qobj(_herm(N; seed=3); dims=N)
+    L, _ = drive_liouvillian(sys, dr; basis=:bare, c_ops=cops)
+    ρ = mesolve(L, ρ0, [0.0, 20.0]; progress_bar=Val(false)).states[end].data
+    @test ρ == ρ' && abs(tr(ρ) - 1) < 1e-12 && minimum(real, eigvals(Hermitian(Matrix(ρ)))) > -1e-3
+    @test ncall[] < 30000
+    if CUDA.functional()
+        Ld, _ = drive_liouvillian(sys, dr; basis=:bare, c_ops=cops, on=CuArray)
+        ρd = Array(mesolve(Ld, Qobj(CuArray(ρ0.data); dims=N), [0.0, 2.0]; progress_bar=Val(false)).states[end].data)
+        @test ρd == ρd' && abs(tr(ρd) - 1) < 1e-12
+    end
+end
+
+# Both frames act on the Hermitian part of their input. An anti-Hermitian input gives exactly zero, L(ρ + δ) = L(ρ) to
+# rounding, and a start state with an anti-Hermitian part δ keeps δ as it is while its Hermitian part follows the
+# Hermitian solve, so δ never reaches the trace (in the lab frame it did, 1.8e-3 in 20 ns from 1e-6). Neither frame is
+# the Liouvillian of an input that is not Hermitian.
+@testset "bare drive_liouvillian on an input that is not Hermitian ($kind)" for (kind, sys) in SYSTEMS
+    N = 36; ρ = _herm(N; seed=7); δ = _antiherm(N, 1e-3; seed=31)
+    cops = Any[2 => 0.2 * _lower(6), port_operator(sys, (:phi_2, nport())), _handop([6, 6], (0.1, (1, _lower(6))))]
+    for cp in (nothing, cops), on in _DEVICES, frame in (:lab, :interaction)
+        L = drive_liouvillian(sys, _BARE_DRIVES(sys); basis=:bare, c_ops=cp, frame, on)[1]
+        ap(X) = reshape(Array(_rhs(L, on(vec(X)), 0.7)), N, N)
+        @test all(iszero, ap(δ))
+        @test norm(ap(ρ + δ) - ap(ρ)) <= 1e-12 * norm(ap(ρ)) && ap(ρ + δ) == ap(ρ + δ)'
+    end
+    kind === :real || return
+    ρ0 = _herm(N; seed=3); δ = _antiherm(N, 1e-6; seed=5)
+    for frame in (:lab, :interaction)
+        L = drive_liouvillian(sys, _BARE_DRIVES(sys); basis=:bare, c_ops=cops, frame)[1]
+        ρδ = mesolve(L, Qobj(ρ0 + δ; dims=N), [0.0, 2.0]; progress_bar=Val(false)).states[end].data
+        ρh = mesolve(L, Qobj(ρ0; dims=N), [0.0, 2.0]; progress_bar=Val(false)).states[end].data
+        @test isapprox((ρδ - ρδ') / 2, δ; rtol=1e-6) && norm((ρδ + ρδ') / 2 - ρh) <= 1e-9 && abs(real(tr(ρδ)) - 1) < 1e-12
+    end
+end
+
+# Copies, aliasing and ensembles with operators that are not Hermitian. A deepcopy gives the same bits and keeps O and
+# O† on one scratch inside the copy, apart from the original. The output may alias the input. mesolve_map of four
+# starts equals the single solves to the bit.
+@testset "bare c_ops that are not Hermitian: copies, aliasing, mesolve_map ($frame on $on)" for frame in (:lab, :interaction), on in _DEVICES
+    sys = SYSTEMS[1][2]; N = 36; ρ = _herm(N; seed=7)
+    cops = Any[_handop([6, 6], (0.1, (1, _lower(6)), (2, Matrix(_lower(6)')))), (port_operator(sys, (:phi_1, exp2pin(0.1))), 0.3 + 0.1im), 2 => 0.2 * _lower(6), port_operator(sys, (:phi_2, nport()))]
+    L = drive_liouvillian(sys, _BARE_DRIVES(sys); basis=:bare, c_ops=cops, frame, on)[1]
+    L2 = deepcopy(L); v = on(vec(ρ))
+    w1 = Array(_rhs(L, v, 0.7))
+    @test w1 == Array(_rhs(L2, v, 0.7)) == Array(_rhs(L, v, 0.7))
+    c1 = L.data.op.cops[1]; c2 = L2.data.op.cops[1]
+    @test c2 isa QTExt.GeneralCollapse && c2.O.buf1 === c2.Oa.buf1 && c2.O.buf1 !== c1.O.buf1
+    va = on(vec(ρ)); L.data(va, va, va, P0, 0.7)
+    @test Array(va) == w1
+    v7 = on(vec(ρ)); L.data(v7, v7, v7, P0, 0.7, 0.3, -0.7); w7 = on(vec(ρ)); L.data(w7, v, v, P0, 0.7, 0.3, -0.7)
+    @test Array(v7) == Array(w7)
+    if on === Array
+        tl = [0.0, 0.2]; ρs = [Qobj(_herm(N; seed=k); dims=N) for k in 1:4]
+        single = [mesolve(L, r, tl; progress_bar=Val(false)).states[end].data for r in ρs]
+        m = mesolve_map(L, ρs, tl; progress_bar=Val(false))
+        @test all(k -> m[k].states[end].data == single[k], 1:4)
+    end
+end
