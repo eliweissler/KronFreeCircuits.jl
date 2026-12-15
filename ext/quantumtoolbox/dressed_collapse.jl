@@ -35,13 +35,16 @@ mutable struct DressedCollapse{T<:DressedLiouvillian,V,M}
     Mb::M                # ½ Σ_k L_k ρr L_k† − ½ K ρr
 end
 
-function _apply!(C::DressedCollapse, w, v, p, t, α, β)
+_update!(C::DressedCollapse, p, t) = (_update!(C.tables, p, t); C)
+
+function _apply!(C::DressedCollapse, w, v, α, β)
     n = length(C.Ω)
+    t = C.tables.t
     ρ = reshape(v, n, n); W = reshape(w, n, n)
     backend = get_backend(C.ρr)
     _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n))
     _collapse_sync(backend)
-    _apply!(C.tables, w, v, p, t, α, β)                    # reads v before it writes w, as before
+    _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, as before
     mul!(C.Mb, C.K, C.ρr, -0.5, false)
     for L in C.Ls
         mul!(C.A, L, C.ρr)
@@ -51,9 +54,6 @@ function _apply!(C::DressedCollapse, w, v, p, t, α, β)
     _collapse_sync(backend)
     return w
 end
-(C::DressedCollapse)(w, v, u, p, t) = _apply!(C, w, v, p, t, true, false)
-(C::DressedCollapse)(w, v, u, p, t, α, β) = _apply!(C, w, v, p, t, α, β)
-(C::DressedCollapse)(v, u, p, t) = _apply!(C, similar(v, ComplexF64), v, p, t, true, false)
 
 # The general operators of `c_ops` as complex n×n host matrices. `nothing` and an empty collection give none.
 function _dressed_cops(c_ops, n::Int)

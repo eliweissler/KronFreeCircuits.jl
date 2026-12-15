@@ -25,6 +25,15 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple}
     yc::M                # a complex operator applied to ρr (0×0 when every operator is real)
     xr::RM               # [Re ρr | Im ρr] (0×0 when every operator is complex)
     yr::RM               # a real operator applied to xr
+    c::Vector{Float64}   # f_k at the last update
+    names::Vector{String}    # the drives' keys, for errors
+    t::Float64           # the time of the last update
+end
+
+function _update!(L::BareLiouvillian, p, t)
+    L.t = t
+    _coefficients!(L.c, L.fs, p, t, 1, L.names)
+    return L
 end
 
 # Z = c O ρr (overwrite) or Z + c O ρr, through the packed block for a real O.
@@ -39,34 +48,31 @@ function _bare_term!(L::BareLiouvillian, O::KronFreeOperator, c, overwrite::Bool
     return L.Z
 end
 
-# Z += −2πi f_k(p, t) O_k ρr for each drive, by recursion so every call is concretely typed. A zero coefficient skips
-# its apply.
-_bare_drives!(L, ::Tuple{}, ::Tuple{}, p, t) = L.Z
-function _bare_drives!(L, ops::Tuple, fs::Tuple, p, t)
-    f = Float64(first(fs)(p, t))
+# Z += −2πi f_k O_k ρr for each drive, by recursion so every call is concretely typed. A zero coefficient skips its
+# apply.
+_bare_drives!(L, ::Tuple{}, k) = L.Z
+function _bare_drives!(L, ops::Tuple, k)
+    f = L.c[k]
     iszero(f) || _bare_term!(L, first(ops), -2π * im * f, false)
-    return _bare_drives!(L, Base.tail(ops), Base.tail(fs), p, t)
+    return _bare_drives!(L, Base.tail(ops), k + 1)
 end
 
 # Z = −i H(t) ρr, E₀ left out (it cancels in Z + Z†).
-function _bare_commutator!(L::BareLiouvillian, p, t)
+function _bare_commutator!(L::BareLiouvillian)
     _bare_term!(L, L.H0, -2π * im, true)
-    return _bare_drives!(L, L.ops, L.fs, p, t)
+    return _bare_drives!(L, L.ops, 1)
 end
 
-function _apply!(L::BareLiouvillian, w, v, p, t, α, β)
+function _apply!(L::BareLiouvillian, w, v, α, β)
     N = length(L.Ω)
     ρ = reshape(v, N, N); W = reshape(w, N, N)
-    KronFreeCircuits._bare_density_in!(L.ph, L.ρr, L.xr, ρ, L.Ω, t, L.interaction, L.pack)
-    _bare_commutator!(L, p, t)
+    KronFreeCircuits._bare_density_in!(L.ph, L.ρr, L.xr, ρ, L.Ω, L.t, L.interaction, L.pack)
+    _bare_commutator!(L)
     # collapse operators on ρr add to Z here
     KronFreeCircuits._bare_density_out!(W, L.Z, ρ, L.ph, L.Ω, L.interaction, α, β)
     # terms on the rotating-frame density ρ add to W here
     return w
 end
-(L::BareLiouvillian)(w, v, u, p, t) = _apply!(L, w, v, p, t, true, false)
-(L::BareLiouvillian)(w, v, u, p, t, α, β) = _apply!(L, w, v, p, t, α, β)
-(L::BareLiouvillian)(v, u, p, t) = _apply!(L, similar(v, ComplexF64), v, p, t, true, false)
 
 # `O` with scratch of its own for a block of m columns. An operator stored as global bands applies without scratch and
 # is returned as is.
@@ -100,7 +106,7 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     xr = similar(Ωd, Float64, pack ? N : 0, pack ? 2N : 0)
     A = BareLiouvillian(Ωd, frame === :interaction, H, ops, Tuple(f for (_, f) in drives), pack,
                         fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
-                        xr, similar(xr))
+                        xr, similar(xr), zeros(length(drives)), String[string(k) for (k, _) in drives], 0.0)
     F = _function_operator(A, N^2, on, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true)
 end

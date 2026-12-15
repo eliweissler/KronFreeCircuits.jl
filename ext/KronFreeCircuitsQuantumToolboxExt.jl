@@ -89,18 +89,69 @@ function _apply!(A::KronFreeApply, w, v, α, β)
     end
     return w
 end
-(A::KronFreeApply)(w, v, u, p, t) = _apply!(A, w, v, true, false)
-(A::KronFreeApply)(w, v, u, p, t, α, β) = _apply!(A, w, v, α, β)
-(A::KronFreeApply)(v, u, p, t) = _apply!(A, similar(v, ComplexF64), v, true, false)    # complex even for a real v
+_update!(A::KronFreeApply, p, t) = A                          # no coefficients
 
-# A FunctionOperator over the callable `f` on a product basis of dimension N: on an N-vector (`batch = false`) or on
-# N×m blocks of any m (`batch = true`). `u = proto` is required: without it SciMLOperators fails in
-# `update_coefficients!` ("cannot convert a value to nothing").
-function _function_operator(f, N::Int, on, batch::Bool; hermitian::Bool, constant::Bool=true)
-    proto = adapt(on, batch ? zeros(ComplexF64, N, 1) : zeros(ComplexF64, N))
-    return SMO.FunctionOperator(f, proto, proto; u=proto, p=QuantumToolbox.NullParameters(), batch=batch, T=ComplexF64,
-                                islinear=true, isconstant=constant, has_mul5=true, ishermitian=hermitian)
+# ---- the SciMLOperator around each callable of this extension (KronFreeApply, InteractionApply, DressedLiouvillian,
+# DressedCollapse, BareLiouvillian). The solver hands its parameters to `update_coefficients!`, where `_update!`
+# evaluates the coefficients f_k(p, t) and keeps them with t in the callable, so `p` may be of any type and is never
+# stored. A `FunctionOperator` stores `p` in a field typed at construction and rejects any other `params`, those of
+# `sesolve_map` and `mesolve_map` included. The apply `_apply!(A, w, v, α, β)` then reads the kept values.
+struct KronFreeSciMLOperator{A} <: SMO.AbstractSciMLOperator{ComplexF64}
+    op::A
+    N::Int
+    batch::Bool          # acts on N×m blocks (and N-vectors), else on N-vectors only
+    hermitian::Bool
+    constant::Bool
 end
+
+Base.size(L::KronFreeSciMLOperator) = (L.N, L.N)
+SMO.getops(::KronFreeSciMLOperator) = ()
+SMO.isconstant(L::KronFreeSciMLOperator) = L.constant
+SMO.islinear(::KronFreeSciMLOperator) = true
+SMO.isconvertible(::KronFreeSciMLOperator) = false
+SMO.has_adjoint(::KronFreeSciMLOperator) = false
+LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
+
+function SMO.update_coefficients!(L::KronFreeSciMLOperator, u, p, t; kwargs...)
+    _update!(L.op, p, t)
+    return nothing
+end
+# The callable holds the buffers, so the out-of-place update is the in-place one.
+SMO.update_coefficients(L::KronFreeSciMLOperator, u, p, t; kwargs...) = (_update!(L.op, p, t); L)
+
+# The shapes a FunctionOperator of the same `batch` accepts.
+function _check_shapes(L::KronFreeSciMLOperator, w, v)
+    N = L.N
+    if L.batch
+        size(v, 1) == N && size(w, 1) == N && size(v, 2) == size(w, 2) ||
+            throw(DimensionMismatch("this operator acts on blocks of $N rows, got input $(size(v)) and output $(size(w))"))
+    else
+        size(v) == (N,) && size(w) == (N,) ||
+            throw(DimensionMismatch("this operator acts on vectors of length $N, got input $(size(v)) and output $(size(w))"))
+    end
+    return nothing
+end
+
+function LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat, α, β)
+    _check_shapes(L, w, v)
+    return _apply!(L.op, w, v, α, β)
+end
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
+Base.:*(L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), L, v)     # complex for a real v
+
+# The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed. `names`
+# (the drives' keys) is given where the coefficients must be real.
+_coefficients!(c, ::Tuple{}, p, t, k, names) = c
+function _coefficients!(c, fs::Tuple, p, t, k, names)
+    x = first(fs)(p, t)
+    c[k] = x
+    return _coefficients!(c, Base.tail(fs), p, t, k + 1, names)
+end
+
+# A FunctionOperator-like operator over the callable `f` on a product basis of dimension N: on an N-vector
+# (`batch = false`) or on N×m blocks of any m (`batch = true`). `on` is where the states live (kept for the callers).
+_function_operator(f, N::Int, on, batch::Bool; hermitian::Bool, constant::Bool=true) =
+    KronFreeSciMLOperator(f, N, batch, hermitian, constant)
 
 _bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
 
@@ -225,15 +276,24 @@ mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
     fs::F                # f_k(p, t)
     X::M                 # ph .* V
     acc::M               # the bracket applied to X
+    c::Vector{ComplexF64}    # f_k at the last update
+    t::Float64               # the time of the last update
 end
 
-_add_drives!(acc, X, ::Tuple{}, ::Tuple{}, p, t) = acc
-function _add_drives!(acc, X, ops::Tuple, fs::Tuple, p, t)
-    _apply!(first(ops), acc, X, ComplexF64(first(fs)(p, t)), true)
-    return _add_drives!(acc, X, Base.tail(ops), Base.tail(fs), p, t)
+function _update!(A::InteractionApply, p, t)
+    A.t = t
+    _coefficients!(A.c, A.fs, p, t, 1, nothing)
+    return A
 end
 
-function _apply!(A::InteractionApply, w, v, p, t, α, β)
+_add_drives!(acc, X, ::Tuple{}, c, k) = acc
+function _add_drives!(acc, X, ops::Tuple, c, k)
+    _apply!(first(ops), acc, X, c[k], true)
+    return _add_drives!(acc, X, Base.tail(ops), c, k + 1)
+end
+
+function _apply!(A::InteractionApply, w, v, α, β)
+    t = A.t
     N = length(A.Ω)
     V = reshape(v, N, :); W = reshape(w, N, :)
     m = size(V, 2)
@@ -244,7 +304,7 @@ function _apply!(A::InteractionApply, w, v, p, t, α, β)
     A.X .= A.ph .* V
     _apply!(A.H0, A.acc, A.X, true, false)
     A.acc .-= A.Ω .* A.X
-    _add_drives!(A.acc, A.X, A.ops, A.fs, p, t)
+    _add_drives!(A.acc, A.X, A.ops, A.c, 1)
     if iszero(β)
         W .= α .* conj.(A.ph) .* A.acc
     else
@@ -252,9 +312,6 @@ function _apply!(A::InteractionApply, w, v, p, t, α, β)
     end
     return w
 end
-(A::InteractionApply)(w, v, u, p, t) = _apply!(A, w, v, p, t, true, false)
-(A::InteractionApply)(w, v, u, p, t, α, β) = _apply!(A, w, v, p, t, α, β)
-(A::InteractionApply)(v, u, p, t) = _apply!(A, similar(v, ComplexF64), v, p, t, true, false)
 
 # Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k (D† V)], so a call costs
 # one product per drive and O(n m) phases, never the O(n²) rebuild of H_I(t). The real ports share one real product
@@ -362,7 +419,7 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
     Ωd = adapt(on, Ω)
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply
     A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E[1]), ops, Tuple(f for (_, f) in drives),
-                         X0, similar(X0))
+                         X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
     F = _function_operator(A, N, on, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
     return _bare_qobjevo(F, N), Frame(Ω)
 end
@@ -392,14 +449,23 @@ mutable struct DressedLiouvillian{V,C,M,RM,RV,O<:Tuple,F<:Tuple}
     yr::RM               # the real ports applied to xr
     pop::RV              # diag ρ
     gain::RV             # rates · pop
+    c::Vector{Float64}   # f_k at the last update
+    names::Vector{String}    # the drives' keys, for errors
+    t::Float64           # the time of the last update
+end
+
+function _update!(L::DressedLiouvillian, p, t)
+    L.t = t
+    _coefficients!(L.c, L.fs, p, t, 1, L.names)
+    return L
 end
 
 # yr = Σ f_k P_k xr over the real ports and Yc = Σ f_k P_k ρr over the complex ones, by recursion (concretely typed);
 # the first port of each kind overwrites. Returns whether any real port wrote yr.
-_liouvillian_drives!(L, ::Tuple{}, ::Tuple{}, p, t, r::Bool, c::Bool) = r
-function _liouvillian_drives!(L, ops::Tuple, fs::Tuple, p, t, r::Bool, c::Bool)
+_liouvillian_drives!(L, ::Tuple{}, k, r::Bool, c::Bool) = r
+function _liouvillian_drives!(L, ops::Tuple, k, r::Bool, c::Bool)
     P = first(ops)
-    a = Float64(first(fs)(p, t))
+    a = L.c[k]
     if eltype(P) <: Real
         mul!(L.yr, P, L.xr, a, r)
         r = true
@@ -407,22 +473,20 @@ function _liouvillian_drives!(L, ops::Tuple, fs::Tuple, p, t, r::Bool, c::Bool)
         mul!(L.Yc, P, L.ρr, a, c)
         c = true
     end
-    return _liouvillian_drives!(L, Base.tail(ops), Base.tail(fs), p, t, r, c)
+    return _liouvillian_drives!(L, Base.tail(ops), k + 1, r, c)
 end
 
-function _apply!(L::DressedLiouvillian, w, v, p, t, α, β)
+function _apply!(L::DressedLiouvillian, w, v, α, β)
     n = length(L.Ω)
+    t = L.t
     ρ = reshape(v, n, n); W = reshape(w, n, n)
     KronFreeCircuits._density_prep!(L.ph, L.pop, ρ, L.Ω, t, L.interaction)
     KronFreeCircuits._density_pack!(L.xr, L.ρr, ρ, L.ph, L.interaction, L.hasc)
-    _liouvillian_drives!(L, L.ops, L.fs, p, t, false, false) || fill!(L.yr, 0)
+    _liouvillian_drives!(L, L.ops, 1, false, false) || fill!(L.yr, 0)
     mul!(L.gain, L.rates, L.pop)
     KronFreeCircuits._density_rhs!(W, ρ, L.yr, L.Yc, L.damp, L.ph, L.Ω, L.gain, L.interaction, L.hasc, α, β)
     return w
 end
-(L::DressedLiouvillian)(w, v, u, p, t) = _apply!(L, w, v, p, t, true, false)
-(L::DressedLiouvillian)(w, v, u, p, t, α, β) = _apply!(L, w, v, p, t, α, β)
-(L::DressedLiouvillian)(v, u, p, t) = _apply!(L, similar(v, ComplexF64), v, p, t, true, false)
 
 # Whether `P`, 2π times the port `k` on the `n` lowest kept states, is Hermitian. The tolerance is relative to the port
 # on all kept states of the node, so a block that is tiny at small n (rounding of the size of the whole port) passes.
@@ -480,7 +544,8 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     ph = fill!(similar(Ωd, ComplexF64), 1)
     A = DressedLiouvillian(Ωd, frame === :interaction, ops, Tuple(f for (_, f) in drives), hasc, adapt(on, damp), Rd,
                            ph, similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
-                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd))
+                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)),
+                           String[string(k) for (k, _) in drives], 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
     F = _function_operator(B, n^2, on, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true)
@@ -492,6 +557,15 @@ include("quantumtoolbox/bare_liouvillian.jl")
 function _liouville_dims(n::Int)
     S = QuantumToolbox.LiouvilleSpace(QuantumToolbox.Dimensions(QuantumToolbox.Space(n), QuantumToolbox.Space(n)))
     return QuantumToolbox.Dimensions(S, S)
+end
+
+# The callables as functions of (w, v, u, p, t[, α, β]) and (v, u, p, t), as SciMLOperators calls an operator.
+for T in (:KronFreeApply, :InteractionApply, :DressedLiouvillian, :DressedCollapse, :BareLiouvillian)
+    @eval begin
+        (A::$T)(w, v, u, p, t) = (_update!(A, p, t); _apply!(A, w, v, true, false))
+        (A::$T)(w, v, u, p, t, α, β) = (_update!(A, p, t); _apply!(A, w, v, α, β))
+        (A::$T)(v, u, p, t) = (_update!(A, p, t); _apply!(A, similar(v, ComplexF64), v, true, false))
+    end
 end
 
 end # module
