@@ -1,7 +1,8 @@
 module KronFreeCircuitsQuantumToolboxExt
 
 # QuantumToolbox objects from a materialized System (conventions in src/quantumtoolbox.jl). Dressed objects are plain
-# `Qobj`s; bare-basis ones are SciMLOperators `FunctionOperator`s over the `KronFreeOperator`, inside a `QobjEvo`.
+# `Qobj`s; bare-basis ones and the Liouvillians are `KronFreeSciMLOperator`s over a matrix-free callable (a
+# `KronFreeOperator` apply and its drives), inside a `QobjEvo`.
 
 using LinearAlgebra
 using QuantumToolbox
@@ -109,15 +110,26 @@ SMO.getops(::KronFreeSciMLOperator) = ()
 SMO.isconstant(L::KronFreeSciMLOperator) = L.constant
 SMO.islinear(::KronFreeSciMLOperator) = true
 SMO.isconvertible(::KronFreeSciMLOperator) = false
-SMO.has_adjoint(::KronFreeSciMLOperator) = false
+SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian
 LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
+Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : SMO.AdjointOperator(L)
 
 function SMO.update_coefficients!(L::KronFreeSciMLOperator, u, p, t; kwargs...)
     _update!(L.op, p, t)
     return nothing
 end
-# The callable holds the buffers, so the out-of-place update is the in-place one.
-SMO.update_coefficients(L::KronFreeSciMLOperator, u, p, t; kwargs...) = (_update!(L.op, p, t); L)
+# The out-of-place update leaves `L` as it was. The new operator holds a shallow copy of the callable with coefficients
+# and time of its own, and shares the buffers (scratch of one apply) with `L`.
+function SMO.update_coefficients(L::KronFreeSciMLOperator, u, p, t; kwargs...)
+    op = _own_coefficients(L.op)
+    _update!(op, p, t)
+    return KronFreeSciMLOperator(op, L.N, L.batch, L.hermitian, L.constant)
+end
+
+# A copy of the callable `A` that shares every field but the kept coefficients `c` (and the time, a plain field).
+_shallow(A::T) where {T} = T(ntuple(i -> getfield(A, i), Val(fieldcount(T)))...)
+_own_coefficients(A) = (B = _shallow(A); B.c = copy(A.c); B)
+_own_coefficients(A::KronFreeApply) = A                                # no coefficients
 
 # The shapes a FunctionOperator of the same `batch` accepts.
 function _check_shapes(L::KronFreeSciMLOperator, w, v)
@@ -138,6 +150,12 @@ function LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::Ab
 end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
 Base.:*(L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), L, v)     # complex for a real v
+Base.copy(L::KronFreeSciMLOperator) = deepcopy(L)
+
+function Base.show(io::IO, L::KronFreeSciMLOperator)
+    print(io, "KronFreeSciMLOperator(", nameof(typeof(L.op)), ", ", L.N, "×", L.N, L.batch ? ", batch" : "", ")")
+end
+Base.show(io::IO, ::MIME"text/plain", L::KronFreeSciMLOperator) = show(io, L)
 
 # The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed. `names`
 # (the drives' keys) is given where the coefficients must be real.
@@ -152,9 +170,9 @@ end
     throw(ArgumentError("the coefficient of drive $k, $name, returned $(repr(x)) of type $(typeof(x)). The coefficients " *
                         "of drive_liouvillian must be real"))
 
-# A FunctionOperator-like operator over the callable `f` on a product basis of dimension N: on an N-vector
-# (`batch = false`) or on N×m blocks of any m (`batch = true`). `on` is where the states live (kept for the callers).
-_function_operator(f, N::Int, on, batch::Bool; hermitian::Bool, constant::Bool=true) =
+# The operator over the callable `f` on a basis of dimension N: on an N-vector (`batch = false`) or on N×m blocks of
+# any m (`batch = true`).
+_scimlop(f, N::Int, batch::Bool; hermitian::Bool, constant::Bool=true) =
     KronFreeSciMLOperator(f, N, batch, hermitian, constant)
 
 _bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
@@ -168,7 +186,7 @@ function qt_hamiltonian(sys::System, node::Node=sys.root.node; basis::Symbol=:dr
     basis === :dressed && return Qobj(2π * Diagonal(E[1:n] .- E[1]); type=Operator(), dims=n)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    return _bare_qobjevo(_function_operator(KronFreeApply(H, 2π, E[1]), N, on, batch; hermitian=true), N)
+    return _bare_qobjevo(_scimlop(KronFreeApply(H, 2π, E[1]), N, batch; hermitian=true), N)
 end
 
 function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array,
@@ -177,7 +195,7 @@ function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Sy
     basis === :dressed && return Qobj(_dressed_port(sys, key, node, n); type=Operator(), dims=n)
     O = port_operator(sys, key, node; on)
     N = size(O, 1)
-    return _bare_qobjevo(_function_operator(KronFreeApply(O, 1.0, 0.0), N, on, batch; hermitian=ishermitian(O)), N)
+    return _bare_qobjevo(_scimlop(KronFreeApply(O, 1.0, 0.0), N, batch; hermitian=ishermitian(O)), N)
 end
 
 # The index of `label` in the requested basis (1-based), with errors naming the label.
@@ -255,10 +273,10 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     E = energies(sys, node)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    L = _function_operator(KronFreeApply(H, 2π, E[1]), N, on, batch; hermitian=true)
+    L = _scimlop(KronFreeApply(H, 2π, E[1]), N, batch; hermitian=true)
     for (k, f) in drives
         Ok = port_operator(sys, k, node; on)
-        L = L + _coefficient(f) * _function_operator(KronFreeApply(Ok, 2π, 0.0), N, on, batch; hermitian=ishermitian(Ok))
+        L = L + _coefficient(f) * _scimlop(KronFreeApply(Ok, 2π, 0.0), N, batch; hermitian=ishermitian(Ok))
     end
     return _bare_qobjevo(L, N), Frame(nothing)
 end
@@ -269,7 +287,7 @@ include("quantumtoolbox/bare_frame.jl")
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
 # Dressed: Ω is the diagonal of 2π(H0 − E₀). Bare: Ω is the frame of the individual subsystems (bare_frame.jl).
 # Dressed: H0 is diagonal and drops out; H_I(t) is a dense matrix refilled at each t (a MatrixOperator, so it takes a
-# ket or a block). Bare: a FunctionOperator; the phase vector is formed once per call, buffers follow the block
+# ket or a block). Bare: a KronFreeSciMLOperator; the phase vector is formed once per call, buffers follow the block
 # width. The drives are tuples (operators of different element types, one closure type per coefficient), applied by
 # recursion so the loop is unrolled and every call is concretely typed.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
@@ -350,9 +368,7 @@ LinearAlgebra.ishermitian(L::DressedInteraction) = false     # f_k(t) may be com
 
 function SMO.update_coefficients!(L::DressedInteraction, u, p, t; kwargs...)
     L.ph .= cis.(L.Ω .* t)
-    for (k, f) in enumerate(L.fs)
-        L.c[k] = ComplexF64(f(p, t))
-    end
+    _coefficients!(L.c, L.fs, p, t, 1, nothing)
     return nothing
 end
 function SMO.update_coefficients(L::DressedInteraction, u, p, t; kwargs...)
@@ -406,6 +422,38 @@ end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(w, L, v, true, false)
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β) = _dressed_apply!(w, L, v, α, β)
 Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(similar(v, ComplexF64), L, v, true, false)
+Base.copy(L::DressedInteraction) = deepcopy(L)
+
+# transpose(H_I) = D† (Σ_k f_k 2π P_kᵀ) D and conj(H_I) = D† (Σ_k conj(f_k) 2π conj(P_k)) D, so each is a
+# DressedInteraction of −Ω with the ports transposed (or conjugated, with conjugated coefficients). Both start from the
+# values of the last update of `L` and update on their own after that.
+struct ConjugateCoefficient{F}
+    f::F
+end
+(g::ConjugateCoefficient)(p, t) = conj(g.f(p, t))
+
+function _mirrored(L::DressedInteraction, ops::Tuple, fs::Tuple, c)
+    M = DressedInteraction(-L.Ω, ops, fs)
+    M.c .= c
+    M.ph .= conj.(L.ph)
+    return M
+end
+Base.transpose(L::DressedInteraction) = _mirrored(L, map(permutedims, L.ops), L.fs, L.c)
+Base.conj(L::DressedInteraction) = _mirrored(L, map(conj, L.ops), map(ConjugateCoefficient, L.fs), conj.(L.c))
+
+Base.show(io::IO, L::DressedInteraction) = print(io, "DressedInteraction(", size(L, 1), "×", size(L, 2), ")")
+Base.show(io::IO, ::MIME"text/plain", L::DressedInteraction) = show(io, L)
+
+# Neither operator has an inverse. Without these methods SciMLOperators' fallbacks call each other until the stack
+# overflows.
+@noinline _no_inverse(L) = throw(ArgumentError("$L is matrix free and has no inverse, so it cannot divide"))
+for T in (:KronFreeSciMLOperator, :DressedInteraction)
+    @eval begin
+        Base.:\(L::$T, ::AbstractVecOrMat) = _no_inverse(L)
+        LinearAlgebra.ldiv!(L::$T, ::AbstractVecOrMat) = _no_inverse(L)
+        LinearAlgebra.ldiv!(::AbstractVecOrMat, L::$T, ::AbstractVecOrMat) = _no_inverse(L)
+    end
+end
 
 function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol, n::Int, on, batch::Bool)
     E = energies(sys, node)
@@ -424,7 +472,7 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply
     A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E[1]), ops, Tuple(f for (_, f) in drives),
                          X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
-    F = _function_operator(A, N, on, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
+    F = _scimlop(A, N, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
     return _bare_qobjevo(F, N), Frame(Ω)
 end
 
@@ -551,7 +599,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
                            similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)),
                            String[string(k) for (k, _) in drives], 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
-    F = _function_operator(B, n^2, on, false; hermitian=false, constant=false)
+    F = _scimlop(B, n^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true)
 end
 

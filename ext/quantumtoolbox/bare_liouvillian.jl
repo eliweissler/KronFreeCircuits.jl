@@ -107,6 +107,6 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     A = BareLiouvillian(Ωd, frame === :interaction, H, ops, Tuple(f for (_, f) in drives), pack,
                         fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
                         xr, similar(xr), zeros(length(drives)), String[string(k) for (k, _) in drives], 0.0)
-    F = _function_operator(A, N^2, on, false; hermitian=false, constant=false)
+    F = _scimlop(A, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true)
 end
