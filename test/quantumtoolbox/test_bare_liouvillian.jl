@@ -152,6 +152,23 @@ end
     @test_throws DimensionMismatch to_lab(fr, test_density(10), 0.3)
 end
 
+# A coefficient that is not a real number is named in an ArgumentError, in both bases and both frames, also from inside
+# a solve. The check is on the type, so a complex value with a zero imaginary part is refused too.
+@testset "drive_liouvillian coefficients that are not real ($kind)" for (kind, sys) in SYSTEMS
+    k2 = (:phi_2, nport())
+    fc = (p, t) -> 0.02 * cis(0.7t)
+    ft = (p, t) -> "0.02"
+    ρ = test_density(36); v = vec(ρ.data); w = similar(v)
+    for (basis, n) in ((:bare, nothing), (:dressed, 36)), frame in (:lab, :interaction), (f, t) in ((fc, 0.7), (fc, 0.0), (ft, 0.7))
+        L, _ = drive_liouvillian(sys, [(:phi_1, nport()) => F0, k2 => f]; basis, n, frame)
+        e = try L.data(w, v, v, P0, t); nothing catch err; err end
+        @test e isa ArgumentError && occursin("drive 2", e.msg) && occursin("phi_2", e.msg) && occursin("must be real", e.msg)
+    end
+    L, _ = drive_liouvillian(sys, [k2 => fc]; basis=:bare)
+    e = try mesolve(L, ρ, [0.0, 0.1]; progress_bar=Val(false)); nothing catch err; err end
+    @test e isa ArgumentError && occursin("drive 1", e.msg)
+end
+
 @testset "bare drive_liouvillian on the GPU ($kind)" for (kind, sys) in SYSTEMS
     if !CUDA.functional()
         @test_skip "no functional CUDA device"

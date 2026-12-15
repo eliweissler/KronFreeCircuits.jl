@@ -144,9 +144,13 @@ Base.:*(L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(similar(v, Complex
 _coefficients!(c, ::Tuple{}, p, t, k, names) = c
 function _coefficients!(c, fs::Tuple, p, t, k, names)
     x = first(fs)(p, t)
+    names === nothing || x isa Real || _not_real(k, names[k], x)
     c[k] = x
     return _coefficients!(c, Base.tail(fs), p, t, k + 1, names)
 end
+@noinline _not_real(k, name, x) =
+    throw(ArgumentError("the coefficient of drive $k, $name, returned $(repr(x)) of type $(typeof(x)). The coefficients " *
+                        "of drive_liouvillian must be real"))
 
 # A FunctionOperator-like operator over the callable `f` on a product basis of dimension N: on an N-vector
 # (`batch = false`) or on N×m blocks of any m (`batch = true`). `on` is where the states live (kept for the callers).
