@@ -407,14 +407,11 @@ end
 function _apply!(L::DressedLiouvillian, w, v, p, t, α, β)
     n = length(L.Ω)
     ρ = reshape(v, n, n); W = reshape(w, n, n)
-    L.interaction && (L.ph .= cis.(L.Ω .* t))
+    KronFreeCircuits._density_prep!(L.ph, L.pop, ρ, L.Ω, t, L.interaction)
     KronFreeCircuits._density_pack!(L.xr, L.ρr, ρ, L.ph, L.interaction, L.hasc)
     _liouvillian_drives!(L, L.ops, L.fs, p, t, false, false) || fill!(L.yr, 0)
-    KronFreeCircuits._density_rhs!(W, ρ, L.yr, L.Yc, L.damp, L.ph, L.Ω, L.interaction, L.hasc, α, β)
-    dg = diagind(ρ)
-    L.pop .= real.(view(vec(ρ), dg))
     mul!(L.gain, L.rates, L.pop)
-    view(vec(W), dg) .+= α .* L.gain
+    KronFreeCircuits._density_rhs!(W, ρ, L.yr, L.Yc, L.damp, L.ph, L.Ω, L.gain, L.interaction, L.hasc, α, β)
     return w
 end
 (L::DressedLiouvillian)(w, v, u, p, t) = _apply!(L, w, v, p, t, true, false)
