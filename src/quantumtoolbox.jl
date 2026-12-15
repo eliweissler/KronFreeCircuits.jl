@@ -118,7 +118,7 @@ function drive_hamiltonian end
 
 The Lindblad master equation of `node` for `mesolve(L, ρ0, tlist)`. With `basis = :dressed` (the default) it is the
 secular model on the `n` lowest kept dressed states. With `basis = :bare` it is the equation on `node`'s product basis
-of its children's kept states, N states applied matrix free by the node's `KronFreeOperator`, so far without noise.
+of its children's kept states, N states applied matrix free by the node's `KronFreeOperator`.
 `L` is a `SuperOperator` acting on `vec(ρ)`, applied without forming the Liouvillian, which would be n²×n² or N²×N².
 
 The Hamiltonian is that of [`drive_hamiltonian`](@ref) for the same `drives`, `2π [H0 − E₀ + Σ_k f_k(t) O_k]` in
@@ -132,8 +132,15 @@ drive and O(n²) besides.
 dense, complex and not necessarily Hermitian, with its rate inside as in QuantumToolbox. Their dissipator adds to that
 of `jumps` and `dephasing`, and each costs two products of n×n matrices per call, plus one for the whole set.
 
-`n` applies to the dressed basis only. In the bare basis `c_ops`, `jumps` and `dephasing` are not available yet. There
-a call costs one block apply of the node's operator on the N columns of `ρ` and one per drive port, plus O(N²).
+In the bare basis each element of `c_ops` is one of three forms. `child => M` is the `n_c`×`n_c` matrix `M` in the
+kept eigenbasis of one child of `node`, the identity on the other axes, with `child` the `Node` or `GivenSystem` in
+`node.children` or its axis index. A child that is a raw basis has no kept eigenbasis and takes the next form. A
+`KronFreeOperator` `O` on `node`'s product basis (such as from [`port_operator`](@ref)) must be Hermitian, and `(O, c)`
+with a number `c` stands for `c O`. A local operator costs three products along its axis per call, an operator `O` two
+block applies of `O`.
+
+`n` applies to the dressed basis only. In the bare basis `jumps` and `dephasing` are not available yet. There a call
+costs one block apply of the node's operator on the N columns of `ρ` and one per drive port, plus O(N²).
 
 `frame = :interaction` (the default) evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}`. In the dressed basis Ω is the diagonal of
 `2π (H0 − E₀)`. In the bare basis Ω is the frame of the individual subsystems, the same as that of

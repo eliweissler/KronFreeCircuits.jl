@@ -135,6 +135,31 @@ function _bare_accumulate!(Z, yr, yc, c, packed::Bool, overwrite::Bool)
     return Z
 end
 
+# X = A† − A (`sub`) or X = A†, with A = yr[:, 1:n] + i yr[:, n+1:2n] and X into xr = [Re X | Im X] (`packed`), or A = yc
+# and X into xc. A collapse operator applies this to its first product with ρr (bare_liouvillian.jl).
+@kernel function _bare_adj_kernel!(xc, xr, @Const(yr), @Const(yc), packed::Bool, sub::Bool, n::Int)
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        aij = packed ? complex(yr[i, j], yr[i, n+j]) : yc[i, j]
+        aji = packed ? complex(yr[j, i], yr[j, n+i]) : yc[j, i]
+        x = sub ? conj(aji) - aij : conj(aji)
+        if packed
+            xr[i, j] = real(x)
+            xr[i, n+j] = imag(x)
+        else
+            xc[i, j] = x
+        end
+    end
+end
+
+function _bare_adjoint!(xc, xr, yr, yc, packed::Bool, sub::Bool)
+    n = packed ? size(yr, 1) : size(yc, 1)
+    backend = get_backend(packed ? yr : yc)
+    _bare_adj_kernel!(backend)(xc, xr, yr, yc, packed, sub, n; ndrange=(n, n))
+    _density_sync(backend)
+    return packed ? xr : xc
+end
+
 # W = α T + β W with T = Z + Z† (lab) or D (Z + Z†) D† + i (Ω_i − Ω_j) ρ (interaction, ρ = ρ_I). β == 0 does not read W.
 # W may be ρ itself (w === v). Each work item reads ρ[i, j] and W[i, j] before it writes W[i, j], and no other item
 # touches that entry. ρ is not marked @Const, since it may alias W.
