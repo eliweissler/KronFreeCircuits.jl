@@ -13,7 +13,7 @@ function _axis_frequencies(sys::System, node::Node, H0::KronFreeOperator=operato
     for (a, ch) in enumerate(mn.children)
         e = ch isa MaterializedNode ? Vector{Float64}(ch.energies) : _single_axis_diagonal(H0, a)
         length(e) == H0.dims[a] ||
-            error("axis $a of the node has $(H0.dims[a]) states, its child $(length(e)) frequencies")
+            error("axis $a of the node's operator has $(H0.dims[a]) states but its child gives $(length(e)) frequencies")
         ωs[a] = 2π .* (e .- minimum(e))
     end
     return ωs
