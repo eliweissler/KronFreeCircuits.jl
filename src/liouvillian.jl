@@ -210,3 +210,42 @@ function _bare_density_out!(W, Z, ρ, ph, Ω, interaction::Bool, α, β)
     _density_sync(backend)
     return W
 end
+
+# Z += ½ (damp ∘ ρr + transfers), the per-subsystem tables of the bare basis (bare_liouvillian.jl). The node's product
+# basis has axes of `dims` (axis 1 fastest, stride st[a]), and idx[i, a] is the 0-based index on axis a of product
+# state i. Axis a with a table has its n_a×n_a damping matrix at dtab[doff[a]:...] and its rates R_a (from state s to
+# state l at R_a[l, s], zero diagonal) at rtab[roff[a]:...], column major, an offset 0 meaning none. Entry (i, j) gets
+# Σ_a damp_a[i_a, j_a] ρr[i, j] and, where i_a = j_a = l, Σ_s R_a[l, s] times the entry of ρr with axis a of both
+# indices at s. With damp_a symmetric and ρr Hermitian, Z + Z† is the whole term. Each work item writes its own entry
+# and reads only ρr, so the damping of every axis is one pass with no N×N table.
+@kernel function _bare_table_kernel!(Z, @Const(ρr), @Const(idx), @Const(dims), @Const(st), @Const(doff), @Const(roff),
+                                     @Const(dtab), @Const(rtab), na::Int)
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        d = 0.0
+        g = zero(ComplexF64)
+        for a in 1:na
+            n = dims[a]
+            ia = Int(idx[i, a]); ja = Int(idx[j, a])
+            o = doff[a]
+            o > 0 && (d += dtab[o + ia + n * ja])
+            r = roff[a]
+            if r > 0 && ia == ja
+                sa = st[a]
+                for s in 0:n-1
+                    k = (s - ia) * sa
+                    g += rtab[r + ia + n * s] * ρr[i + k, j + k]
+                end
+            end
+        end
+        Z[i, j] += (d * ρr[i, j] + g) / 2
+    end
+end
+
+function _bare_tables!(Z, ρr, idx, dims, st, doff, roff, dtab, rtab)
+    n = size(Z, 1)
+    backend = get_backend(Z)
+    _bare_table_kernel!(backend)(Z, ρr, idx, dims, st, doff, roff, dtab, rtab, length(dims); ndrange=(n, n))
+    _density_sync(backend)
+    return Z
+end

@@ -141,8 +141,13 @@ operator `O` costs two block applies when it is flagged Hermitian and three othe
 The `hermitian` flag of an operator built by hand is a claim that is spot-checked on a few fixed vectors, not proven.
 An operator that fails the check is refused. An operator in single precision is applied in double precision.
 
-`n` applies to the dressed basis only. In the bare basis `jumps` and `dephasing` are not available yet. There a call
-costs one block apply of the node's operator on the N columns of `ρ` and one per drive port, plus O(N²).
+In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
+tuple or a `Dict`, with `R` and `g` that child's tables in its kept order and `child` as for `c_ops`. Each stands for
+the operators above on that child's axis and adds to `c_ops`. All tables together cost O(N²) per call and no buffer
+of the size of `ρ`. A raw basis axis takes no table.
+
+`n` applies to the dressed basis only. In the bare basis a call costs one block apply of the node's operator on the
+N columns of `ρ` and one per drive port, plus O(N²).
 
 `frame = :interaction` (the default) evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}`. In the dressed basis Ω is the diagonal of
 `2π (H0 − E₀)`. In the bare basis Ω is the frame of the individual subsystems, the same as that of

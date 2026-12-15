@@ -136,7 +136,7 @@ end
     end
     for kw in ((jumps=zeros(6, 6),), (dephasing=zeros(6),))
         msg = errmsg(() -> drive_liouvillian(sys, drives; basis=:bare, kw...))
-        @test msg isa String && occursin("not available yet", msg) && occursin(string(only(keys(kw))), msg)
+        @test msg isa String && occursin("per child", msg) && occursin(string(only(keys(kw))), msg)
     end
     @test occursin("bogus", errmsg(() -> drive_liouvillian(sys, drives; basis=:bare, frame=:bogus)))
     @test_throws ArgumentError("basis must be :dressed or :bare, got :free") drive_liouvillian(sys, drives; basis=:free)
@@ -704,8 +704,8 @@ end
     @test occursin("c_ops[1]", call([1 => fill(NaN, 6, 6)]))
     @test occursin("collection", call(1 => M))
     @test occursin("vector, tuple or generator", call(Set([1 => M])))
-    for kw in ((jumps=zeros(6, 6),), (dephasing=zeros(6),))                            # still to come
-        @test occursin("not available yet", errmsg(() -> drive_liouvillian(sys, drives; basis=:bare, c_ops=[1 => M], kw...)))
+    for kw in ((jumps=zeros(6, 6),), (dephasing=zeros(6),))                            # a dressed table, not per child
+        @test occursin("per child", errmsg(() -> drive_liouvillian(sys, drives; basis=:bare, c_ops=[1 => M], kw...)))
     end
 end
 
@@ -1477,5 +1477,196 @@ end
         single = [mesolve(L, r, tl; progress_bar=Val(false)).states[end].data for r in ρs]
         m = mesolve_map(L, ρs, tl; progress_bar=Val(false))
         @test all(k -> m[k].states[end].data == single[k], 1:4)
+    end
+end
+
+# ---- Per-subsystem tables in the bare basis. `jumps = [child => R, ...]` and `dephasing = [child => g, ...]` stand
+#      for the local collapse operators √R[l, s] |l⟩⟨s| and √(2 g[l]) |l⟩⟨l| on that child's axis, in the child's kept
+#      order. Each case against the same operators given as local c_ops and against the dense Lindblad equation.
+
+# Rates of an n-state child in 1/ns, large enough to be seen in one application
+_rates(n, seed) = ((R, g) = test_rates(n; seed); (20R, 20g))
+# The tables as local c_ops `child => M`
+function _table_cops(jumps, dephasing)
+    cops = Pair[]
+    unit(n, l, s) = (M = zeros(n, n); M[l, s] = 1; M)
+    for (ch, R) in something(jumps, Pair[]), s in axes(R, 2), l in axes(R, 1)
+        l != s && R[l, s] > 0 && push!(cops, ch => sqrt(R[l, s]) * unit(size(R, 1), l, s))
+    end
+    for (ch, g) in something(dephasing, Pair[]), l in eachindex(g)
+        g[l] > 0 && push!(cops, ch => sqrt(2g[l]) * unit(length(g), l, l))
+    end
+    return cops
+end
+
+# One application in both frames at each t, with the tables (and `cops`) against the same noise as local c_ops and
+# against the dense Lindblad equation, on the host and (with `device`) on the device. The output of a Hermitian ρ is
+# Hermitian to the bit with zero trace, and an anti-Hermitian input gives zero. With `solve`, a short solve in the
+# interaction frame against mesolve with the dense operators.
+function check_bare_tables(sys, drives, node, jumps, dephasing; cops=Any[], ts=(0.7,), solve=false, device=false)
+    N = prod(materialized(sys, node).dims)
+    loc = Any[cops..., _table_cops(jumps, dephasing)...]
+    Cs = [_dense_cop(sys, node, c) for c in loc]
+    cp = isempty(cops) ? nothing : cops
+    ρ = _herm(N; seed=7); δ = _antiherm(N, 1e-3; seed=31)
+    for on in (device ? _DEVICES : (Array,)), frame in (:lab, :interaction)
+        L, fr = drive_liouvillian(sys, drives, node; basis=:bare, c_ops=cp, jumps, dephasing, frame, on)
+        Lc = first(drive_liouvillian(sys, drives, node; basis=:bare, c_ops=loc, frame))
+        Ω = frame === :lab ? Float64[] : fr.ω
+        for t in ts
+            H = _dense_bare_H(sys, drives, node, t)
+            s = norm(H) + sum(C -> norm(C)^2, Cs; init=0.0)
+            lind(Cs) = frame === :lab ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, t)
+            r = lind(Cs)
+            @test norm(r - lind(Cs[1:length(cops)])) > 1e-5 * norm(r)                 # the tables are seen
+            W = reshape(Array(_rhs(L, on(vec(ρ)), t)), N, N)
+            Wc = reshape(_rhs(Lc, vec(ρ), t), N, N)
+            @test _cop_close(W, r, s, ρ, Ω) && _cop_close(W, Wc, s, ρ, Ω)
+            @test W == W' && abs(tr(W)) <= 1e-13 * s * norm(ρ)
+            @test all(iszero, Array(_rhs(L, on(vec(δ)), t)))
+        end
+    end
+    if solve
+        ρ0 = test_density(N; seed=3); tl = [0.0, 0.15]
+        ref = _me_tight(dense_bare_hamiltonian(sys, drives, node), ρ0, tl, [Qobj(sparse(C); dims=N) for C in Cs])
+        L, fr = drive_liouvillian(sys, drives, node; basis=:bare, c_ops=cp, jumps, dephasing)
+        ρs = to_lab(fr, _me_tight(L, ρ0, tl), tl[end]).data
+        @test norm(ref.data - ρ0.data) > 1e-3 && isapprox(ρs, ref.data; atol=1e-8)
+        @test abs(tr(ρs) - 1) < 1e-12
+    end
+    return nothing
+end
+
+@testset "bare tables equal local operators ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; dr = _BARE_DRIVES(sys)
+    R1, g1 = _rates(6, 1); R2, g2 = _rates(6, 4)
+    jumps = [node.children[1] => R1, 2 => R2]; deph = [node.children[1] => g1, 2 => g2]
+    check_bare_tables(sys, dr, node, jumps, deph; ts=(0.7, -2.1), solve=kind === :real)
+    # a Dict, a tuple and a vector of pairs, a child by object or by axis, in any order, build the same operator
+    v = vec(_herm(36; seed=7))
+    w = _rhs(first(drive_liouvillian(sys, dr; basis=:bare, jumps, dephasing=deph)), v, 0.7)
+    for (j, d) in ((Dict(jumps), Dict(deph)), ([2 => R2, 1 => R1], (2 => g2, node.children[1] => g1)))
+        @test _rhs(first(drive_liouvillian(sys, dr; basis=:bare, jumps=j, dephasing=d)), v, 0.7) == w
+    end
+end
+
+@testset "bare tables: one child only, and tables plus c_ops add ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; dr = _BARE_DRIVES(sys)
+    R2, g2 = _rates(6, 2); _, g1 = _rates(6, 5)
+    check_bare_tables(sys, dr, node, [2 => R2], nothing)
+    check_bare_tables(sys, dr, node, nothing, [node.children[1] => g1])
+    check_bare_tables(sys, dr, node, [2 => R2], [1 => g1])                             # each on its own child
+    cops = Any[1 => _seeded_cop(6, 11), (port_operator(sys, (:phi_2, nport())), 0.05)]
+    check_bare_tables(sys, dr, node, [node.children[2] => R2], [2 => g2]; cops)
+    check_bare_tables(sys, Pair[], node, [1 => R2], nothing)                           # without drives
+end
+
+@testset "bare tables: unequal sizes, three axes, kept order, node children, raw axes" begin
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
+    N3(i) = Factor(Symbol("phi_$i"), nport())
+    pairs3 = [Term(Coefficient(0.05), [N3(2), N3(3)]), Term(Coefficient(0.03), [N3(1), N3(3)])]
+    dr = [_n(1) => F0, _n(2) => _F2]
+    flat = materialize(Node([_tleaf(1, lowest(3)), _tleaf(2, lowest(4)), _tleaf(3, lowest(5))]; solver=Dense(), keep=lowest(60)),
+                       spec3, θ3; extra_terms=pairs3)
+    fn = flat.root.node
+    R1, g1 = _rates(3, 1); R, g = _rates(4, 3); R3, g3 = _rates(5, 2)
+    check_bare_tables(flat, [_n(1) => F0, _n(3) => _F2], fn, [fn.children[2] => R], [2 => g])          # the second axis
+    check_bare_tables(flat, [_n(2) => F0], fn, [1 => R1, 2 => R, 3 => R3], [3 => g3, 1 => g1])
+    # kept states out of order, 3 × 2
+    k1 = _tleaf(1, indices([4, 1, 3])); k2 = _tleaf(2, indices([5, 2]))
+    ks = materialize(Node([k1, k2]; solver=Dense(), keep=lowest(6)), spec2, θ2)
+    Rk, gk = _rates(3, 6)
+    check_bare_tables(ks, dr, ks.root.node, [k1 => Rk], [k1 => gk, 2 => [0.0, 0.07]]; ts=(0.7, -2.1))
+    # the root of a tree of depth 3, whose second child is a node keeping its states out of order, 2 × 4
+    l1 = _tleaf(1, lowest(3)); l2 = _tleaf(2, lowest(5)); l3 = _tleaf(3, indices([3, 1]))
+    mid = Node([l1, l2]; solver=Dense(), keep=indices([7, 2, 5, 1]), ports=[_n(1), _n(2)])
+    deep = materialize(Node([l3, mid]; solver=Dense(), keep=lowest(8)), spec3, θ3; extra_terms=pairs3)
+    Rm, gm = _rates(4, 7)
+    check_bare_tables(deep, [_n(3) => F0, _n(1) => _F2], deep.root.node, [mid => Rm, 1 => [0 0.1; 0.05 0]], [mid => gm];
+                      solve=true)
+    # a raw basis axis next to a kept child, whose table leaves the raw axis alone
+    m = materialize(Node([:phi_2 => ChargeBasis(6), _tleaf(1, lowest(5))]; solver=Dense(), keep=lowest(10)), spec2, θ2)
+    R5, g5 = _rates(5, 8)
+    check_bare_tables(m, dr, m.root.node, [2 => R5], [m.root.node.children[2] => g5])
+    # given systems, 4 × 3
+    a = diagm(1 => sqrt.(1.0:3.0)); b = diagm(1 => sqrt.(1.0:2.0))
+    ga = GivenSystem(:a; energies=[-1.0, 0.5, 0.5, 2.0], operators=Dict(:x => a + a'))
+    gb = GivenSystem(:b; energies=[0.25, 0.8, 0.8], operators=Dict(:x => b + b'))
+    gs = materialize(Node([ga, gb]; solver=Dense(), keep=lowest(12)),
+                     [Term(Coefficient(0.1), [Factor(:a, Port(:x, 0)), Factor(:b, Port(:x, 0))])], (;))
+    check_bare_tables(gs, [(:a, Port(:x, 0)) => F0], gs.root.node, [gb => _rates(3, 1)[1]], [ga => _rates(4, 2)[2], gb => _rates(3, 5)[2]])
+end
+
+@testset "bare tables: argument checks" begin
+    sys = SYSTEMS[1][2]; node = sys.root.node; dr = [(:phi_1, nport()) => F0]
+    call(; kw...) = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, kw...))
+    R, g = _rates(6, 1)
+    for (kw, name) in (((jumps=R,), "jumps"), ((dephasing=g,), "dephasing"), ((jumps=1 => R,), "jumps"), ((dephasing=Set([1 => g]),), "dephasing"))
+        msg = call(; kw...)
+        @test msg isa String && occursin("per child", msg) && occursin(name, msg)
+    end
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    m = materialize(Node([:phi_2 => ChargeBasis(6), _tleaf(1, lowest(5))]; solver=Dense(), keep=lowest(10)), spec2, θ2)
+    for kw in ((jumps=[1 => zeros(6, 6)],), (dephasing=Dict(1 => zeros(6)),))
+        msg = errmsg(() -> drive_liouvillian(m, [_n(1) => F0]; basis=:bare, kw...))
+        @test msg isa String && occursin("raw basis", msg) && occursin(string(first(keys(kw))), msg)
+    end
+    Rn = copy(R); Rn[2, 1] = -0.1
+    @test occursin("negative", call(jumps=[1 => Rn])) && occursin("negative", call(dephasing=[2 => -g]))
+    @test occursin("6×6", call(jumps=[1 => zeros(5, 5)])) && occursin("6", call(dephasing=[2 => zeros(5)]))
+    @test occursin("twice", call(jumps=[1 => R, node.children[1] => R])) && occursin("twice", call(dephasing=Any[2 => g, 2 => g]))
+    @test call(jumps=[1 => R], dephasing=[1 => g]) === nothing                         # one child in both tables
+    @test occursin("not a child", call(jumps=[SYSTEMS[2][2].root.node.children[1] => R]))
+    @test occursin("outside 1:2", call(dephasing=[3 => g]))
+    @test occursin("matrix", call(jumps=[1 => g])) && occursin("vector", call(dephasing=[1 => R]))
+    @test occursin("jumps[2]", call(jumps=Any[1 => R, :oops]))
+end
+
+@testset "bare tables: empty tables, buffers, allocations, copies ($kind)" for (kind, sys) in SYSTEMS
+    N = 36; dr = _BARE_DRIVES(sys); v = vec(_herm(N; seed=7)); R, g = _rates(6, 1); t = 0.7
+    fields = (:ρr, :Z, :yc, :xr, :yr, :cx, :cxr)
+    for frame in (:lab, :interaction)
+        L0 = first(drive_liouvillian(sys, dr; basis=:bare, frame)); A0 = L0.data.op; w0 = _rhs(L0, v, t)
+        for (j, d) in ((Pair[], nothing), (nothing, Dict()), (Any[], ()), (Dict(), Pair[]))
+            L = first(drive_liouvillian(sys, dr; basis=:bare, frame, jumps=j, dephasing=d)); A = L.data.op
+            @test typeof(A) == typeof(A0) && A.cops === () && all(f -> size(getfield(A, f)) == size(getfield(A0, f)), fields)
+            @test _rhs(L, v, t) == w0
+        end
+        L = first(drive_liouvillian(sys, dr; basis=:bare, frame, jumps=[1 => R, 2 => R], dephasing=[1 => g, 2 => g])); A = L.data.op
+        @test all(f -> size(getfield(A, f)) == size(getfield(A0, f)), fields)        # no buffers of the size of ρ
+        @test Base.summarysize(A.cops) <= 16 * 2 * 2 * 6^2 + 4 * 2 * N + 1024             # two tables per axis, the axis indices
+        w = similar(v); L.data(w, v, v, P0, t); L0.data(w, v, v, P0, t)
+        @test (@allocated L.data(w, v, v, P0, t)) <= (@allocated L0.data(w, v, v, P0, t)) + 1024
+        @test (@inferred QTExt._apply!(A, w, v, true, false)) === w
+        L2 = QuantumToolbox.SciMLOperators.update_coefficients(L.data, v, P0, t)         # the copy shares the tables
+        w2 = similar(v); mul!(w2, L2, v)
+        @test w2 == _rhs(L, v, t)
+    end
+end
+
+@testset "bare tables on the GPU ($kind)" for (kind, sys) in SYSTEMS
+    if !CUDA.functional()
+        @test_skip "no functional CUDA device"
+    else
+        node = sys.root.node; dr = _BARE_DRIVES(sys)
+        R1, g1 = _rates(6, 1); R2, g2 = _rates(6, 4)
+        jumps = [1 => R1, node.children[2] => R2]; deph = [1 => g1, 2 => g2]
+        cops = Any[(port_operator(sys, (:phi_1, nport())), 0.05)]
+        check_bare_tables(sys, dr, node, jumps, deph; cops, device=true)
+        v = vec(_herm(36; seed=7))
+        for frame in (:lab, :interaction)
+            Lc = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=cops, jumps, dephasing=deph, frame))
+            Lg = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=cops, jumps, dephasing=deph, frame, on=CuArray))
+            @test isapprox(Array(_rhs(Lg, CuArray(v), 0.7)), _rhs(Lc, v, 0.7); rtol=1e-12)
+        end
+        if kind === :real                                                              # a short solve on the device
+            ρ0 = test_density(36; seed=3); tl = [0.0, 0.15]
+            Lc, fc = drive_liouvillian(sys, dr; basis=:bare, jumps, dephasing=deph)
+            Lg, fg = drive_liouvillian(sys, dr; basis=:bare, jumps, dephasing=deph, on=CuArray)
+            ρc = to_lab(fc, _me_tight(Lc, ρ0, tl), tl[end]).data
+            ρg = to_lab(fg, _me_tight(Lg, Qobj(CuArray(ρ0.data); dims=36), tl), tl[end]).data
+            @test ρg isa CuArray && isapprox(Array(ρg), ρc; atol=1e-9)
+        end
     end
 end

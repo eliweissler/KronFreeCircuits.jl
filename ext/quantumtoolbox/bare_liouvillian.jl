@@ -7,8 +7,9 @@
 # rotates it to the frame and adds i (Ω_i − Ω_j) ρh[i, j] with ρh the Hermitian part of ρ_I.
 #
 # Where noise goes. A collapse operator that is constant in the lab frame adds ½ L ρr L† − ½ L†L ρr to Z, between the
-# commutator and the output pass (`c_ops`, below). A term that acts on the rotating-frame density directly (a
-# per-subsystem table) adds to W after the output pass, reading ρ = ρ_I.
+# commutator and the output pass (`c_ops`, below). The per-subsystem tables (`jumps`, `dephasing`) add half their term
+# to Z the same way, from ρr. They commute with the phases of the subsystem frame, so on ρr inside the sandwich they
+# are the same as on ρ_I.
 #
 # A real operator applied to the complex ρr takes the packed real block xr = [Re ρr | Im ρr] (N × 2N), packed once per
 # call and shared by every real operator. A complex operator takes ρr itself. Both write into scratch shared by all
@@ -19,7 +20,8 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple,CO
     H0::H                # the node's operator, applied with the coefficient −2πi
     ops::O               # the drive ports O_k, Hermitian, each applied with −2πi f_k(t)
     fs::F                # f_k(p, t), real
-    cops::CO             # the collapse operators (LocalCollapse, OperatorCollapse, GeneralCollapse), () without c_ops
+    cops::CO             # the collapse operators (LocalCollapse, OperatorCollapse, GeneralCollapse) and the tables
+                         # (TableCollapse, last), () without noise
     pack::Bool           # some operator is real
     ph::C                # e^{iΩt}
     ρr::M                # the lab-frame density
@@ -74,7 +76,6 @@ function _apply!(L::BareLiouvillian, w, v, α, β)
     _bare_commutator!(L)
     _bare_collapse!(L, L.cops)
     KronFreeCircuits._bare_density_out!(W, L.Z, ρ, L.ph, L.Ω, L.interaction, α, β)
-    # terms on the rotating-frame density ρ add to W here
     return w
 end
 
@@ -158,6 +159,83 @@ function _bare_dissipator!(L::BareLiouvillian, C::GeneralCollapse)
         KronFreeCircuits._bare_accumulate!(L.Z, L.yr, L.yc, C.s / 2, false, false)
     end
     return L.Z
+end
+
+# ---- per-subsystem tables. `jumps = [child => R, ...]` and `dephasing = [child => g, ...]` stand for the local
+# collapse operators √R[l, s] |l⟩⟨s| and √(2 g[l]) |l⟩⟨l| on one child's axis, in that child's kept order, as in the
+# dressed basis on the node's own states. Child a damps each entry of ρ elementwise by damp_a[i_a, j_a] and moves the
+# slab i_a = j_a = s into the slab i_a = j_a = l at R_a[l, s]. One kernel takes every axis at once (src/liouvillian.jl).
+# A transfer keeps the phases of the subsystem frame (those of axis a cancel on a slab i_a = j_a, the other axes are
+# unchanged), so the tables act on ρr like the c_ops.
+
+# The damping and rate matrices of the axes with a table, flat and column major, at the offsets doff and roff (0 for
+# none), with the axis indices idx[i, a] of each product state (N × axes, 0-based) and the strides st, on the device
+# of the operator.
+struct TableCollapse{X,I,R}
+    idx::X
+    dims::I
+    st::I
+    doff::I
+    roff::I
+    dtab::R
+    rtab::R
+end
+
+_bare_dissipator!(L::BareLiouvillian, C::TableCollapse) =
+    KronFreeCircuits._bare_tables!(L.Z, L.ρr, C.idx, C.dims, C.st, C.doff, C.roff, C.dtab, C.rtab)
+
+_axis_name(node::Node, a::Int) = "axis $a ($(_child_string(node.children[a])))"
+
+# The tables `x` (`jumps` or `dephasing`) as a Dict from axis to table. A table for the whole node, as the dressed basis
+# takes it, is refused, as is any container but a vector, a tuple or a Dict of pairs, and a child named twice.
+function _bare_table_pairs(node::Node, mn::MaterializedNode, x, name::Symbol, what::String)
+    out = Dict{Int,Any}()
+    x === nothing && return out
+    x isa Union{AbstractDict,Tuple} || (x isa AbstractVector && !(eltype(x) <: Number)) ||
+        throw(ArgumentError("in the bare basis $name is given per child, as child => $what pairs in a vector, a tuple " *
+                            "or a Dict, got a $(typeof(x))"))
+    for (k, p) in enumerate(x)
+        p isa Pair || throw(ArgumentError("$name[$k] must be child => $what, got a $(typeof(p))"))
+        a = _child_axis(node, p.first, "$name[$k]")
+        mn.children[a] isa MaterializedNode ||
+            throw(ArgumentError("$name[$k] names axis $a, which is a raw basis with no kept eigenstates. Give its noise " *
+                                "as c_ops with a KronFreeOperator"))
+        haskey(out, a) && throw(ArgumentError("$name names $(_axis_name(node, a)) twice"))
+        out[a] = p.second
+    end
+    return out
+end
+
+# The tables as a tuple of one TableCollapse on `on`, or () when there are none.
+function _bare_tables(sys::System, node::Node, jumps, dephasing, on)
+    mn = materialized(sys, node)
+    J = _bare_table_pairs(node, mn, jumps, :jumps, "R")
+    G = _bare_table_pairs(node, mn, dephasing, :dephasing, "g")
+    isempty(J) && isempty(G) && return ()
+    dims = collect(Int, mn.dims)
+    doff = zeros(Int, length(dims)); roff = zeros(Int, length(dims)); dtab = Float64[]; rtab = Float64[]
+    for a in eachindex(dims)
+        haskey(J, a) || haskey(G, a) || continue
+        n = dims[a]; R = get(J, a, nothing); g = get(G, a, nothing)
+        R === nothing || R isa AbstractMatrix ||
+            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be an $n×$n matrix of rates, got a $(typeof(R))"))
+        g === nothing || g isa AbstractVector ||
+            throw(ArgumentError("dephasing for $(_axis_name(node, a)) must be a vector of $n rates, got a $(typeof(g))"))
+        Ra, damp = try
+            _rate_tables(R, g, n)
+        catch e
+            e isa ArgumentError ? throw(ArgumentError("for $(_axis_name(node, a)), $(e.msg)")) : rethrow()
+        end
+        doff[a] = length(dtab) + 1
+        append!(dtab, vec(damp))
+        any(!iszero, Ra) || continue
+        roff[a] = length(rtab) + 1
+        append!(rtab, vec(Ra))
+    end
+    st = [prod(dims[1:a-1]) for a in eachindex(dims)]
+    idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in eachindex(dims)]
+    return (TableCollapse(adapt(on, idx), adapt(on, dims), adapt(on, st), adapt(on, doff), adapt(on, roff), adapt(on, dtab),
+                          adapt(on, rtab)),)
 end
 
 # The axis of `child` among `node`'s children, given as the `Node` or `GivenSystem` object in `node.children` or as an
@@ -274,9 +352,6 @@ _own_scratch(O::KronFreeOperator, m::Int) = O.bands === nothing ? KronFreeCircui
 function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
     n === nothing ||
         throw(ArgumentError("n = $n applies to the dressed basis, the bare basis keeps every product state of the node"))
-    for (name, x) in ((:jumps, jumps), (:dephasing, dephasing))
-        x === nothing || throw(ArgumentError("$name is not available yet in the bare basis, use basis=:dressed"))
-    end
     _check_request(sys, node, :bare, nothing, on)
     _check_drives(drives)
     H0 = operator(sys, node)
@@ -290,12 +365,14 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     H = _on_storage(H0, on)
     H = _own_scratch(H, width(H))
     ops = Tuple(_own_scratch(O, width(O)) for O in ports)
-    cops = _bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])
+    cops = (_bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])...,
+            _bare_tables(sys, node, jumps, dephasing, on)...)
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
     Ωd = adapt(on, Ω)
-    realop(C) = !(C isa LocalCollapse) && eltype(C.O) <: Real
+    isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
+    realop(C) = isop(C) && eltype(C.O) <: Real
     cr = any(realop, cops)                          # a real KronFreeOperator collapse operator
-    cc = any(!realop, cops)                         # a complex or local one
+    cc = any(C -> C isa LocalCollapse || (isop(C) && !realop(C)), cops)     # a complex or local one (tables need none)
     all_ops = (H, ops...)
     pack = cr || any(O -> eltype(O) <: Real, all_ops)
     cplx = cc || any(O -> !(eltype(O) <: Real), all_ops)
