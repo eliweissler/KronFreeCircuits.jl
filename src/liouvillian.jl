@@ -86,3 +86,69 @@ function _density_rhs!(W, ρ, yr, Yc, damp, ph, Ω, gain, interaction::Bool, has
     _density_sync(backend)
     return W
 end
+
+# ---- the bare master equation (`drive_liouvillian(...; basis=:bare)`): N product states, Ω the subsystem frame,
+# ph = e^{iΩt}. The operators act on the lab-frame density ρr, and the generator is accumulated as Z with
+# dρr/dt = Z + Z† (Z = −i H ρr for the commutator, with ρ Hermitian).
+
+@kernel function _phase_kernel!(ph, @Const(Ω), t)
+    i = @index(Global, Linear)
+    @inbounds ph[i] = cis(Ω[i] * t)
+end
+
+# ρr = D† ρ D (interaction) or ρ (lab), and with `pack` also xr = [Re ρr | Im ρr] for the real operators.
+@kernel function _bare_in_kernel!(ρr, xr, @Const(ρ), @Const(ph), interaction::Bool, pack::Bool, n::Int)
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        z = interaction ? conj(ph[i]) * ρ[i, j] * ph[j] : ρ[i, j]
+        ρr[i, j] = z
+        if pack
+            xr[i, j] = real(z)
+            xr[i, n+j] = imag(z)
+        end
+    end
+end
+
+function _bare_density_in!(ph, ρr, xr, ρ, Ω, t, interaction::Bool, pack::Bool)
+    n = size(ρ, 1)
+    backend = get_backend(ρr)
+    interaction && _phase_kernel!(backend)(ph, Ω, Float64(t); ndrange=n)
+    _bare_in_kernel!(backend)(ρr, xr, ρ, ph, interaction, pack, n; ndrange=(n, n))
+    _density_sync(backend)
+    return ρr
+end
+
+# Z = c Y (overwrite) or Z + c Y, with Y = yr[:, 1:n] + i yr[:, n+1:2n] (a real operator on the packed block) or yc.
+@kernel function _bare_acc_kernel!(Z, @Const(yr), @Const(yc), c, packed::Bool, overwrite::Bool, n::Int)
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        y = packed ? complex(yr[i, j], yr[i, n+j]) : yc[i, j]
+        Z[i, j] = overwrite ? c * y : Z[i, j] + c * y
+    end
+end
+
+function _bare_accumulate!(Z, yr, yc, c, packed::Bool, overwrite::Bool)
+    n = size(Z, 1)
+    backend = get_backend(Z)
+    _bare_acc_kernel!(backend)(Z, yr, yc, ComplexF64(c), packed, overwrite, n; ndrange=(n, n))
+    _density_sync(backend)
+    return Z
+end
+
+# W = α T + β W with T = Z + Z† (lab) or D (Z + Z†) D† + i (Ω_i − Ω_j) ρ (interaction, ρ = ρ_I). β == 0 does not read W.
+@kernel function _bare_out_kernel!(W, @Const(Z), @Const(ρ), @Const(ph), @Const(Ω), interaction::Bool, α, β)
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        d = Z[i, j] + conj(Z[j, i])
+        interaction && (d = ph[i] * d * conj(ph[j]) + im * (Ω[i] - Ω[j]) * ρ[i, j])
+        W[i, j] = iszero(β) ? α * d : α * d + β * W[i, j]
+    end
+end
+
+function _bare_density_out!(W, Z, ρ, ph, Ω, interaction::Bool, α, β)
+    n = size(Z, 1)
+    backend = get_backend(W)
+    _bare_out_kernel!(backend)(W, Z, ρ, ph, Ω, interaction, ComplexF64(α), ComplexF64(β); ndrange=(n, n))
+    _density_sync(backend)
+    return W
+end

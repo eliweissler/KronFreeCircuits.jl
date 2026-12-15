@@ -456,8 +456,7 @@ function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.r
                            on=Array)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
-    basis === :bare &&
-        throw(ArgumentError("drive_liouvillian: the bare basis is not available yet, use basis=:dressed"))
+    basis === :bare && return _bare_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on)
     return _dressed_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on)
 end
 
@@ -486,6 +485,8 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     F = _function_operator(B, n^2, on, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true)
 end
+
+include("quantumtoolbox/bare_liouvillian.jl")
 
 # The dims of a superoperator on n-state densities, as QuantumToolbox's own `liouvillian` gives them.
 function _liouville_dims(n::Int)

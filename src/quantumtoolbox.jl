@@ -116,8 +116,10 @@ function drive_hamiltonian end
                       n=nothing, frame=:interaction, on=Array)
         -> (L::QobjEvo, frame::Frame)
 
-The secular Lindblad master equation on the `n` lowest kept dressed states of `node`, for `mesolve(L, ρ0, tlist)`.
-`L` is a `SuperOperator` acting on `vec(ρ)`, applied without forming the n²×n² Liouvillian.
+The Lindblad master equation of `node` for `mesolve(L, ρ0, tlist)`. With `basis = :dressed` (the default) it is the
+secular model on the `n` lowest kept dressed states. With `basis = :bare` it is the equation on `node`'s product basis
+of its children's kept states, N states applied matrix free by the node's `KronFreeOperator`, so far without noise.
+`L` is a `SuperOperator` acting on `vec(ρ)`, applied without forming the Liouvillian, which would be n²×n² or N²×N².
 
 The Hamiltonian is that of [`drive_hamiltonian`](@ref) for the same `drives`, `2π [H0 − E₀ + Σ_k f_k(t) O_k]` in
 rad/ns. The coefficients `f_k(p, t)` must be real. The dissipator has the jumps `√jumps[i, j] |i⟩⟨j|` (rate from state
@@ -129,10 +131,14 @@ drive and O(n²) besides.
 `c_ops` adds general collapse operators, each an n×n matrix or an `Operator` `Qobj` on the `n` kept dressed states,
 dense, complex and not necessarily Hermitian, with its rate inside as in QuantumToolbox. Their dissipator adds to that
 of `jumps` and `dephasing`, and each costs two products of n×n matrices per call, plus one for the whole set.
-`basis = :dressed` is the only basis so far.
 
-`frame = :interaction` (the default) evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}` with Ω the diagonal of `2π (H0 − E₀)`. The
-returned density [`Frame`](@ref) takes a solution back with [`to_lab`](@ref). Populations are the same in both frames,
+`n` applies to the dressed basis only. In the bare basis `c_ops`, `jumps` and `dephasing` are not available yet. There
+a call costs one block apply of the node's operator on the N columns of `ρ` and one per drive port, plus O(N²).
+
+`frame = :interaction` (the default) evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}`. In the dressed basis Ω is the diagonal of
+`2π (H0 − E₀)`. In the bare basis Ω is the frame of the individual subsystems, the same as that of
+[`drive_hamiltonian`](@ref), and the rest of H0 stays in the evolution with the drives. The returned density
+[`Frame`](@ref) takes a solution back with [`to_lab`](@ref). Populations are the same in both frames,
 but `e_ops` with off-diagonal elements and the saved states are in the rotating frame. `frame = :lab` evolves `ρ`.
 
 `ρ` must stay Hermitian. The commutator is formed from one product `Y = H ρ` as `Y − Y†`. A channel is therefore

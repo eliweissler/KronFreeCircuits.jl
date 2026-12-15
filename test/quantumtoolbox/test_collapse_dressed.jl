@@ -122,7 +122,7 @@ end
         @test e isa ArgumentError && occursin("c_ops", e.msg)
     end
     @test occursin("c_ops[2]", errmsg(() -> drive_liouvillian(sys, drives; c_ops=[zeros(10, 10), zeros(9, 9)], n)))
-    @test occursin("not available yet", errmsg(() -> drive_liouvillian(sys, drives; basis=:bare, n)))
+    @test occursin("dressed basis", errmsg(() -> drive_liouvillian(sys, drives; basis=:bare, n)))
     @test_throws ArgumentError("basis must be :dressed or :bare, got :free") drive_liouvillian(sys, drives; basis=:free, n)
 end
 
