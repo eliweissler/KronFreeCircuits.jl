@@ -53,11 +53,48 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
     @test occursin("37", errmsg(() -> qt_operator(sys, (:phi_1, nport()); n=37)))
     if CUDA.functional()
         @test occursin("CuArray", errmsg(() -> qt_hamiltonian(sys; on=CuArray)))
+        hint = "the dressed basis lives on the host; on=$CuArray applies to basis=:bare only"
+        @test_throws ArgumentError(hint) qt_hamiltonian(sys; on=CuArray)
+        @test_throws ArgumentError(hint) qt_ket(sys, (1, 1); on=CuArray)
+        @test_throws ArgumentError(hint) drive_hamiltonian(sys, [(:phi_1, nport()) => (p, t) -> 0.05 * cos(t)]; on=CuArray)
     end
 end
 
-# The old name of the bare basis is rejected, once (the message does not depend on the system)
-@test_throws ArgumentError("basis must be :dressed or :bare, got :free") qt_hamiltonian(SYSTEMS[1][2]; basis=:free)
+# The old name of the bare basis is rejected by every function that takes `basis`, on every path
+@testset "basis=:free is rejected ($kind)" for (kind, sys) in SYSTEMS
+    msg = "basis must be :dressed or :bare, got :free"
+    key = (:phi_1, nport()); f = (p, t) -> 0.05 * cos(t)
+    child = sys.root.node.children[1]
+    rejected = [() -> qt_hamiltonian(sys; basis=:free), () -> qt_hamiltonian(sys, child; basis=:free),
+                () -> qt_operator(sys, key; basis=:free), () -> qt_operator(sys, key, child; basis=:free),
+                () -> qt_ket(sys, (1, 1); basis=:free), () -> qt_ket(sys, [(1, 1), (2, 1)]; basis=:free),
+                () -> qt_ket(sys, (2,), child; basis=:free),
+                () -> drive_hamiltonian(sys, [key => f]; basis=:free),
+                () -> drive_hamiltonian(sys, [key => f]; basis=:free, frame=:interaction),
+                () -> drive_hamiltonian(sys, [key => f]; basis=:free, batch=true),
+                () -> drive_hamiltonian(sys, [key => f], child; basis=:free, frame=:interaction),
+                () -> qt_hamiltonian(sys; basis=:free, n=37),        # the basis is checked before n
+                () -> qt_ket(sys, (7, 1); basis=:free)]              # and before the label
+    for g in rejected
+        @test_throws ArgumentError(msg) g()
+    end
+    if CUDA.functional()
+        for g in (() -> qt_hamiltonian(sys; basis=:free, on=CuArray), () -> qt_ket(sys, (1, 1); basis=:free, on=CuArray),
+                  () -> drive_hamiltonian(sys, [key => f]; basis=:free, frame=:interaction, on=CuArray, batch=true))
+            @test_throws ArgumentError(msg) g()
+        end
+    end
+end
+@test_throws ArgumentError("basis must be :dressed or :bare, got :Bare") qt_hamiltonian(SYSTEMS[1][2]; basis=:Bare)
+
+# The docstrings do not bring back the old name of the bare basis
+@testset "docstrings name the bare basis" begin
+    for fn in (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian)
+        d = string(Base.Docs.doc(fn))
+        @test !occursin(":free", d)
+        @test !occursin("matrix-free basis", d) && !occursin("matrix free basis", d)
+    end
+end
 
 const TLIST = collect(range(0, 20; length=21))
 evolve(H, ψ0) = sesolve(H, ψ0, TLIST; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end]

@@ -69,12 +69,12 @@ Ep = energies(sys3, pair)
 fp(p, t) = 0.2 * cos(2π * (Ep[2] - Ep[1]) * t)                       # GHz, at the pair's lowest transition
 drive = [(:phi_1, nport()) => fp]
 Hd, frd = drive_hamiltonian(sys3, drive, pair; frame=:interaction)      # the pair's 20 dressed states
-Hf, frf = drive_hamiltonian(sys3, drive, pair; basis=:bare)             # the pair's 36 product states
+Hb, frb = drive_hamiltonian(sys3, drive, pair; basis=:bare)             # the pair's 36 product states
 ψd = sesolve(Hd, qt_ket(sys3, (1, 1), pair), [0.0, 20.0]; progress_bar=Val(false)).states[end]
-ψf = sesolve(Hf, qt_ket(sys3, (1, 1), pair; basis=:bare), [0.0, 20.0]; progress_bar=Val(false)).states[end]
+ψb = sesolve(Hb, qt_ket(sys3, (1, 1), pair; basis=:bare), [0.0, 20.0]; progress_bar=Val(false)).states[end]
 pd = abs2.(to_lab(frd, ψd, 20.0).data[1:4])                            # dressed populations, from the dressed solve
-pf = abs2.(to_dressed(sys3, ψf, pair).data[1:4])                        # and from the product-basis solve
-round.([pd pf]; digits=3)
+pb = abs2.(to_dressed(sys3, ψb, pair).data[1:4])                        # and from the product-basis solve
+round.([pd pb]; digits=3)
 ```
 
 ## Noisy evolution
