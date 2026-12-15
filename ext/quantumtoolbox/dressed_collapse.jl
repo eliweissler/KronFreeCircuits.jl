@@ -1,0 +1,85 @@
+# ---- general collapse operators in the dressed basis, added to the table path of DressedLiouvillian:
+#      Σ_k (L_k ρ L_k† − ½{K, ρ}), K = Σ_k L_k† L_k formed once.
+# Each L_k is constant in the lab frame, so in the interaction picture the dissipator acts on ρr = D† ρ_I D and is
+# rotated back, D = diag e^{iΩt}. With ρ Hermitian the dissipator is M + M†, M = ½ Σ_k (L_k ρr) L_k† − ½ K ρr, which costs
+# one product for K and two per operator. The phases are formed inside the two elementwise kernels.
+
+# ρr = D† ρ D (interaction) or ρ (lab).
+@kernel function _collapse_in_kernel!(ρr, @Const(ρ), @Const(Ω), t, interaction::Bool)
+    i, j = @index(Global, NTuple)
+    @inbounds ρr[i, j] = interaction ? cis((Ω[j] - Ω[i]) * t) * ρ[i, j] : ρ[i, j]
+end
+
+# W += α D (M + M†) D† (interaction) or α (M + M†) (lab).
+@kernel function _collapse_out_kernel!(W, @Const(M), @Const(Ω), t, interaction::Bool, α)
+    i, j = @index(Global, NTuple)
+    @inbounds begin
+        d = M[i, j] + conj(M[j, i])
+        interaction && (d *= cis((Ω[i] - Ω[j]) * t))
+        W[i, j] += α * d
+    end
+end
+
+_collapse_sync(backend) = backend isa KernelAbstractions.CPU && KernelAbstractions.synchronize(backend)
+
+mutable struct DressedCollapse{T<:DressedLiouvillian,V,M}
+    tables::T            # the drives and the rate tables, today's operator
+    Ω::V                 # rad/ns
+    interaction::Bool
+    Ls::Vector{M}        # the collapse operators, complex n×n
+    K::M                 # Σ_k L_k† L_k
+    ρr::M                # D† ρ_I D
+    A::M                 # L_k ρr
+    Mb::M                # ½ Σ_k L_k ρr L_k† − ½ K ρr
+end
+
+function _apply!(C::DressedCollapse, w, v, p, t, α, β)
+    n = length(C.Ω)
+    ρ = reshape(v, n, n); W = reshape(w, n, n)
+    backend = get_backend(C.ρr)
+    _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n))
+    _collapse_sync(backend)
+    _apply!(C.tables, w, v, p, t, α, β)                    # reads v before it writes w, as before
+    mul!(C.Mb, C.K, C.ρr, -0.5, false)
+    for L in C.Ls
+        mul!(C.A, L, C.ρr)
+        mul!(C.Mb, C.A, L', 0.5, true)
+    end
+    _collapse_out_kernel!(backend)(W, C.Mb, C.Ω, Float64(t), C.interaction, ComplexF64(α); ndrange=(n, n))
+    _collapse_sync(backend)
+    return w
+end
+(C::DressedCollapse)(w, v, u, p, t) = _apply!(C, w, v, p, t, true, false)
+(C::DressedCollapse)(w, v, u, p, t, α, β) = _apply!(C, w, v, p, t, α, β)
+(C::DressedCollapse)(v, u, p, t) = _apply!(C, similar(v, ComplexF64), v, p, t, true, false)
+
+# The general operators of `c_ops` as complex n×n host matrices. `nothing` and an empty collection give none.
+function _dressed_cops(c_ops, n::Int)
+    c_ops === nothing && return Matrix{ComplexF64}[]
+    c_ops isa Union{AbstractMatrix,QuantumObject} &&
+        throw(ArgumentError("c_ops must be a collection of operators, got a single $(typeof(c_ops)), wrap it in [ ]"))
+    return Matrix{ComplexF64}[_dressed_cop(c, k, n) for (k, c) in enumerate(c_ops)]
+end
+
+function _dressed_cop(c, k::Int, n::Int)
+    if c isa QuantumObject
+        isoper(c) || throw(ArgumentError("c_ops[$k] must be an Operator, got a $(c.type)"))
+        M = c.data
+    elseif c isa AbstractMatrix
+        M = c
+    else
+        throw(ArgumentError("c_ops[$k] must be an n×n matrix or an Operator Qobj, got a $(typeof(c))"))
+    end
+    size(M) == (n, n) || throw(ArgumentError("c_ops[$k] must be $n×$n for n = $n kept states, got $(size(M))"))
+    L = Matrix{ComplexF64}(Array(M))
+    all(isfinite, L) || throw(ArgumentError("c_ops[$k] has a non-finite entry"))
+    return L
+end
+
+function DressedCollapse(tables::DressedLiouvillian, Ls::Vector{Matrix{ComplexF64}}, interaction::Bool, on)
+    n = length(tables.Ω)
+    K = sum(L -> L' * L, Ls)
+    Lsd = [adapt(on, L) for L in Ls]
+    Kd = adapt(on, K)
+    return DressedCollapse(tables, tables.Ω, interaction, Lsd, Kd, similar(Kd), similar(Kd), similar(Kd))
+end

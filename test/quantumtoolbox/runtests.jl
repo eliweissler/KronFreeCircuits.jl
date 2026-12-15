@@ -8,4 +8,5 @@ include("../helpers.jl")
 @testset verbose=true "QuantumToolbox extension" begin
     include("test_quantumtoolbox.jl")
     include("test_liouvillian.jl")
+    include("test_collapse_dressed.jl")
 end

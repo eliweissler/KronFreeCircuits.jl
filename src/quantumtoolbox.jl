@@ -109,7 +109,8 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function drive_hamiltonian end
 
 """
-    drive_liouvillian(sys, drives, node=root; jumps=nothing, dephasing=nothing, n=nothing, frame=:interaction, on=Array)
+    drive_liouvillian(sys, drives, node=root; basis=:dressed, c_ops=nothing, jumps=nothing, dephasing=nothing,
+                      n=nothing, frame=:interaction, on=Array)
         -> (L::QobjEvo, frame::Frame)
 
 The secular Lindblad master equation on the `n` lowest kept dressed states of `node`, for `mesolve(L, ρ0, tlist)`.
@@ -121,6 +122,11 @@ rad/ns. The coefficients `f_k(p, t)` must be real. The dissipator has the jumps 
 coherence `ρ_kl` decays at `dephasing[k] + dephasing[l]` besides half the outgoing jump rates of `k` and `l`. In the
 dressed basis this model needs only the populations and the elementwise coherences, so a call costs one product per
 drive and O(n²) besides.
+
+`c_ops` adds general collapse operators, each an n×n matrix or an `Operator` `Qobj` on the `n` kept dressed states,
+dense, complex and not necessarily Hermitian, with its rate inside as in QuantumToolbox. Their dissipator adds to that
+of `jumps` and `dephasing`, and each costs two products of n×n matrices per call, plus one for the whole set.
+`basis = :dressed` is the only basis so far.
 
 `frame = :interaction` (the default) evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}` with Ω the diagonal of `2π (H0 − E₀)`. The
 returned density [`Frame`](@ref) takes a solution back with [`to_lab`](@ref). Populations are the same in both frames,

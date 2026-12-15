@@ -5,6 +5,7 @@ module KronFreeCircuitsQuantumToolboxExt
 
 using LinearAlgebra
 using QuantumToolbox
+using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backend
 using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, Frame, diagonal, operator, materialized, _on_storage, adapt
 import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
@@ -431,12 +432,23 @@ function _rate_tables(jumps, dephasing, n)
     return R, damp
 end
 
-function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.root.node; jumps=nothing,
-                           dephasing=nothing, n=nothing, frame::Symbol=:interaction, on=Array)
+include("quantumtoolbox/dressed_collapse.jl")
+
+function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
+                           c_ops=nothing, jumps=nothing, dephasing=nothing, n=nothing, frame::Symbol=:interaction,
+                           on=Array)
+    basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
+    basis === :bare &&
+        throw(ArgumentError("drive_liouvillian: the bare basis is not available yet, use basis=:dressed"))
+    return _dressed_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on)
+end
+
+function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
     n = _check_request(sys, node, :dressed, n, Array)            # the dressed basis, here also on the device
     _check_drives(drives)
     R, damp = _rate_tables(jumps, dephasing, n)
+    Ls = _dressed_cops(c_ops, n)
     E = energies(sys, node)
     Ω = 2π .* (E[1:n] .- E[1])
     hops = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
@@ -453,7 +465,8 @@ function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.r
     A = DressedLiouvillian(Ωd, frame === :interaction, ops, Tuple(f for (_, f) in drives), hasc, adapt(on, damp), Rd,
                            ph, similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
                            similar(Rd, n, 2n), similar(Ωd), similar(Ωd))
-    F = _function_operator(A, n^2, on, false; hermitian=false, constant=false)
+    B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
+    F = _function_operator(B, n^2, on, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true)
 end
 
