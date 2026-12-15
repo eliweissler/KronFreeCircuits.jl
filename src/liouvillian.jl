@@ -136,6 +136,8 @@ function _bare_accumulate!(Z, yr, yc, c, packed::Bool, overwrite::Bool)
 end
 
 # W = α T + β W with T = Z + Z† (lab) or D (Z + Z†) D† + i (Ω_i − Ω_j) ρ (interaction, ρ = ρ_I). β == 0 does not read W.
+# W may be ρ itself (w === v). Each work item reads ρ[i, j] and W[i, j] before it writes W[i, j], and no other item
+# touches that entry, so the @Const read of ρ never sees a write of this launch.
 @kernel function _bare_out_kernel!(W, @Const(Z), @Const(ρ), @Const(ph), @Const(Ω), interaction::Bool, α, β)
     i, j = @index(Global, NTuple)
     @inbounds begin
