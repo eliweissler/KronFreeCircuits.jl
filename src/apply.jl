@@ -762,6 +762,44 @@ function with_block_capacity(H::KronFreeOperator, m::Integer)
                             H.on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
 end
 
+"""
+    with_shared_scratch(H::KronFreeOperator, S::KronFreeOperator) -> KronFreeOperator
+
+The same operator as `H`, sharing its factor data, `diag`, terms, indices and memoized derived quantities, that applies
+with the scratch buffers of `S`. `S` must have the dimensions, the element type and the storage of `H`. The two
+operators must then never be applied at the same time.
+"""
+function with_shared_scratch(H::KronFreeOperator, S::KronFreeOperator)
+    S.dims == H.dims && typeof(S.buf1) == typeof(H.buf1) ||
+        throw(ArgumentError("with_shared_scratch: the scratch of an operator on dims $(S.dims) with buffers " *
+                            "$(typeof(S.buf1)) does not fit one on dims $(H.dims) with buffers $(typeof(H.buf1))"))
+    return KronFreeOperator(H.dims, H.diag, H.terms, S.buf1, S.buf2, H.on, H.inds, H.blockinds, H.diagterms, H.hermitian,
+                            H.bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
+end
+
+"""
+    adjoint(H::KronFreeOperator) -> KronFreeOperator
+
+The adjoint `H'` as an operator of its own, built from the terms of `H` with conjugated coefficients and adjointed
+factors of every kind, the constant and the fused diagonal conjugated with them. It keeps the element type (a real
+operator has a real adjoint), the storage `on`, the block capacity and the `hermitian` flag of `H`, and has scratch
+of its own.
+"""
+function Base.adjoint(H::KronFreeOperator)
+    T = eltype(H)
+    terms = AxisTerm[]
+    for t in H.diagterms                              # the constant (no factor) and the terms fused into `diag`
+        push!(terms, AxisTerm(conj(t.coeff), Tuple{Int,LocalOp}[(a, op') for (a, op) in t.factors]))
+    end
+    for t in H.terms
+        push!(terms, AxisTerm(conj(t.coeff), Tuple{Int,LocalOp}[(a, op') for (a, op, _) in t.factors]))
+    end
+    A = KronFreeOperator(H.dims, terms; constant=zero(T), block_capacity=max(_block_capacity(H), 1), on=H.on,
+                         hermitian=H.hermitian)
+    eltype(A) == T || error("adjoint of a KronFreeOperator{$T} came out as $(eltype(A))")
+    return A
+end
+
 const _MATRIX_BLOCK = 256
 
 """
