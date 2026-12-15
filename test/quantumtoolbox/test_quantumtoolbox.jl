@@ -253,7 +253,8 @@ phase(Ω, t, M) = cis.(Ω .* t) .* M .* transpose(cis.(-Ω .* t))           # e^
     Hf, _ = drive_hamiltonian(sys, [key => F0]; basis=:bare)
     @test apply_at(Hf, x, t) ≈ 2π * (H0 + F0(P0, t) * Pf) * x
     Hfi, frf = drive_hamiltonian(sys, [key => F0]; basis=:bare, frame=:interaction)
-    @test frf.ω ≈ 2π * real.(diag(H0))
+    ωa = [(Ea = energies(sys, ch); 2π .* (Ea .- Ea[1])) for ch in sys.root.node.children]
+    @test reshape(frf.ω, 6, 6) ≈ ωa[1] .+ ωa[2]'                          # the frame of the individual subsystems
     @test apply_at(Hfi, x, t) ≈ phase(frf.ω, t, 2π * (H0 + F0(P0, t) * Pf) - Diagonal(frf.ω)) * x
 end
 
@@ -332,8 +333,8 @@ end
     Href = 2π * (dense_operator(operator(sys)) - E[1] * I)
     F = qt_hamiltonian(sys; basis=:bare).data
     @test F.op(xr, xr, P0, 0.0) ≈ Href * xr                                # out of place: a complex result
-    Fi = first(drive_hamiltonian(sys, Pair[]; basis=:bare, frame=:interaction)).data
-    @test Fi.op(xr, xr, P0, 0.0) ≈ (Href - Diagonal(2π * real.(diag(Href / 2π)))) * xr
+    Hi, fri = drive_hamiltonian(sys, Pair[]; basis=:bare, frame=:interaction)
+    @test Hi.data.op(xr, xr, P0, 0.0) ≈ (Href - Diagonal(fri.ω)) * xr
     @test qt_operator(sys, (:phi_1, nport()); basis=:bare).data * xr ≈ dense_operator(port_operator(sys, (:phi_1, nport()))) * xr
 end
 

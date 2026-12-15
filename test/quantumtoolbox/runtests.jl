@@ -9,4 +9,5 @@ include("../helpers.jl")
     include("test_quantumtoolbox.jl")
     include("test_liouvillian.jl")
     include("test_collapse_dressed.jl")
+    include("test_bare_frame.jl")
 end

@@ -7,7 +7,8 @@ using LinearAlgebra
 using QuantumToolbox
 using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backend
 using KronFreeCircuits
-using KronFreeCircuits: System, Node, Port, KronFreeOperator, Frame, diagonal, operator, materialized, _on_storage, adapt
+using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
+                        _on_storage, adapt
 import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
                          _rotate_back
 
@@ -207,8 +208,11 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     return _bare_qobjevo(L, N), Frame(nothing)
 end
 
-# ---- interaction picture, in the frame of the diagonal Ω of 2π(H0 − E₀) in the evolved basis:
+include("quantumtoolbox/bare_frame.jl")
+
+# ---- interaction picture, in the frame Ω of the evolved basis:
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
+# Dressed: Ω is the diagonal of 2π(H0 − E₀). Bare: Ω is the frame of the individual subsystems (bare_frame.jl).
 # Dressed: H0 is diagonal and drops out; H_I(t) is a dense matrix refilled at each t (a MatrixOperator, so it takes a
 # ket or a block). Bare: a FunctionOperator; the phase vector is formed once per call, buffers follow the block
 # width. The drives are tuples (operators of different element types, one closure type per coefficient), applied by
@@ -350,9 +354,10 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
         L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
         return QobjEvo(L; type=Operator(), dims=n), Frame(Ω)
     end
-    H = _on_storage(operator(sys, node), on)
+    H0 = operator(sys, node)
+    H = _on_storage(H0, on)
     N = size(H, 1)
-    Ω = 2π .* (real.(diagonal(H)) .- E[1])
+    Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
     ops = Tuple(KronFreeApply(port_operator(sys, k, node; on), 2π, 0.0) for (k, _) in drives)
     Ωd = adapt(on, Ω)
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply

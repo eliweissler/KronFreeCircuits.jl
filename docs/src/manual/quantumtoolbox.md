@@ -17,11 +17,13 @@ Each `key` is a port `(mode, port)` or a joint port `[(mode, port), ...]`.
 A bare-basis drive needs its port formed by the child that owns the mode.
 A dressed drive uses the node's own port if it has one, and otherwise projects the children's ports onto the kept states.
 
-`frame=:interaction` writes `H(t)` in the frame of the diagonal of `2π (H0 − E₀)` in the evolved basis.
+`frame=:interaction` writes `H(t)` in a rotating frame of the evolved basis.
 
-- In the dressed basis this frame is exact, and only the rotated drives remain.
+- In the dressed basis the frame is the diagonal of `2π (H0 − E₀)`. It is exact, and only the rotated drives remain.
   Each step applies the phases to the state and multiplies by each port once, so the rotated matrix is never formed.
-- In the bare basis, which needs no eigenstates, the off-diagonal part of H0 stays and is rotated with the drives.
+- In the bare basis, which needs no eigenstates, the frame is that of the individual subsystems.
+  A product state rotates at the sum of its children's energies, and a raw basis axis at the diagonal of its own terms.
+  The couplings, their diagonal included, stay in `H(t)` and are rotated with the drives.
 
 The returned `Frame` takes a solution back to the lab frame with `to_lab(frame, ψ, t)`.
 

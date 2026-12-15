@@ -97,9 +97,12 @@ function to_dressed end
 `H(t)/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]` for `drives = [key_k => f_k, ...]`, `key_k` a port or joint-port key of `node`
 and `f_k(p, t)` its coefficient in GHz (QuantumToolbox's coefficient signature), for `sesolve`.
 
-`frame = :lab` returns `H(t)` itself. `frame = :interaction` returns it in the frame of the diagonal Ω of
-`2π (H0 − E₀)` in the evolved basis, `H_I(t) = e^{iΩt} (H(t) − diag Ω) e^{−iΩt}`. This is exact in the dressed basis
-(H0 drops out). In the bare basis the off-diagonal part of H0 stays and is rotated with the drives.
+`frame = :lab` returns `H(t)` itself. `frame = :interaction` returns it in a frame Ω, as
+`H_I(t) = e^{iΩt} (H(t) − diag Ω) e^{−iΩt}`. In the dressed basis Ω is the diagonal of `2π (H0 − E₀)`, so H0 drops
+out. In the bare basis Ω is the frame of the individual subsystems. The frequency of a product state is the sum of
+one frequency per axis, `2π` times the kept energies of a child node or `GivenSystem`, and for a raw basis axis
+`2π` times the diagonal of the part of H0 that acts on that axis alone. Each axis has its lowest frequency at zero.
+The rest of H0, the diagonal of the couplings included, stays in `H_I(t)` and is rotated with the drives.
 The returned [`Frame`](@ref) takes a solution back to the lab frame with [`to_lab`](@ref).
 
 `batch = true` (bare basis only) evolves an N×m block of initial states at once (any m, from
