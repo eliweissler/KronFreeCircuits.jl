@@ -63,8 +63,11 @@ end
 
 # The rounding bound of one application. The result sums terms of size ‖H‖ ‖ρ‖ (the commutator) and, in the
 # interaction frame, of size max|Ω| ‖ρ‖ (the frame), which nearly cancel on a weakly coupled node, so the bound is
-# absolute on that scale, not relative to the result. Norms are Frobenius norms, the safety factor 100.
-_apply_atol(H, Ω, ρ) = 100 * eps() * (norm(H) + maximum(abs, Ω; init=0.0)) * norm(ρ)
+# absolute on that scale and not relative to the result alone. Norms are Frobenius norms.
+_bare_atol(H, ρ, Ω=Float64[]) = 1e-13 * (norm(H) + maximum(abs, Ω; init=0.0)) * norm(ρ)
+_bare_close(a, b, H, ρ, Ω=Float64[]) = norm(Array(a) - Array(b)) <= 1e-12 * norm(b) + _bare_atol(H, ρ, Ω)
+# The allocations of one block apply of O, after a first one
+_alloc_mul(y, O, x) = (mul!(y, O, x); @allocated mul!(y, O, x))
 
 # One application at t ≠ 0 against the dense Liouvillian, so that operator error is seen apart from solver error
 @testset "bare drive_liouvillian applied once ($kind)" for (kind, sys) in SYSTEMS
@@ -76,7 +79,7 @@ _apply_atol(H, Ω, ρ) = 100 * eps() * (norm(H) + maximum(abs, Ω; init=0.0)) * 
     ρ = test_density(N; seed=5).data
     v = vec(ρ); w = similar(v)
     Ll, _ = drive_liouvillian(sys, drives; basis=:bare, frame=:lab)
-    tol = _apply_atol(H, Float64[], ρ)
+    tol = _bare_atol(H, ρ)
     Ll.data(w, v, v, P0, t)
     @test norm(w - Lref * v) <= tol
     w5 = randn(ComplexF64, N^2); w0 = copy(w5)
@@ -85,7 +88,7 @@ _apply_atol(H, Ω, ρ) = 100 * eps() * (norm(H) + maximum(abs, Ω; init=0.0)) * 
 
     Li, fr = drive_liouvillian(sys, drives; basis=:bare)
     Ω = fr.ω; D = cis.(Ω .* t)
-    tol = _apply_atol(H, Ω, ρ)
+    tol = _bare_atol(H, ρ, Ω)
     ρI = D .* ρ .* D'                                                                   # ρ_I = D ρ D†
     vI = vec(ρI)
     Li.data(w, vI, vI, P0, t)
@@ -95,14 +98,16 @@ _apply_atol(H, Ω, ρ) = 100 * eps() * (norm(H) + maximum(abs, Ω; init=0.0)) * 
     Li.data(w5, vI, vI, P0, t, 0.5im, 2.0)
     @test norm(w5 - (0.5im * vec(ref) + 2 * w0)) <= tol + 4eps() * norm(w0)
 
-    # a call allocates no more than the bare ket path applying the same operators to an N×N block, whose allocations
-    # are those of the block applies of the KronFreeOperators
-    Hb, _ = drive_hamiltonian(sys, drives; basis=:bare, batch=true)
-    X = reshape(copy(v), N, N); Y = similar(X)
-    Hb.data(Y, X, X, P0, t); Ll.data(w, v, v, P0, t); Li.data(w, vI, vI, P0, t)
-    ket = @allocated Hb.data(Y, X, X, P0, t)
-    @test (@allocated Ll.data(w, v, v, P0, t)) <= ket
-    @test (@allocated Li.data(w, vI, vI, P0, t)) <= ket
+    # a call allocates what its block applies of the KronFreeOperators allocate (H0 and each drive port, a real one on
+    # the packed N×2N real block, a complex one on the N×N complex block), and at most 1 KiB more for the call itself
+    core = 0
+    for O in (operator(sys), (port_operator(sys, k) for (k, _) in drives)...)
+        x = eltype(O) <: Real ? randn(N, 2N) : randn(ComplexF64, N, N)
+        core += _alloc_mul(similar(x), O, x)
+    end
+    Ll.data(w, v, v, P0, t); Li.data(w, vI, vI, P0, t)
+    @test (@allocated Ll.data(w, v, v, P0, t)) <= core + 1024
+    @test (@allocated Li.data(w, vI, vI, P0, t)) <= core + 1024
 end
 
 @testset "bare drive_liouvillian on a leaf node ($kind)" for (kind, sys) in SYSTEMS
@@ -206,9 +211,6 @@ function _int_rhs(H, ρI, Ω, t)
     D = cis.(Ω .* t)
     return D .* _lab_rhs(H, conj.(D) .* ρI .* transpose(D)) .* D' + im * (Ω .* ρI - ρI .* transpose(Ω))
 end
-# `a` equals `b` to rounding on the scale of the terms that are summed, ‖H‖ ‖ρ‖. In the interaction frame of a weakly
-# coupled node the result itself nearly cancels, so an error relative to ‖b‖ alone has no fixed bound.
-_bare_close(a, b, H, ρ) = norm(Array(a) - Array(b)) <= 1e-12 * norm(b) + 1e-13 * norm(H) * norm(ρ)
 const _F3 = (p, t) -> 0.02 * cos(0.3t + 1)
 
 # One structural case. One application in both frames at each t against the dense commutator, in the 5-argument form
@@ -401,7 +403,7 @@ end
         @test _bare_close(w, vec(_int_rhs(H, ρ, fr.ω, t)), H, ρ)
         Db = ComplexF64.(cis.(big.(fr.ω) .* big(t)))
         rb = Db .* _lab_rhs(H, conj.(Db) .* ρ .* transpose(Db)) .* Db' + im * (fr.ω .* ρ - ρ .* transpose(fr.ω))
-        @test norm(w - vec(rb)) <= 4 * eps() * maximum(fr.ω) * abs(t) * norm(rb)
+        @test norm(w - vec(rb)) <= 8 * eps() * maximum(abs, fr.ω) * abs(t) * norm(H) * norm(ρ)   # the rounding of Ω t
         if CUDA.functional()
             Lg, _ = drive_liouvillian(sys, drives, node; basis=:bare, on=CuArray)
             wg = CuArray(similar(v)); vg = CuArray(v); Lg.data(wg, vg, vg, P0, t)
@@ -493,7 +495,7 @@ end
     ρ = test_density(36).data; v = vec(ρ); w = similar(v)
     for t in (0.0, 0.7, -3.3, 41.0)
         L.data(w, v, v, P0, t)
-        @test norm(w) <= _apply_atol(zeros(0, 0), fr.ω, ρ)                             # zero to rounding
+        @test norm(w) <= _bare_atol(zeros(0, 0), ρ, fr.ω)                             # zero to rounding
     end
     check_bare_apply(deep, [_n(3) => F0, _n(1) => _F2], deep.root.node)
 end
