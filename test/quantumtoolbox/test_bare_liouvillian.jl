@@ -692,10 +692,10 @@ end
     end
     msg = call([:phi_1 => M])
     @test msg isa String && occursin("c_ops[1]", msg)
-    bad = port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))))
-    @test !ishermitian(bad)
-    msg = call([2 => M, (bad, 0.1)])
-    @test occursin("c_ops[2]", msg) && occursin("Hermitian", msg) && occursin("child => M", msg)
+    lie = KronFreeCircuits.KronFreeOperator([6, 6], [KronFreeCircuits.AxisTerm(1.0, [(1, KronFreeCircuits.DenseOp(M))])])
+    @test ishermitian(lie)                                                             # the default flag, wrongly
+    msg = call([2 => M, (lie, 0.1)])
+    @test occursin("c_ops[2]", msg) && occursin("hermitian=true", msg) && occursin("not Hermitian", msg)
     msg = call([port_operator(sys, (:phi_1, nport()), node.children[1])])          # another node's operator
     @test occursin("c_ops[1]", msg) && occursin("dims", msg)
     @test occursin("c_ops[1]", call([zeros(ComplexF64, 36, 36)]))                      # a dense N×N matrix is not a form
@@ -726,4 +726,477 @@ end
             @test isapprox(Array(wg), w; rtol=1e-12)
         end
     end
+end
+
+# ---- helpers of the cases below. The Lindblad right-hand side written out with dense N×N operators, in the lab frame
+#      and for ρ_I = D ρ D†, and one application against it without an N²×N² matrix.
+const _KF = KronFreeCircuits
+_lindblad(H, Cs, ρ) = -im * (H * ρ - ρ * H) + sum(C -> C * ρ * C' - (C' * C * ρ + ρ * C' * C) / 2, Cs; init=zero(ρ))
+function _lindblad(H, Cs, ρI, Ω, t)
+    D = cis.(Ω .* t)
+    return D .* _lindblad(H, Cs, conj.(D) .* ρI .* transpose(D)) .* D' + im * (Ω .* ρI - ρI .* transpose(Ω))
+end
+
+# One application of the bare Liouvillian with `cops`, both frames, each t, on the host and (with `device`) on the
+# device. `ref` lists the same operators in a form `_dense_cop` reads, for elements it does not (a Qobj, a device matrix).
+function check_bare_cops_rhs(sys, drives, node, cops; ts=(0.7,), device=false, ref=cops)
+    N = prod(materialized(sys, node).dims)
+    Cs = [_dense_cop(sys, node, c) for c in ref]
+    for on in (device && CUDA.functional() ? (Array, CuArray) : (Array,)), frame in (:lab, :interaction)
+        L, fr = drive_liouvillian(sys, drives, node; basis=:bare, c_ops=cops, frame, on)
+        Ω = frame === :lab ? Float64[] : fr.ω
+        for t in ts
+            H = _dense_bare_H(sys, drives, node, t)
+            s = norm(H) + sum(C -> norm(C)^2, Cs; init=0.0)
+            ρ = test_density(N; seed=5).data
+            r = frame === :lab ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, t)
+            v = on(vec(ρ)); w = similar(v)
+            L.data(w, v, v, P0, t)
+            @test _cop_close(w, vec(r), s, ρ, Ω)
+        end
+    end
+    return nothing
+end
+_apply_once(L, v, t=0.7; p=P0) = (w = similar(v); L.data(w, v, v, p, t); w)
+# A given system of n levels with a real symmetric port :x, a complex Hermitian port :y and the number :num
+function _given(name, n, seed)
+    C = _seeded_cop(n, seed; s=1.0)
+    return GivenSystem(name; energies=[0.9 * k^1.1 + 0.1 * seed for k in 0:n-1],
+                       operators=Dict(:x => real(C + C'), :y => Matrix(C + C'), :num => Matrix(Diagonal(0.0:n-1))))
+end
+_gx(m) = (m, Port(:x, 0)); _gy(m) = (m, Port(:y, 0))
+_fx(m) = Factor(m, Port(:x, 0)); _fy(m) = Factor(m, Port(:y, 0))
+_lower(n) = diagm(1 => sqrt.(1.0:n-1))
+_hand(dims, terms...; hermitian=false) =
+    _KF.KronFreeOperator(dims, [_KF.AxisTerm(c, [(a, _KF.DenseOp(X)) for (a, X) in fs]) for (c, fs...) in terms]; hermitian)
+
+# ---- KronFreeOperators that are not Hermitian take three applies with the adjoint. A lowering operator built by hand
+#      on one axis and on two, a port that is not Hermitian, a complex coefficient, a Hermitian operator whose flag is
+#      false (the general path, equal to the fast one), an operator on a leaf, a flag that claims Hermitian wrongly.
+@testset "bare c_ops: KronFreeOperators that are not Hermitian ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; dims = materialized(sys, node).dims; dr = _BARE_DRIVES(sys)
+    a1 = _hand(dims, (0.2, (1, _lower(6))))                                           # σ⁻ like, on axis 1
+    a12 = _hand(dims, (0.1, (1, _lower(6)), (2, Matrix(_lower(6)'))))                 # a ⊗ b† on two axes
+    ext = port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))))
+    @test !ishermitian(a1) && !ishermitian(a12) && !ishermitian(ext) && eltype(a1) <: Real
+    cops = Any[a1, (a12, 0.3 - 0.4im), (ext, 0.05 + 0.02im)]
+    A = drive_liouvillian(sys, dr; basis=:bare, c_ops=cops)[1].data.op
+    @test all(C -> C isa QTExt.GeneralCollapse, A.cops)
+    check_bare_collapse(sys, dr, node, cops; solves=kind === :real ? (:interaction,) : ())
+    check_bare_cops_rhs(sys, dr, node, Any[(a1, 2.0im), node.children[2] => _seeded_cop(6, 3), (ext, -0.1)]; ts=(0.7, -2.1), device=true)
+
+    # a Hermitian operator whose flag is false takes the general path and gives the fast path's dissipator
+    B = _seeded_cop(6, 4); B = B + B'
+    hf = _hand(dims, (1.0, (2, B))); ht = _hand(dims, (1.0, (2, B)); hermitian=true)
+    v = vec(test_density(36; seed=5).data); ρ = reshape(v, 36, 36)
+    for frame in (:lab, :interaction)
+        Lf, fr = drive_liouvillian(sys, dr; basis=:bare, frame, c_ops=[(hf, 0.3)])
+        Lt, _ = drive_liouvillian(sys, dr; basis=:bare, frame, c_ops=[(ht, 0.3)])
+        @test Lf.data.op.cops[1] isa QTExt.GeneralCollapse && Lt.data.op.cops[1] isa QTExt.OperatorCollapse
+        H = _dense_bare_H(sys, dr, node, 0.7)
+        @test _cop_close(_apply_once(Lf, v), _apply_once(Lt, v), norm(H) + 0.09 * norm(B)^2 * 6, ρ, frame === :lab ? Float64[] : fr.ω)
+    end
+
+    # on a leaf node, a port that is not Hermitian and a lowering operator built by hand
+    leafn = node.children[1]; nl = materialized(sys, leafn).dims
+    el = port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))), leafn)
+    check_bare_cops_rhs(sys, [(:phi_1, nport()) => F0], leafn, Any[(el, 0.1im), _hand(nl, (0.1, (1, _lower(nl[1]))))]; device=true)
+
+    # a flag that claims Hermitian for an operator that is not
+    lie = _hand(dims, (0.2, (1, _lower(6))); hermitian=true)
+    msg = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[a1, (lie, 0.5)]))
+    @test msg isa String && occursin("c_ops[2]", msg) && occursin("hermitian=true", msg)
+end
+
+@testset "bare c_ops: a Hermitian product of factors that are not Hermitian" begin
+    a = _lower(4); b = _lower(3)
+    ga = GivenSystem(:a; energies=[0.0, 4.1, 8.0, 11.7], operators=Dict(:x => a + a', :ix => Matrix(im * (a + a'))))
+    gb = GivenSystem(:b; energies=[0.3, 5.5, 10.2], operators=Dict(:x => b + b', :ix => Matrix(im * (b + b'))))
+    gs = materialize(Node([ga, gb]; solver=Dense(), keep=lowest(12)), [Term(Coefficient(0.1), [Factor(:a, Port(:x, 0)), Factor(:b, Port(:x, 0))])], (;))
+    O = port_operator(gs, [(:a, Port(:ix, 0)), (:b, Port(:ix, 0))])
+    Od = dense_operator(O)
+    @test !ishermitian(O) && norm(Od - Od') == 0                                       # NOTE 2 of the adversary
+    check_bare_cops_rhs(gs, [(:a, Port(:x, 0)) => F0], gs.root.node, Any[(O, 0.3), 2 => 0.5b])
+end
+
+# ---- (O, c) squares c in double precision. A Float32 keeps its value, a narrow integer does not wrap, a square that
+#      overflows is refused.
+@testset "bare c_ops: (O, c) squares c in double precision" begin
+    sys = SYSTEMS[1][2]; O = port_operator(sys, (:phi_1, nport())); v = vec(test_density(36; seed=5).data)
+    w0 = _apply_once(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab)), v)
+    dissipator(c) = _apply_once(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, c_ops=[(O, c)])), v) - w0
+    for (c, cref) in ((0.3f0, Float64(0.3f0)), (ComplexF32(0.3, 0.1), ComplexF64(ComplexF32(0.3, 0.1))), (Int8(20), 20.0),
+                      (UInt8(20), 20.0))
+        @test isapprox(dissipator(c), dissipator(cref); rtol=1e-12)
+    end
+    s(c) = drive_liouvillian(sys, Pair[]; basis=:bare, c_ops=[(O, c)])[1].data.op.cops[1].s
+    @test s(Int8(20)) == 400 && s(0.3f0) == Float64(0.3f0)^2 && s(Int16(200)) == 40000
+    for c in (1e160, 1e200, Inf)
+        msg = errmsg(() -> drive_liouvillian(sys, Pair[]; basis=:bare, c_ops=Any[O, (O, c)]))
+        @test msg isa String && occursin("c_ops[2]", msg) && occursin("not finite", msg)
+    end
+end
+
+# ---- At mesolve's default tolerances a bare interaction-frame solve stays Hermitian with trace one. The output is
+#      formed in Hermitian pairs and the input reads the Hermitian part, so the solver's rounding cannot seed an
+#      anti-Hermitian part, and one in the start state is never amplified.
+@testset "bare interaction frame: a solve at default tolerances stays Hermitian with trace one" begin
+    a = _lower(4); b = _lower(3)
+    ga = GivenSystem(:a; energies=[0.0, 4.1, 8.0, 11.7], operators=Dict(:num => Matrix(a' * a)))
+    gb = GivenSystem(:b; energies=[0.3, 5.5, 10.2], operators=Dict(:num => Matrix(b' * b)))
+    num(m) = Factor(m, Port(:num, 0))
+    unc = materialize(Node([ga, gb]; solver=Dense(), keep=lowest(12)),
+                      [Term(Coefficient(0.2), [num(:b)]), Term(Coefficient(0.1), [num(:a)]), Term(Coefficient(0.07), [num(:a), num(:b)])], (;))
+    hermitian_start(n) = (ρ = test_density(n).data; Qobj((ρ + ρ') / 2; dims=n))
+    L, _ = drive_liouvillian(unc, Pair[]; basis=:bare, c_ops=[1 => sqrt(0.8) * a, 2 => sqrt(1.04) * b])   # decay to the lowest state
+    ρ = mesolve(L, hermitian_start(12), [0.0, 60.0]; progress_bar=Val(false)).states[end].data
+    @test norm(ρ - ρ') == 0                                                            # 2.5e-5 before the fix
+    @test minimum(eigvals(Hermitian(Matrix(ρ)))) > -1e-6 && abs(1 - real(ρ[1, 1])) < 1e-6
+    sys = SYSTEMS[1][2]; node = sys.root.node; N = 36
+    cops = Any[1 => 0.3 * triu(port(sys, :phi_1, nport(), node.children[1]), 1), 2 => 0.3 * triu(port(sys, :phi_2, nport(), node.children[2]), 1)]
+    X = [cis(0.3i + 0.7j) / (i + j) for i in 1:N, j in 1:N]; X = X - X'; X = 1e-10 * X / (norm(X) / 2)
+    for (c, δ) in ((cops, zero(X)), (nothing, X))                                     # the second starts 1e-10 away from Hermitian
+        L, _ = drive_liouvillian(sys, _BARE_DRIVES(sys); basis=:bare, c_ops=c)
+        ρ0 = hermitian_start(N)
+        ρ = mesolve(L, Qobj(ρ0.data + δ; dims=N), [0.0, 20.0]; progress_bar=Val(false)).states[end].data
+        iszero(δ) && @test norm(ρ - ρ') == 0                                           # 2.7e-4 before the fix
+        @test norm(ρ - ρ') / 2 < 1e-9                                                  # 5.0e-4 before, from 1e-10
+        @test abs(real(tr(ρ)) - 1) < 1e-10                                              # 4.4e-7 and 1.2e-6 before
+    end
+end
+
+# ---- Axis placement. Children of sizes (2, 3, 5) and (2, 3, 5, 4), a local operator on every axis by index and by
+#      object, one child named several times, twenty local operators at once, children in reversed order.
+@testset "bare c_ops: every axis of unequal children, by index and by object" begin
+    spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
+    N3(i) = Factor(Symbol("phi_$i"), nport())
+    body3 = [Term(Coefficient(0.05), [N3(2), N3(3)]), Term(Coefficient(0.03), [N3(1), N3(3)]), Term(Coefficient(0.01), [N3(1), N3(2), N3(3)])]
+    flat = materialize(Node([_tleaf(1, lowest(2)), _tleaf(2, lowest(3)), _tleaf(3, lowest(5))]; solver=Dense(), keep=lowest(30)),
+                       spec3, θ3; extra_terms=body3)
+    fn = flat.root.node; dims = materialized(flat, fn).dims
+    @test dims == [2, 3, 5]
+    d3 = [_n(1) => F0, _n(3) => _F2, [_n(2), _n(3)] => _F3]
+    v = vec(test_density(30; seed=5).data)
+    for a in 1:3
+        M = _seeded_cop(dims[a], 10 + a)
+        check_bare_cops_rhs(flat, d3, fn, [a => M]; device=a == 2)
+        Li = first(drive_liouvillian(flat, d3; basis=:bare, c_ops=[a => M]))
+        Lo = first(drive_liouvillian(flat, d3; basis=:bare, c_ops=[fn.children[a] => M]))
+        @test _apply_once(Li, v) == _apply_once(Lo, v)                                # the same object either way
+    end
+    twenty = [(a = 1 + k % 3; a => _seeded_cop(dims[a], 100 + k; s=0.1)) for k in 0:19]
+    check_bare_cops_rhs(flat, d3, fn, Any[twenty..., fn.children[3] => _seeded_cop(5, 3), port_operator(flat, _n(2)),
+                                          (port_operator(flat, [_n(1), _n(3)]), 0.3im), (operator(flat), 0.02)])
+
+    g4 = [_given(:a, 2, 1), _given(:b, 3, 2), _given(:c, 5, 3), _given(:d, 4, 4)]
+    terms = [Term(Coefficient(0.1), [_fx(:a), _fx(:b)]), Term(Coefficient(0.07), [_fx(:b), _fx(:c)]), Term(Coefficient(0.05), [_fx(:c), _fx(:d)]),
+             Term(Coefficient(0.02), [_fx(:a), _fx(:b), _fx(:c), _fx(:d)]), Term(Coefficient(0.04), [_fy(:a), _fx(:c)]), Term(Coefficient(0.2), [_fy(:d)])]
+    s4 = materialize(Node(g4; solver=Dense(), keep=lowest(120)), terms, (;)); n4 = s4.root.node
+    dm = materialized(s4, n4).dims; dr = [_gx(:a) => F0, _gy(:c) => _F2]
+    @test dm == [2, 3, 5, 4]
+    check_bare_cops_rhs(s4, dr, n4, Any[g4[3] => _seeded_cop(5, 1), 2 => _seeded_cop(3, 2), g4[1] => _seeded_cop(2, 3), 4 => _seeded_cop(4, 4),
+                                        port_operator(s4, _gx(:b)), (port_operator(s4, _gy(:d)), 0.3 - 0.2im), (port_operator(s4, [_gx(:a), _gy(:c)]), 0.1)];
+                        ts=(0.7, -2.1))
+    s4r = materialize(Node(reverse(g4); solver=Dense(), keep=lowest(120)), terms, (;))   # the children reversed, named by object
+    @test materialized(s4r, s4r.root.node).dims == [4, 5, 3, 2]
+    check_bare_cops_rhs(s4r, dr, s4r.root.node, Any[g4[3] => _seeded_cop(5, 1), g4[1] => _seeded_cop(2, 3), g4[4] => _seeded_cop(4, 9)])
+end
+
+# ---- The matrix M. Triangular, rank one, zero, single precision, real, integer, wrapped, sparse, a Qobj, a device
+#      matrix. The identity contributes nothing. M is copied. What is not an n_c×n_c matrix is refused by position.
+@testset "bare c_ops: the kinds of matrix M ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; dr = _BARE_DRIVES(sys); B = _seeded_cop(6, 5); N = 36
+    kinds = Any[triu(B, 1), tril(B, -1), B[:, 1] * B[2, :]', zeros(6, 6), Float32.(real(B)), real(B), [i == j + 1 ? 1 : 0 for i in 1:6, j in 1:6],
+                Diagonal(B), B', transpose(B), sparse(triu(B, 2)), UpperTriangular(B), Qobj(B)]
+    CUDA.functional() && push!(kinds, CuArray(B))
+    for M in kinds
+        check_bare_cops_rhs(sys, dr, node, [2 => M]; ref=[2 => (M isa QuantumObject ? M.data : Array(M))], device=M isa CuArray)
+    end
+    ρ = test_density(N; seed=5).data; v = vec(ρ); H = _dense_bare_H(sys, dr, node, 0.7)
+    for frame in (:lab, :interaction)
+        L0, fr = drive_liouvillian(sys, dr; basis=:bare, frame)
+        LI, _ = drive_liouvillian(sys, dr; basis=:bare, frame, c_ops=[1 => Matrix(1.0I, 6, 6), 2 => cis(0.3) * Matrix(I, 6, 6)])
+        Ω = frame === :lab ? Float64[] : fr.ω
+        @test _cop_close(_apply_once(LI, v), _apply_once(L0, v), norm(H) + 72, ρ, Ω)   # the identity contributes nothing
+    end
+    M = copy(B); L = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=[1 => M]))
+    w = _apply_once(L, v); M .= 0
+    @test _apply_once(L, v) == w                                                      # M is copied at construction
+    for bad in (zeros(6, 5), zeros(5, 5), zeros(36, 36), zeros(6), zeros(6, 6, 1), fill("a", 6, 6), 1.0, nothing, Qobj(zeros(ComplexF64, 6)), fill(Inf, 6, 6))
+        msg = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[1 => B, 2 => bad]))
+        @test msg isa String && occursin("c_ops[2]", msg)
+    end
+end
+
+# ---- KronFreeOperator forms. The node's own operator, the same object twice, coefficients of every sign and type,
+#      operators built by hand (the identity, a diagonal, dense factors), an operator stored on the other device.
+@testset "bare c_ops: KronFreeOperator forms ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; dr = _BARE_DRIVES(sys); k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
+    O = port_operator(sys, k1); O2 = port_operator(sys, k2); Oj = port_operator(sys, [k1, k2]); H0 = operator(sys)
+    check_bare_cops_rhs(sys, dr, node, Any[(H0, 0.02), O, O, (O, 0.5), (O, -0.5im)])  # energy dephasing, one object twice
+    check_bare_cops_rhs(sys, dr, node, Any[O, (O2, 0.3), (Oj, 0.2im), (H0, 0.01), 1 => _seeded_cop(6, 1)]; ts=(0.7, -2.1), device=true)
+    for c in (-0.4, true, 1 // 3, big"0.25", 2, 0)
+        check_bare_cops_rhs(sys, Pair[], node, Any[(O, c)])
+    end
+    v = vec(test_density(36; seed=5).data)
+    for frame in (:lab, :interaction)                                                  # c = 0 adds exactly nothing
+        @test _apply_once(first(drive_liouvillian(sys, dr; basis=:bare, frame, c_ops=[(O, 0)])), v) ==
+              _apply_once(first(drive_liouvillian(sys, dr; basis=:bare, frame)), v)
+    end
+    Bh = _seeded_cop(6, 4); Bh = Bh + Bh'
+    hand = [_hand([6, 6], (1.0, (2, Bh)); hermitian=true),                              # complex Hermitian on one axis
+            _hand([6, 6], (1.0, (1, real(Bh))); hermitian=true),                        # real symmetric
+            _hand([6, 6], (0.5, (1, real(Bh)), (2, real(Bh * Bh))); hermitian=true),    # two factors
+            _hand([6, 6], (0.5, (1, Bh), (2, Matrix(Bh * Bh))); hermitian=true),
+            _KF.KronFreeOperator([6, 6], _KF.AxisTerm{Float64}[]; constant=0.7),        # a multiple of the identity
+            _KF.KronFreeOperator([6, 6], [_KF.AxisTerm(1.0, [(1, _KF.DiagonalOp(collect(1.0:6)))])]),   # stored as bands
+            _KF.with_block_capacity(O, 5)]
+    @test hand[5].bands !== nothing && hand[6].bands !== nothing && hand[1].bands === nothing
+    check_bare_cops_rhs(sys, dr, node, Any[(Oh, c) for Oh in hand for c in (1, 0.3im)])
+    if CUDA.functional()
+        Og = port_operator(sys, k1; on=CuArray)
+        L = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[Og, (Og, 0.2)]))             # a device operator, on = Array
+        Lh = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[O, (O, 0.2)]))
+        @test isapprox(_apply_once(L, v), _apply_once(Lh, v); rtol=1e-12)
+        @test Og.on === CuArray && Og.diag isa CuArray                                           # the caller's operator stays
+        Lg = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[O, (O, 0.2)], on=CuArray))  # a host operator, on = CuArray
+        @test isapprox(Array(_apply_once(Lg, CuArray(v))), _apply_once(Lh, v); rtol=1e-12)
+        @test O.on === Array
+    end
+end
+
+# ---- Scratch. A collapse operator shares scratch inside one Liouvillian and never with the caller. The caller applies
+#      its operator to blocks of every width between calls, and three Liouvillians built from the same objects are
+#      called in turn. Every result stays what it was, to the bit.
+@testset "bare c_ops: the caller's operator and Liouvillians of the same objects ($kind)" for (kind, sys) in SYSTEMS
+    dr = _BARE_DRIVES(sys); k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
+    for on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+        Ou = port_operator(sys, k1; on); M = _seeded_cop(6, 3)
+        Oe = port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))); on)   # not Hermitian
+        cops = Any[Ou, (Ou, 0.3), 2 => M, (port_operator(sys, k2; on), 0.2), (Oe, 0.1)]
+        La = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=cops, on))
+        Lb = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=cops, frame=:lab, on))
+        Lc = first(drive_liouvillian(sys, [k2 => _F3]; basis=:bare, c_ops=Any[(Ou, 0.7), 2 => M, Oe], on))
+        v = on(vec(test_density(36; seed=2).data))
+        wa = Array(_apply_once(La, v)); wb = Array(_apply_once(Lb, v)); wc = Array(_apply_once(Lc, v, 1.3))
+        Od = dense_operator(_KF._on_storage(Ou, Array))
+        for m in (1, 36, 100)
+            X = [cis(0.3i * j) / (i + j) for i in 1:36, j in 1:m]; eltype(Ou) <: Real && (X = real(X))
+            Xd = on(X); Y = similar(Xd)
+            mul!(Y, Ou, Xd)
+            @test isapprox(Array(Y), Od * X; rtol=1e-12)
+            @test Array(_apply_once(La, v)) == wa
+            mul!(Y, Ou, Xd)
+            @test Array(_apply_once(Lb, v)) == wb && Array(_apply_once(Lc, v, 1.3)) == wc && Array(_apply_once(La, v)) == wa
+        end
+        A = La.data.op
+        @test all(C -> C isa QTExt.LocalCollapse || (C.O !== Ou && C.O.buf1 !== Ou.buf1 && C.O.buf1 !== Oe.buf1), A.cops)
+    end
+end
+
+# ---- Frames and times. Every form at t = 0, 10³ and ±10⁵ ns against the hand-rotated right-hand side, and solves
+#      from a start time other than zero against QuantumToolbox's dense mesolve, the device included.
+@testset "bare c_ops: large times and a start time other than zero" begin
+    let (kind, sys) = SYSTEMS[2]
+        node = sys.root.node; O = port_operator(sys, (:phi_1, nport()))
+        cops = Any[1 => _seeded_cop(6, 1), node.children[2] => _seeded_cop(6, 2), (O, 0.05 + 0.02im), port_operator(sys, (:phi_2, nport()))]
+        check_bare_cops_rhs(sys, _BARE_DRIVES(sys), node, cops; ts=(0.0, 1e3, 1e5, -1e5), device=true)
+    end
+    a = _lower(4); b = _lower(3)
+    ga = GivenSystem(:a; energies=[0.0, 4.1, 8.0, 11.7], operators=Dict(:x => a + a', :num => Matrix(a' * a), :y => Matrix(im * (a - a'))))
+    gb = GivenSystem(:b; energies=[0.3, 5.5, 10.2], operators=Dict(:x => b + b', :num => Matrix(b' * b)))
+    terms = [Term(Coefficient(0.1), [Factor(:a, Port(:x, 0)), Factor(:b, Port(:x, 0))]), Term(Coefficient(0.3), [Factor(:b, Port(:x, 0))]),
+             Term(Coefficient(0.05), [Factor(:a, Port(:y, 0)), Factor(:b, Port(:num, 0))])]
+    cs = materialize(Node([ga, gb]; solver=Dense(), keep=lowest(12)), terms, (;)); cn = cs.root.node; N = 12
+    drives = [(:a, Port(:y, 0)) => F0, (:b, Port(:x, 0)) => _F2]
+    cops = Any[ga => 0.5a, 2 => _seeded_cop(3, 2; s=0.4), (port_operator(cs, (:a, Port(:num, 0))), 0.2 + 0.1im),
+               port_operator(cs, [(:a, Port(:x, 0)), (:b, Port(:x, 0))]), (port_operator(cs, (:a, Port(:y, 0))), 0.3),
+               (_hand([4, 3], (0.4, (1, a), (2, Matrix(b')))), 0.5im)]                    # not Hermitian
+    Hd = dense_bare_hamiltonian(cs, drives, cn); Cd = [Qobj(sparse(_dense_cop(cs, cn, c)); dims=N) for c in cops]
+    ρ0 = test_density(N; seed=5)
+    t0 = 3.0; tl = [t0, t0 + 1.0]
+    ref = _me_tight(Hd, ρ0, tl, Cd).data
+    @test norm(ref - ρ0.data) > 0.1                                                    # the evolution is seen
+    for (frame, on) in ((:lab, Array), (:interaction, Array), (:interaction, CuArray))
+        on === CuArray && !CUDA.functional() && continue
+        L, fr = drive_liouvillian(cs, drives, cn; basis=:bare, c_ops=cops, frame, on)
+        start = to_lab(fr, Qobj(on(ρ0.data); dims=N), -t0)                             # ρ_I(t0) = D(t0) ρ D(t0)†
+        ρ = Array(to_lab(fr, _me_tight(L, start, tl), tl[end]).data)
+        @test isapprox(ρ, ref; atol=1e-8)
+        @test abs(tr(ρ) - 1) < 1e-12 && norm(ρ - ρ') < 1e-12 && minimum(eigvals(Hermitian(ρ))) > 0
+    end
+end
+
+# ---- Tree shapes and keeps. A node child beside a raw axis in both orders, kept states out of order and without the
+#      lowest, a node child with such a keep, a banded leaf with operators that are not banded, one kept state. And the
+#      convention of M. A child's own port matrix given as child => M is the port operator of the node.
+@testset "bare c_ops: raw axes, kept states, the convention of M" begin
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
+    N3(i) = Factor(Symbol("phi_$i"), nport())
+    pairs3 = [Term(Coefficient(0.05), [N3(2), N3(3)]), Term(Coefficient(0.03), [N3(1), N3(3)])]
+    dr = [_n(1) => F0, _n(2) => _F2]
+    for children in (Any[:phi_2 => ChargeBasis(6), _tleaf(1, lowest(5))], Any[_tleaf(1, lowest(5)), :phi_2 => ChargeBasis(6)])
+        m = materialize(Node(children; solver=Dense(), keep=lowest(10)), spec2, θ2); nd = m.root.node
+        a = findfirst(c -> c isa Node, nd.children); r = 3 - a; dm = materialized(m, nd).dims
+        check_bare_cops_rhs(m, dr, nd, Any[a => _seeded_cop(5, 1), nd.children[a] => _seeded_cop(5, 2), port_operator(m, _n(2)), (port_operator(m, _n(1)), 0.3)])
+        msg = errmsg(() -> drive_liouvillian(m, dr, nd; basis=:bare, c_ops=[a => _seeded_cop(5, 1), r => zeros(dm[r], dm[r])]))
+        @test msg isa String && occursin("c_ops[2]", msg) && occursin("raw basis", msg)
+        msg = errmsg(() -> drive_liouvillian(m, dr, nd; basis=:bare, c_ops=[nd.children[r] => zeros(dm[r], dm[r])]))
+        @test msg isa String && occursin("c_ops[1]", msg) && occursin("Pair", msg)
+    end
+    k1 = _tleaf(1, indices([4, 1, 3])); k2 = _tleaf(2, indices([5, 2]))
+    ks = materialize(Node([k1, k2]; solver=Dense(), keep=lowest(6)), spec2, θ2)
+    check_bare_cops_rhs(ks, dr, ks.root.node, Any[k1 => _seeded_cop(3, 1), 2 => _seeded_cop(2, 2), port_operator(ks, _n(1))]; ts=(0.7, -2.1))
+    l1 = _tleaf(1, lowest(3)); l2 = _tleaf(2, lowest(5)); l3 = _tleaf(3, indices([3, 1]))
+    mid = Node([l1, l2]; solver=Dense(), keep=indices([7, 2, 5, 1]), ports=[_n(1), _n(2)])
+    deep = materialize(Node([l3, mid]; solver=Dense(), keep=lowest(8)), spec3, θ3; extra_terms=pairs3)
+    check_bare_cops_rhs(deep, [_n(3) => F0, _n(1) => _F2], deep.root.node, Any[mid => _seeded_cop(4, 1), 1 => _seeded_cop(2, 2), port_operator(deep, _n(2))])
+    check_bare_cops_rhs(deep, dr, mid, Any[l1 => _seeded_cop(3, 1), 2 => _seeded_cop(5, 2), (port_operator(deep, _n(2), mid), 0.2im), operator(deep, mid)])
+    for bad in (l1, deep.root.node, materialized(deep, mid))                           # a grandchild, the node itself, a MaterializedNode
+        msg = errmsg(() -> drive_liouvillian(deep, [_n(3) => F0]; basis=:bare, c_ops=[bad => zeros(3, 3)]))
+        @test msg isa String && occursin("c_ops[1]", msg)
+    end
+    # the kept eigenbasis of a child, in the order kept. The child's own port matrix on its axis is the node's port operator.
+    for (s, nd, ch, key) in ((ks, ks.root.node, k1, _n(1)), (deep, deep.root.node, mid, _n(1)), (deep, deep.root.node, l3, _n(3)),
+                             (SYSTEMS[2][2], SYSTEMS[2][2].root.node, SYSTEMS[2][2].root.node.children[2], (:phi_2, nport())))
+        La, fr = drive_liouvillian(s, Pair[], nd; basis=:bare, c_ops=[ch => port(s, key[1], key[2], ch)])
+        Lb = first(drive_liouvillian(s, Pair[], nd; basis=:bare, c_ops=[port_operator(s, key, nd)]))
+        L0 = first(drive_liouvillian(s, Pair[], nd; basis=:bare))
+        ρ = test_density(prod(materialized(s, nd).dims); seed=5).data; v = vec(ρ)
+        wa = _apply_once(La, v); wb = _apply_once(Lb, v); w0 = _apply_once(L0, v)
+        @test norm(wb - w0) > 1e-5                                                     # the dissipator is seen
+        @test _cop_close(wa, wb, norm(dense_operator(port_operator(s, key, nd)))^2, ρ, fr.ω)
+    end
+    cl = materialize(Node([:phi_1 => ChargeBasis(5), :phi_2 => ChargeBasis(4)]; solver=Dense(), keep=lowest(10)), spec2, θ2)
+    dm = materialized(cl, cl.root.node).dims
+    @test operator(cl).bands !== nothing                                              # no operator with scratch to share
+    B1 = _seeded_cop(dm[1], 1); B1 = B1 + B1'; B2 = real(_seeded_cop(dm[2], 2)); B2 = B2 + B2'
+    Oc = _hand(dm, (1.0, (1, B1)); hermitian=true); Or = _hand(dm, (1.0, (2, B2)); hermitian=true)
+    check_bare_cops_rhs(cl, dr, cl.root.node, Any[Oc, (Or, 0.3im), port_operator(cl, _n(2)), (operator(cl), 0.01), port_operator(cl, [_n(1), _n(2)]),
+                                                  (_hand(dm, (0.3, (1, _lower(dm[1])))), 0.5)])
+    check_bare_cops_rhs(cl, Pair[], cl.root.node, Any[Or])
+    o1 = materialize(Node([_tleaf(1, lowest(4)), _tleaf(2, lowest(1))]; solver=Dense(), keep=lowest(3)), spec2, θ2)
+    check_bare_cops_rhs(o1, [_n(1) => F0], o1.root.node, Any[1 => _seeded_cop(4, 1), 2 => fill(0.3 + 0.1im, 1, 1)])
+end
+
+# ---- Physics. On a node without coupling a lowering operator on one child empties that child's levels as a damped
+#      oscillator does (a binomial in e^{−γt}) and leaves the other child alone. Pure dephasing leaves every
+#      population and damps a coherence at γφ (m − n)². The lowering operator is given locally and as a KronFreeOperator.
+@testset "bare c_ops: decay and dephasing on a node without coupling" begin
+    a = _lower(4); b = _lower(3)
+    ga = GivenSystem(:a; energies=[0.0, 4.1, 8.0, 11.7], operators=Dict(:num => Matrix(a' * a)))
+    gb = GivenSystem(:b; energies=[0.3, 5.5, 10.2], operators=Dict(:num => Matrix(b' * b)))
+    num(m) = Factor(m, Port(:num, 0))
+    sys = materialize(Node([ga, gb]; solver=Dense(), keep=lowest(12)),
+                      [Term(Coefficient(0.2), [num(:b)]), Term(Coefficient(0.1), [num(:a)]), Term(Coefficient(0.07), [num(:a), num(:b)])], (;))
+    node = sys.root.node; N = 12; idx(i, j) = i + 4 * (j - 1)                           # axis 1 fastest
+    γ = 0.8; γφ = 0.35; T = 1.3; s = exp(-γ * T)
+    final(cops, ρ0, frame, on) = ((L, fr) = drive_liouvillian(sys, Pair[], node; basis=:bare, c_ops=cops, frame, on);
+                                  Array(to_lab(fr, _me_tight(L, Qobj(on(ρ0); dims=N), [0.0, T]), T).data))
+    pa(ρ) = [sum(real(ρ[idx(i, j), idx(i, j)]) for j in 1:3) for i in 1:4]; pb(ρ) = [sum(real(ρ[idx(i, j), idx(i, j)]) for i in 1:4) for j in 1:3]
+    for (frame, on) in ((:lab, Array), (:interaction, Array), (:interaction, CuArray))
+        on === CuArray && !CUDA.functional() && continue
+        ρ0 = zeros(ComplexF64, N, N); ρ0[idx(4, 2), idx(4, 2)] = 1                     # the top level of a
+        for cop in (ga => sqrt(γ) * a, _hand([4, 3], (sqrt(γ), (1, a))))
+            ρ = final([cop], ρ0, frame, on)
+            @test isapprox(pa(ρ), [binomial(3, k) * s^k * (1 - s)^(3 - k) for k in 0:3]; atol=1e-9)
+            @test isapprox(pb(ρ), [0, 1, 0]; atol=1e-12)
+        end
+        ρ0 = zeros(ComplexF64, N, N); ρ0[idx(2, 3), idx(2, 3)] = 1                     # the top level of b
+        ρ = final([2 => sqrt(γ) * b], ρ0, frame, on)
+        @test isapprox(pb(ρ), [binomial(2, k) * s^k * (1 - s)^(2 - k) for k in 0:2]; atol=1e-9)
+        @test isapprox(pa(ρ), [0, 1, 0, 0]; atol=1e-12)
+        ψ = zeros(ComplexF64, N); ψ[idx(1, 1)] = 0.6; ψ[idx(3, 1)] = 0.5im; ψ[idx(2, 3)] = sqrt(1 - 0.36 - 0.25); ρ0 = ψ * ψ'
+        for cops in (Any[1 => sqrt(2γφ) * Matrix(a' * a)], Any[(port_operator(sys, (:a, Port(:num, 0))), sqrt(2γφ) * cis(0.4))])
+            ρ = final(cops, ρ0, frame, on)
+            @test isapprox(diag(ρ), diag(ρ0); atol=1e-12)                              # populations stay
+            @test isapprox(abs(ρ[idx(1, 1), idx(3, 1)]), abs(ρ0[idx(1, 1), idx(3, 1)]) * exp(-4γφ * T); atol=1e-9)
+            @test isapprox(abs(ρ[idx(1, 1), idx(2, 3)]), abs(ρ0[idx(1, 1), idx(2, 3)]) * exp(-γφ * T); atol=1e-9)
+        end
+    end
+end
+
+# ---- Both bases. Where the root keeps every state the bare equation with c_ops and the dressed equation with the same
+#      operators transformed, V† C V, give the same density after the same transformation.
+@testset "bare c_ops agree with the dressed basis ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; N = 36; V = eigenvectors(sys); tl = [0.0, 0.4]
+    cops = Any[node.children[1] => _seeded_cop(6, 11; s=0.3), (port_operator(sys, (:phi_1, nport())), 0.05 + 0.02im),
+               2 => 0.2 * triu(port(sys, :phi_2, nport(), node.children[2]), 1),
+               (port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32)))), 0.04)]
+    Cb = [_dense_cop(sys, node, c) for c in cops]
+    ρ0 = test_density(N; seed=3)
+    Lb, frb = drive_liouvillian(sys, _BARE_DRIVES(sys); basis=:bare, c_ops=cops)
+    ρb = to_lab(frb, _me_tight(Lb, ρ0, tl), tl[end]).data
+    Ld, frd = drive_liouvillian(sys, _BARE_DRIVES(sys); n=N, c_ops=[V' * C * V for C in Cb])
+    ρd = to_lab(frd, _me_tight(Ld, Qobj(V' * ρ0.data * V; dims=N), tl), tl[end]).data
+    @test norm(ρb - ρ0.data) > 0.1
+    @test isapprox(V' * ρb * V, ρd; atol=1e-8)
+    @test abs(tr(ρb) - 1) < 1e-12 && norm(ρb - ρb') < 1e-12 && minimum(eigvals(Hermitian(ρb))) > 0
+end
+
+# ---- Input checks. Containers that are refused, the position named for an element of a tuple and of a generator,
+#      forms that are nearly right, a child named by something else, the dressed path given a bare form. A non-empty
+#      generator builds the operator of the same vector.
+@testset "bare c_ops: containers and elements that are refused" begin
+    sys = SYSTEMS[1][2]; k1 = (:phi_1, nport()); dr = [k1 => F0]; M = _seeded_cop(6, 1); O = port_operator(sys, k1)
+    call(c; kw...) = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=c, kw...))
+    for c in (Dict(1 => M), "decay", 0.1, (a=1 => M,), zip([1, 2], [M, M]))
+        @test occursin("vector, tuple or generator", call(c))
+    end
+    for c in (O, M, Qobj(M))
+        @test occursin("wrap it in [ ]", call(c))
+    end
+    @test call((1 => M, O, (O, 0.1))) === nothing === call((a => M for a in 1:2))      # a tuple and a generator build
+    v = vec(test_density(36; seed=5).data)
+    Lg = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=(a => a * M for a in 1:2)))
+    Lv = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=[1 => M, 2 => 2M]))
+    @test _apply_once(Lg, v) == _apply_once(Lv, v)
+    @test occursin("c_ops[3]", call((a => M for a in 1:3)))
+    @test occursin("c_ops[4]", call(Any[1 => M, O, (O, 0.2), :oops]))
+    for c in (Any[(1, M)], Any[[1 => M]], Any[(0.1, O)], Any[(O, 0.1, 0.2)], Any[(O,)], Any[(1 => M, 0.5)], Any[Qobj(zeros(ComplexF64, 36, 36))], Any[nothing],
+              Any[(O, missing)], Any[(O, O)])
+        msg = call(c)
+        @test msg isa String && occursin("c_ops[1] must be child => M", msg)
+    end
+    for child in (1.0, "phi_1", k1, O)
+        msg = call(Any[child => M])
+        @test msg isa String && occursin("c_ops[1] names a child by", msg)
+    end
+    for a in (-1, typemax(Int), big(7))
+        @test occursin("outside 1:2", call(Any[a => M]))
+    end
+    other = SYSTEMS[2][2].root.node.children[1]                                        # a child of another system
+    @test occursin("not a child", call([other => M]))
+    @test occursin("c_ops[2]", call(Any[1 => M, (O, Inf)])) && occursin("c_ops[1]", call(Any[(O, complex(NaN, 0))]))
+    @test occursin("n = 5", call([7 => M]; n=5))                                       # n is named before a bad element
+    for basis_form in (Any[1 => M], Any[(O, 0.1)], Any[O])                             # the dressed path names the element
+        @test occursin("c_ops[1]", errmsg(() -> drive_liouvillian(sys, dr; c_ops=basis_form)))
+    end
+end
+
+# ---- Cost. A call with KronFreeOperator forms allocates what its block applies allocate (two for a Hermitian operator,
+#      three for another) and at most 1 KiB more. Twenty local operators do not add buffers of the size of ρ, and the
+#      call stays inferred.
+@testset "bare c_ops: allocations and buffers ($kind)" for (kind, sys) in SYSTEMS
+    N = 36; t = 0.7; dr = _BARE_DRIVES(sys); k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
+    O = port_operator(sys, k1); Oj = port_operator(sys, [k1, k2])
+    Oe = port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))))
+    L = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[O, (Oj, 0.3), (Oe, 0.2)]))
+    v = vec(test_density(N; seed=5).data); w = similar(v)
+    core = 0
+    for X in (operator(sys), (port_operator(sys, k) for (k, _) in dr)..., O, O, Oj, Oj, Oe, Oe, Oe')
+        x = eltype(X) <: Real ? randn(N, 2N) : randn(ComplexF64, N, N)
+        core += _alloc_mul(similar(x), X, x)
+    end
+    L.data(w, v, v, P0, t)
+    @test (@allocated L.data(w, v, v, P0, t)) <= core + 1024
+    if kind === :real                                                                  # on 12 × 12 given children, N = 144
+        g = materialize(Node([_given(:a, 12, 1), _given(:b, 12, 2)]; solver=Dense(), keep=lowest(144)), [Term(Coefficient(0.1), [_fx(:a), _fx(:b)])], (;))
+        size_of(n) = Base.summarysize(first(drive_liouvillian(g, [_gx(:a) => F0]; basis=:bare, c_ops=[(1 + k % 2) => _seeded_cop(12, k + 1) for k in 0:n-1])).data.op)
+        @test size_of(20) - size_of(1) <= 19 * (144^2 * 16) ÷ 10                       # each further operator adds under a tenth of one ρ
+    end
+    L20 = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=Any[[(1 + k % 2) => _seeded_cop(6, k + 1) for k in 0:19]..., (Oe, 0.1)]))
+    A = L20.data.op
+    @test (@inferred QTExt._apply!(A, w, v, true, false)) === w
 end

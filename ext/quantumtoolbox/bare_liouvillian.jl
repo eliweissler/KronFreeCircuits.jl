@@ -18,7 +18,7 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple,CO
     H0::H                # the node's operator, applied with the coefficient −2πi
     ops::O               # the drive ports O_k, Hermitian, each applied with −2πi f_k(t)
     fs::F                # f_k(p, t), real
-    cops::CO             # the collapse operators (LocalCollapse, OperatorCollapse), () without c_ops
+    cops::CO             # the collapse operators (LocalCollapse, OperatorCollapse, GeneralCollapse), () without c_ops
     pack::Bool           # some operator is real
     ph::C                # e^{iΩt}
     ρr::M                # the lab-frame density
@@ -26,8 +26,8 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple,CO
     yc::M                # a complex operator applied to ρr (0×0 when every operator is real)
     xr::RM               # [Re ρr | Im ρr] (0×0 when every operator is complex)
     yr::RM               # a real operator applied to xr
-    cx::M                # A† − A or A† for a complex collapse operator (0×0 without one)
-    cxr::RM              # [Re | Im] of A† − A for a real collapse operator (0×0 without one)
+    cx::M                # A† − A, A† or O†A for a complex collapse operator (0×0 without one)
+    cxr::RM              # [Re | Im] of A† − A, A† or O†A for a real collapse operator (0×0 without one)
     c::Vector{Float64}   # f_k at the last update
     names::Vector{String}    # the drives' keys, for errors
     t::Float64           # the time of the last update
@@ -95,6 +95,13 @@ struct OperatorCollapse{O<:KronFreeOperator}
     s::Float64
 end
 
+# |c|² O for any other O on the node's product basis, with its adjoint Oa = O†.
+struct GeneralCollapse{O<:KronFreeOperator}
+    O::O
+    Oa::O
+    s::Float64
+end
+
 _bare_collapse!(L, ::Tuple{}) = L.Z
 function _bare_collapse!(L, cops::Tuple)
     _bare_dissipator!(L, first(cops))
@@ -130,6 +137,28 @@ function _bare_dissipator!(L::BareLiouvillian, C::OperatorCollapse)
     return L.Z
 end
 
+# Z += ½ s (B − C) with A = O ρr, B = O A† = O ρr O† and C = O† A = O†O ρr. Three products. C is formed first, into
+# the adjoint scratch, so that A is still there for its adjoint.
+function _bare_dissipator!(L::BareLiouvillian, C::GeneralCollapse)
+    O = C.O
+    if eltype(O) <: Real
+        mul!(L.yr, O, L.xr)
+        mul!(L.cxr, C.Oa, L.yr)
+        KronFreeCircuits._bare_accumulate!(L.Z, L.cxr, L.yc, -C.s / 2, true, false)
+        KronFreeCircuits._bare_adjoint!(L.cx, L.cxr, L.yr, L.yc, true, false)
+        mul!(L.yr, O, L.cxr)
+        KronFreeCircuits._bare_accumulate!(L.Z, L.yr, L.yc, C.s / 2, true, false)
+    else
+        mul!(L.yc, O, L.ρr)
+        mul!(L.cx, C.Oa, L.yc)
+        KronFreeCircuits._bare_accumulate!(L.Z, L.yr, L.cx, -C.s / 2, false, false)
+        KronFreeCircuits._bare_adjoint!(L.cx, L.cxr, L.yr, L.yc, false, false)
+        mul!(L.yc, O, L.cx)
+        KronFreeCircuits._bare_accumulate!(L.Z, L.yr, L.yc, C.s / 2, false, false)
+    end
+    return L.Z
+end
+
 # The axis of `child` among `node`'s children, given as the `Node` or `GivenSystem` object in `node.children` or as an
 # axis index. `what` (such as "c_ops[2]") starts the error messages.
 function _child_axis(node::Node, child, what::AbstractString="the child")
@@ -148,13 +177,10 @@ end
 _child_string(c::Node) = "the node on modes $(KronFreeCircuits.modes(c))"
 _child_string(c::GivenSystem) = "the given system :$(c.mode)"
 
-# `O` on `on`, applying with the scratch of `S`, so collapse operators do not each keep scratch of N columns. The
-# applies of one call run one after the other. An operator stored as global bands has no scratch to share.
-function _sharing_scratch(O::KronFreeOperator, S::KronFreeOperator)
-    O.bands === nothing || return O
-    return KronFreeOperator(O.dims, O.diag, O.terms, S.buf1, S.buf2, O.on, O.inds, O.blockinds, O.diagterms,
-                            O.hermitian, O.bands, O.sparse, O.gershgorin, O.separable, O.lowerbound)
-end
+# `O` applying with the scratch of `S`, so collapse operators do not each keep scratch of N columns. The applies of one
+# call run one after the other. An operator stored as global bands has no scratch to share.
+_sharing_scratch(O::KronFreeOperator, S::KronFreeOperator) =
+    O.bands === nothing ? KronFreeCircuits.with_shared_scratch(O, S) : O
 
 # The collapse operators of `c_ops` on `node`'s product basis, on `on`, as a tuple. `carriers` holds the operators
 # with scratch already (the node's and the drives'). An operator takes the scratch of the first carrier of its element
@@ -179,7 +205,8 @@ function _bare_cops(sys::System, node::Node, c_ops, on, carriers::Vector)
     cops = Any[]
     for (k, c) in enumerate(c_ops)
         C = _bare_cop(node, mn, c, k, on)
-        push!(cops, C isa LocalCollapse ? LocalCollapse(share(C.M), share(C.K)) : OperatorCollapse(share(C.O), C.s))
+        push!(cops, C isa LocalCollapse ? LocalCollapse(share(C.M), share(C.K)) :
+                    C isa GeneralCollapse ? GeneralCollapse(share(C.O), share(C.Oa), C.s) : OperatorCollapse(share(C.O), C.s))
     end
     return Tuple(cops)
 end
@@ -198,23 +225,44 @@ function _bare_cop(node::Node, mn::MaterializedNode, c, k::Int, on)
                                        on, hermitian=false)
         return LocalCollapse(local_op(M), local_op(M' * M))
     elseif c isa KronFreeOperator
-        return OperatorCollapse(_bare_cop_operator(c, k, mn, on), 1.0)
+        return _operator_collapse(c, 1.0, k, mn, on)
     elseif c isa Tuple && length(c) == 2 && c[1] isa KronFreeOperator && c[2] isa Number
-        isfinite(c[2]) || throw(ArgumentError("c_ops[$k] has the coefficient $(c[2]), which is not finite"))
-        return OperatorCollapse(_bare_cop_operator(c[1], k, mn, on), Float64(abs2(c[2])))
+        s = abs2(ComplexF64(c[2]))                     # in double precision, not in the type of c (an Int8 wraps)
+        isfinite(s) || throw(ArgumentError("c_ops[$k] has the coefficient $(c[2]), whose square |c|² = $s is not finite"))
+        return _operator_collapse(c[1], s, k, mn, on)
     end
     throw(ArgumentError("c_ops[$k] must be $_BARE_FORMS in the bare basis, got a $(typeof(c))"))
 end
 
-function _bare_cop_operator(O::KronFreeOperator, k::Int, mn::MaterializedNode, on)
+# s O on the node's product basis, on `on`. A Hermitian O takes the two-apply path and any other the three-apply path
+# with its adjoint. The stored flag `ishermitian(O)` is checked by a probe. A flag that is false takes the general path
+# whatever the probe says (a flag decided factor by factor can be false for a Hermitian product). A flag that is true
+# for an operator the probe finds not Hermitian is an error, since the fast path would give a wrong dissipator.
+function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::MaterializedNode, on)
     O.dims == mn.dims ||
         throw(ArgumentError("c_ops[$k] acts on dims $(O.dims), the node's product basis has dims $(mn.dims)"))
-    ishermitian(O) ||
-        throw(ArgumentError("c_ops[$k] is a KronFreeOperator that is not Hermitian (ishermitian, decided factor by " *
-                            "factor, is false), and the bare basis has no apply of its adjoint. Give an operator on " *
-                            "one child as child => M in that child's kept eigenbasis, or use basis=:dressed"))
-    return _on_storage(O, on)
+    Od = _on_storage(O, on)
+    ishermitian(O) || return GeneralCollapse(Od, Od', s)
+    _probe_hermitian(Od) ||
+        throw(ArgumentError("c_ops[$k] is a KronFreeOperator built with hermitian=true that is not Hermitian. Build it " *
+                            "with hermitian=false"))
+    return OperatorCollapse(Od, s)
 end
+
+# Whether ⟨x, O y⟩ = conj⟨y, O x⟩ for two fixed vectors, to 1e-10 of the size of the two products. A block of two
+# columns, on the operator's storage. A real operator takes real vectors.
+function _probe_hermitian(O::KronFreeOperator)
+    N = size(O, 1)
+    T = eltype(O)
+    X = T[_probe_entry(T, i, j) for i in 1:N, j in 1:2]
+    Y = Array(O * adapt(O.on, X))
+    a = dot(X[:, 1], Y[:, 2])                          # ⟨x, O y⟩
+    b = conj(dot(X[:, 2], Y[:, 1]))                    # conj⟨y, O x⟩
+    scale = norm(X[:, 1]) * norm(Y[:, 2]) + norm(X[:, 2]) * norm(Y[:, 1])
+    return abs(a - b) <= 1e-10 * scale
+end
+_probe_entry(::Type{<:Real}, i, j) = sin(1.3i + 2.9j^2) + 0.1j
+_probe_entry(::Type{<:Complex}, i, j) = cis(0.7i * (i + j) + 1.1j) * (1 + 0.5sin(1.7i + j))
 
 # `O` with scratch of its own for a block of m columns. An operator stored as global bands applies without scratch and
 # is returned as is.
@@ -242,8 +290,9 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     cops = _bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
     Ωd = adapt(on, Ω)
-    cr = any(C -> C isa OperatorCollapse && eltype(C.O) <: Real, cops)      # a real collapse operator
-    cc = any(C -> !(C isa OperatorCollapse && eltype(C.O) <: Real), cops)   # a complex or local one
+    realop(C) = !(C isa LocalCollapse) && eltype(C.O) <: Real
+    cr = any(realop, cops)                          # a real KronFreeOperator collapse operator
+    cc = any(!realop, cops)                         # a complex or local one
     all_ops = (H, ops...)
     pack = cr || any(O -> eltype(O) <: Real, all_ops)
     cplx = cc || any(O -> !(eltype(O) <: Real), all_ops)

@@ -399,3 +399,57 @@ end
     @test W[:, 1:2] == mul!(z(36, 2), Hb, X[:, 2:3]) && iszero(W[:, 3])
     @test eltype(Hk * real.(X[:, 1])) == ComplexF64                            # a real vector gives a complex result
 end
+
+# ---- c_ops in the bare basis through the SciMLOperator. Params reach the coefficients, two operators from the
+#      out-of-place update are held and applied in turn, a deepcopy is independent and keeps the sharing inside it,
+#      mul! with the output aliasing the input, and mesolve_map with params. Uses the helpers of test_bare_liouvillian.jl.
+@testset "bare c_ops through the SciMLOperator ($kind, $frame)" for (kind, sys) in SYSTEMS, frame in (:lab, :interaction)
+    node = sys.root.node; k1 = (:phi_1, nport()); k2 = (:phi_2, nport()); N = 36
+    Oe = port_operator(sys, (:phi_1, _extra(kind === :real ? ChargeBasis(15) : PeriodicGrid(32))))   # not Hermitian
+    cops = Any[1 => _seeded_cop(6, 1), (port_operator(sys, k1), 0.3 + 0.1im), port_operator(sys, k2), node.children[2] => _seeded_cop(6, 2), (Oe, 0.1)]
+    Cs = [_dense_cop(sys, node, c) for c in cops]
+    ρ = test_density(N; seed=4).data
+    for on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+        L, fr = drive_liouvillian(sys, [k1 => _FP, k2 => _F2]; basis=:bare, c_ops=cops, frame, on); F = L.data
+        Ω = frame === :lab ? Float64[] : fr.ω
+        H(a, w, t) = _dense_bare_H(sys, [k1 => _baked(a, w), k2 => _F2], node, t)
+        ref(a, w, t) = vec(frame === :lab ? _lindblad(H(a, w, t), Cs, ρ) : _lindblad(H(a, w, t), Cs, ρ, Ω, t))
+        s = norm(H(0.05, 2.0, 0.9)) + sum(C -> norm(C)^2, Cs)
+        close(w, r) = _cop_close(w, r, s, ρ, Ω)
+        v = on(vec(ρ))
+        for p in _PARAMS                                                               # (a = 0.05, w = 2.0) in three types
+            @test close(_apply_once(L, v, 0.9; p), ref(0.05, 2.0, 0.9))
+        end
+        p1 = (a=0.05, w=2.0); p2 = (a=0.11, w=0.7)
+        _SMO.update_coefficients!(F, v, p1, 0.2)
+        F1 = _SMO.update_coefficients(F, v, p1, 1.1); F2 = _SMO.update_coefficients(F, v, p2, -0.6)
+        for _ in 1:2
+            @test close(mul!(similar(v), F1, v), ref(0.05, 2.0, 1.1))
+            @test close(mul!(similar(v), F2, v), ref(0.11, 0.7, -0.6))
+            @test close(mul!(similar(v), F, v), ref(0.05, 2.0, 0.2))
+        end
+        G = deepcopy(F); A = F.op; B = G.op
+        @test B.ρr !== A.ρr && B.Z !== A.Z && B.c !== A.c && B.cops[1].M.buf1 !== A.cops[1].M.buf1
+        @test B.cops[1].M.buf1 === B.cops[1].K.buf1                                    # the sharing inside the copy
+        _SMO.update_coefficients!(G, v, p2, 2.2)
+        @test close(mul!(similar(v), G, v), ref(0.11, 0.7, 2.2)) && close(mul!(similar(v), F, v), ref(0.05, 2.0, 0.2))
+        α = 0.3 - 1.1im; β = -0.7 + 0.4im
+        _SMO.update_coefficients!(F, v, p1, 0.9); r = ref(0.05, 2.0, 0.9)
+        x = copy(v); mul!(x, F, x)
+        @test close(x, r)                                                              # the output is the input
+        x = copy(v); mul!(x, F, x, α, β)
+        @test _cop_close(x, α * r + β * vec(ρ), 2s, ρ, Ω)
+        x = copy(v); F.op(x, x, x, p2, 0.4, α, β)
+        @test _cop_close(x, α * ref(0.11, 0.7, 0.4) + β * vec(ρ), 2s, ρ, Ω)
+        w = on(fill(complex(NaN, NaN), N^2)); mul!(w, F, v, 2.0, 0.0)                  # β = 0 does not read w
+        @test _cop_close(w, 2 * ref(0.11, 0.7, 0.4), 2s, ρ, Ω)
+    end
+    if frame === :interaction
+        kw = (; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)); as = [0.05, 0.03]; ws = [2.0]
+        mk(f) = first(drive_liouvillian(sys, [k1 => f]; basis=:bare, c_ops=cops))
+        ρs = [test_density(N; seed=i) for i in 1:2]
+        sols = mesolve_map(mk(_FP), ρs, _TL_P; params=(as, ws), kw...)
+        @test size(sols) == (2, 2, 1)
+        @test all(isapprox(sols[i, j, 1].states[end].data, mesolve(mk(_baked(as[j], ws[1])), ρs[i], _TL_P; kw...).states[end].data; atol=1e-10) for i in 1:2, j in 1:2)
+    end
+end

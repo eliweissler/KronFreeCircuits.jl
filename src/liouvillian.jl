@@ -96,15 +96,28 @@ end
     @inbounds ph[i] = cis(Ω[i] * t)
 end
 
-# ρr = D† ρ D (interaction) or ρ (lab), and with `pack` also xr = [Re ρr | Im ρr] for the real operators.
+# ρr = D† ρ D (interaction) or ρ (lab), and with `pack` also xr = [Re ρr | Im ρr] for the real operators. The
+# interaction frame reads the Hermitian part (ρ[i, j] + conj ρ[j, i])/2 and writes ρr in conjugate pairs, so ρr is
+# Hermitian to the bit and an anti-Hermitian part of ρ (from the solver's rounding) never reaches the operators. The
+# work item with i ≤ j writes (i, j) and (j, i), and the diagonal is real.
 @kernel function _bare_in_kernel!(ρr, xr, @Const(ρ), @Const(ph), interaction::Bool, pack::Bool, n::Int)
     i, j = @index(Global, NTuple)
-    @inbounds begin
-        z = interaction ? conj(ph[i]) * ρ[i, j] * ph[j] : ρ[i, j]
+    @inbounds if !interaction
+        z = ρ[i, j]
         ρr[i, j] = z
         if pack
             xr[i, j] = real(z)
             xr[i, n+j] = imag(z)
+        end
+    elseif i <= j
+        z = i == j ? complex(real(ρ[i, i])) : conj(ph[i]) * ((ρ[i, j] + conj(ρ[j, i])) / 2) * ph[j]
+        ρr[i, j] = z
+        ρr[j, i] = conj(z)
+        if pack
+            xr[i, j] = real(z)
+            xr[i, n+j] = imag(z)
+            xr[j, i] = real(z)
+            xr[j, n+i] = -imag(z)
         end
     end
 end
@@ -160,15 +173,31 @@ function _bare_adjoint!(xc, xr, yr, yc, packed::Bool, sub::Bool)
     return packed ? xr : xc
 end
 
-# W = α T + β W with T = Z + Z† (lab) or D (Z + Z†) D† + i (Ω_i − Ω_j) ρ (interaction, ρ = ρ_I). β == 0 does not read W.
-# W may be ρ itself (w === v). Each work item reads ρ[i, j] and W[i, j] before it writes W[i, j], and no other item
-# touches that entry. ρ is not marked @Const, since it may alias W.
+# W = α T + β W with T = Z + Z† (lab) or D (Z + Z†) D† + i (Ω_i − Ω_j) ρh (interaction, ρh the Hermitian part of
+# ρ = ρ_I). β == 0 does not read W. T is formed in Hermitian pairs, bitwise. The work item with i ≤ j forms T[i, j] and
+# writes conj(T[i, j]) as T[j, i], and the diagonal is real (in the interaction frame it is that of Z + Z†, the phases
+# cancel). So with a real α the solver's state stays Hermitian to the bit in both frames. W may be ρ itself (w === v).
+# The item reads ρ and W at (i, j) and (j, i) before it writes them, and no other item touches either entry. ρ is not
+# marked @Const, since it may alias W.
 @kernel function _bare_out_kernel!(W, @Const(Z), ρ, @Const(ph), @Const(Ω), interaction::Bool, α, β)
     i, j = @index(Global, NTuple)
-    @inbounds begin
+    @inbounds if i <= j
         d = Z[i, j] + conj(Z[j, i])
-        interaction && (d = ph[i] * d * conj(ph[j]) + im * (Ω[i] - Ω[j]) * ρ[i, j])
-        W[i, j] = iszero(β) ? α * d : α * d + β * W[i, j]
+        if i == j
+            d = complex(real(d))
+        elseif interaction
+            d = ph[i] * d * conj(ph[j]) + im * (Ω[i] - Ω[j]) * ((ρ[i, j] + conj(ρ[j, i])) / 2)
+        end
+        wij = α * d
+        iszero(β) || (wij += β * W[i, j])
+        if i == j
+            W[i, j] = wij
+        else
+            wji = α * conj(d)
+            iszero(β) || (wji += β * W[j, i])
+            W[i, j] = wij
+            W[j, i] = wji
+        end
     end
 end
 

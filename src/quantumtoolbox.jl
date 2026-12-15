@@ -135,9 +135,10 @@ of `jumps` and `dephasing`, and each costs two products of n×n matrices per cal
 In the bare basis each element of `c_ops` is one of three forms. `child => M` is the `n_c`×`n_c` matrix `M` in the
 kept eigenbasis of one child of `node`, the identity on the other axes, with `child` the `Node` or `GivenSystem` in
 `node.children` or its axis index. A child that is a raw basis has no kept eigenbasis and takes the next form. A
-`KronFreeOperator` `O` on `node`'s product basis (such as from [`port_operator`](@ref)) must be Hermitian, and `(O, c)`
-with a number `c` stands for `c O`. A local operator costs three products along its axis per call, an operator `O` two
-block applies of `O`.
+`KronFreeOperator` `O` on `node`'s product basis (such as from [`port_operator`](@ref)) may be any operator, and
+`(O, c)` with a number `c` stands for `c O`. A local operator costs three products along its axis per call. An
+operator `O` costs two block applies when it is Hermitian and three otherwise, one of them with its adjoint. An
+operator built by hand that claims `hermitian=true` and is not Hermitian is refused.
 
 `n` applies to the dressed basis only. In the bare basis `jumps` and `dephasing` are not available yet. There a call
 costs one block apply of the node's operator on the N columns of `ρ` and one per drive port, plus O(N²).
