@@ -1670,3 +1670,362 @@ end
         end
     end
 end
+
+# ---- Fix round 1 of the tables. Rates that are not finite, the diagonal of R, complex rates, per-child tables in the
+#      dressed basis, the messages, and the gaps the adversary found (closed forms, every axis, every form of c_ops,
+#      kept order and tree shape, input forms, the wrapper, solves at default tolerances and from a start time, and
+#      what the bare tables are against the dressed ones).
+
+# Given systems coupled x⊗x between neighbours (g = 0 gives a node without coupling), with the ports of `_given`
+function _gnode(ns; g=0.07, seed=0)
+    names = [Symbol("m", k) for k in eachindex(ns)]
+    ch = [_given(names[k], ns[k], seed + k) for k in eachindex(ns)]
+    terms = g == 0 ? [Term(Coefficient(0.01 * k), [Factor(names[k], Port(:num, 0))]) for k in eachindex(ns)] :
+                     [Term(Coefficient(g * (1 + 0.3k)), [_fx(names[k]), _fx(names[k+1])]) for k in 1:length(ns)-1]
+    length(ns) >= 3 && g != 0 && push!(terms, Term(Coefficient(0.5g), [_fy(names[1]), _fx(names[end])]))
+    return materialize(Node(ch; solver=Dense(), keep=lowest(prod(ns))), terms, (;)), names, ch
+end
+_randR(n, seed; s=0.05) = (R = s .* rand(MersenneTwister(seed), n, n); R[diagind(R)] .= 0; R)
+_randg(n, seed; s=0.03) = s .* rand(MersenneTwister(seed + 100), n)
+_single(n, l, s, r) = (R = zeros(n, n); R[l, s] = r; R)
+_ladder(n; dn=0.02, up=0.002) = (R = zeros(n, n); for l in 1:n-1; R[l, l+1] = dn * l; R[l+1, l] = up * l; end; R)
+_tables_dense(sys, node, J, G) = [_dense_cop(sys, node, c) for c in _table_cops(J, G)]
+
+# One application in both frames at each t on each device against the dense Lindblad equation of the tables (one
+# operator per entry) and `cops`. The output of a Hermitian ρ is Hermitian to the bit in the 5- and 7-argument calls
+# with zero trace, an anti-Hermitian input gives zero, only the Hermitian part of a general input is read, and the
+# device equals the host.
+function _check_tables(sys, drives, node, J, G; cops=Any[], ts=(0.7,), ons=(Array,))
+    N = prod(materialized(sys, node).dims)
+    Cs = [[_dense_cop(sys, node, c) for c in cops]..., _tables_dense(sys, node, J, G)...]
+    host = Dict{Any,Any}()
+    for on in ons, frame in (:lab, :interaction)
+        L, fr = drive_liouvillian(sys, drives, node; basis=:bare, c_ops=isempty(cops) ? nothing : cops, jumps=J, dephasing=G, frame, on)
+        Ω = frame === :lab ? Float64[] : fr.ω
+        for t in ts
+            ρ = _herm(N; seed=7); H = _dense_bare_H(sys, drives, node, t)
+            r = frame === :lab ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, t)
+            s = (norm(H) + sum(C -> norm(C)^2, Cs; init=0.0) + maximum(abs, Ω; init=0.0)) * norm(ρ)
+            tol = 1e-13 * s + 4eps() * maximum(abs, Ω; init=0.0) * abs(t) * s          # the rounding of Ω t at large t
+            v = on(vec(ρ)); W = reshape(Array(_rhs(L, v, t)), N, N)
+            @test norm(W - r) <= tol && W == W' && abs(tr(W)) <= 1e-13 * s
+            @test all(iszero, Array(_rhs(L, on(vec(_antiherm(N, 1.0; seed=31))), t)))
+            X = ρ + _antiherm(N, 0.3; seed=32)
+            @test Array(_rhs(L, on(vec(X)), t)) == Array(_rhs(L, on(vec((X + X') / 2)), t))
+            w0 = _herm(N; seed=8); w7 = on(vec(w0)); L.data(w7, v, v, P0, t, 0.3, -0.7); W7 = reshape(Array(w7), N, N)
+            @test W7 == W7' && norm(W7 - (0.3 * r - 0.7 * w0)) <= tol + 1e-13 * norm(w0)
+            on === Array ? (host[(frame, t)] = W) : @test norm(W - host[(frame, t)]) <= 1e-13 * s
+        end
+    end
+    return nothing
+end
+
+@testset "tables in both bases: rates that are not finite, the diagonal, complex rates, per-child dressed tables" begin
+    sys, nm, ch = _gnode([3, 4]); dr = [_gx(nm[1]) => F0]; v = vec(_herm(12; seed=7))
+    call(; kw...) = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, kw...))
+    dcall(; kw...) = errmsg(() -> drive_liouvillian(sys, dr; n=12, kw...))
+    Ri = _randR(3, 1); Ri[2, 1] = Inf; Ro = _randR(3, 1); Ro[2, 1] = Ro[3, 1] = 1e308; Rn = _randR(3, 1); Rn[2, 1] = NaN
+    for (kw, has) in (((jumps=[1 => Ri],), "axis 1"), ((dephasing=[2 => [0.1, Inf, 0, 0]],), "axis 2"), ((jumps=[1 => Ro],), "axis 1"),
+                      ((jumps=[ch[1] => Rn],), ":m1"))
+        m = call(; kw...)
+        @test m isa String && occursin("not finite", m) && occursin(has, m) && !occursin("negative", m)
+    end
+    Ri12 = _randR(12, 1); Ri12[2, 1] = Inf; R12 = _randR(12, 1); R12[3, 1] = R12[4, 1] = 1e308
+    for kw in ((jumps=Ri12,), (dephasing=[NaN; zeros(11)],), (jumps=R12,))                 # the dressed basis, the same checks
+        m = dcall(; kw...)
+        @test m isa String && occursin("not finite", m) && !occursin("negative", m)
+    end
+    # the diagonal of R is ignored, whatever it is, so the generator of the rate equation is taken as it is
+    R = _randR(4, 2); Q = R - Diagonal(vec(sum(R; dims=1))); Rd = copy(R); Rd[diagind(Rd)] .= [NaN, -1.0, Inf, 7.0]
+    w = _rhs(first(drive_liouvillian(sys, dr; basis=:bare, jumps=[2 => R])), v, 0.7)
+    @test _rhs(first(drive_liouvillian(sys, dr; basis=:bare, jumps=[2 => Q])), v, 0.7) == w
+    @test _rhs(first(drive_liouvillian(sys, dr; basis=:bare, jumps=[2 => Rd])), v, 0.7) == w
+    Rq = _randR(12, 3); Q12 = Rq - Diagonal(vec(sum(Rq; dims=1)))
+    @test _rhs(first(drive_liouvillian(sys, dr; n=12, jumps=Q12)), v, 0.7) == _rhs(first(drive_liouvillian(sys, dr; n=12, jumps=Rq)), v, 0.7)
+    # complex rates. An imaginary part is refused as not real, a complex table with none is its real part.
+    for (kw, has) in (((jumps=[1 => _randR(3, 1) .+ 0.1im],), ("jumps", "axis 1", "real")), ((dephasing=Dict(ch[2] => _randg(4, 1) .+ 1im),), ("dephasing", "axis 2", ":m2", "real")))
+        m = call(; kw...)
+        @test m isa String && all(h -> occursin(h, m), has)
+    end
+    @test occursin("real", dcall(jumps=_randR(12, 1) .+ 0.1im)) && occursin("real", dcall(dephasing=_randg(12, 1) .+ 1im))
+    @test _rhs(first(drive_liouvillian(sys, dr; basis=:bare, jumps=[2 => complex.(R)])), v, 0.7) == w
+    @test _rhs(first(drive_liouvillian(sys, dr; n=12, jumps=complex.(Rq))), v, 0.7) == _rhs(first(drive_liouvillian(sys, dr; n=12, jumps=Rq)), v, 0.7)
+    # the dressed basis refuses per-child tables and says where they belong
+    for kw in ((jumps=[1 => _randR(3, 1)],), (dephasing=Dict(1 => _randg(3, 1)),), (jumps=(ch[1] => _randR(3, 1),),), (dephasing=Any[2 => _randg(4, 1)],))
+        m = dcall(; kw...)
+        @test m isa String && occursin("dressed", m) && occursin("basis=:bare", m) && occursin(string(first(keys(kw))), m)
+    end
+    # a Dict entry is named by its child, not by its position. A vector of numbers of any element type is a dressed table.
+    m = call(jumps=Dict(ch[2] => zeros(3, 3)))
+    @test occursin("axis 2", m) && occursin(":m2", m) && !occursin("jumps[", m)
+    m = call(dephasing=Dict(5 => zeros(3)))
+    @test occursin("outside 1:2", m) && !occursin("dephasing[", m)
+    @test occursin("jumps[2]", call(jumps=Any[1 => _randR(3, 1), 5 => R]))
+    for x in (Any[0.1, 0.2, 0.3], Real[1, 0.5, 0], Float64[])
+        @test occursin("per child", call(dephasing=x))
+    end
+    # tables on a node whose every axis is a raw basis are refused
+    lf = SYSTEMS[1][2]; leafnode = lf.root.node.children[1]; n = materialized(lf, leafnode).dims[1]
+    for kw in ((jumps=[1 => zeros(n, n)],), (dephasing=[1 => zeros(n)],))
+        m = errmsg(() -> drive_liouvillian(lf, [(:phi_1, nport()) => F0], leafnode; basis=:bare, kw...))
+        @test m isa String && occursin("raw basis", m) && occursin("no kept eigenstates", m) && occursin(string(first(keys(kw))), m)
+    end
+end
+
+# The conventions in closed form on a node without coupling. R[l, s] takes the population of s to l and nothing else,
+# the destination does not decay, a coherence decays at Σ_a (g_a[i_a] + g_a[j_a]) over the axes where its states
+# differ, the caller's table is neither written nor kept, and a decay ladder follows exp(Q t) of the rate equation.
+@testset "bare tables: conventions in closed form" begin
+    sys, nm, ch = _gnode([3, 4, 2]; g=0.0); node = sys.root.node; LI = LinearIndices((3, 4, 2)); N = 24
+    E = real(diag(_KF._on_storage(operator(sys), Array) * Matrix{Float64}(I, N, N)))
+    gs = [[0.1, 0.0, 0.35], [0.02, 0.5, 0.0, 0.11], [0.0, 0.9]]
+    for (frame, on) in ((:lab, Array), (:interaction, Array), (:interaction, last(_DEVICES)))
+        L = first(drive_liouvillian(sys, Pair[], node; basis=:bare, jumps=[2 => _single(4, 2, 4, 0.37)], frame, on))
+        isrc = LI[3, 4, 2]; idst = LI[3, 2, 2]
+        ρ = zeros(ComplexF64, N, N); ρ[isrc, isrc] = 1
+        W = reshape(Array(_rhs(L, on(vec(ρ)), 0.7)), N, N)
+        @test W[isrc, isrc] == -0.37 && W[idst, idst] == 0.37 && count(!iszero, W) == 2
+        ρ = zeros(ComplexF64, N, N); ρ[idst, idst] = 1
+        @test all(iszero, Array(_rhs(L, on(vec(ρ)), 0.7)))
+        L, fr = drive_liouvillian(sys, Pair[], node; basis=:bare, dephasing=[a => gs[a] for a in 1:3], frame, on)
+        for (I1, I2) in (((1, 1, 1), (3, 1, 1)), ((1, 2, 1), (1, 4, 1)), ((2, 2, 1), (3, 4, 2)), ((3, 3, 2), (1, 2, 1)))
+            i = LI[I1...]; j = LI[I2...]
+            ρ = zeros(ComplexF64, N, N); ρ[i, j] = 1; ρ[j, i] = 1
+            W = reshape(Array(_rhs(L, on(vec(ρ)), 0.7)), N, N)
+            rate = sum(I1[a] != I2[a] ? gs[a][I1[a]] + gs[a][I2[a]] : 0.0 for a in 1:3)
+            ω = 2π * (E[i] - E[j]) - (frame === :lab ? 0.0 : fr.ω[i] - fr.ω[j])
+            @test abs(W[i, j] - (-rate - im * ω)) <= 1e-12 * (1 + abs(ω))
+        end
+    end
+    sysc, nmc, _ = _gnode([2, 3, 5]); dr = [_gx(nmc[1]) => F0]; v = vec(_herm(30; seed=7))
+    R = _randR(3, 5); Rm = copy(R); gm = _randg(3, 2); Rm0 = copy(Rm)
+    Lm = first(drive_liouvillian(sysc, dr; basis=:bare, jumps=[2 => Rm], dephasing=[2 => gm])); wm = _rhs(Lm, v, 0.7)
+    @test Rm == Rm0
+    Rm .= 99; gm .= 99
+    @test _rhs(Lm, v, 0.7) == wm                                                       # the operator holds a copy
+    s8, nm8, _ = _gnode(fill(2, 8))                                                    # eight axes, N = 256
+    _check_tables(s8, [_gx(nm8[3]) => F0], s8.root.node, [a => _randR(2, a) for a in 1:8], [a => _randg(2, a) for a in (1, 4, 8)])
+    R = _ladder(4; dn=0.05, up=0.004); Q = R - Diagonal(vec(sum(R; dims=1)))
+    L, fr = drive_liouvillian(sys, Pair[], node; basis=:bare, jumps=[2 => R])
+    ρ0 = zeros(ComplexF64, N, N); ρ0[LI[2, 4, 1], LI[2, 4, 1]] = 1
+    ρT = to_lab(fr, mesolve(L, Qobj(ρ0; dims=N), [0.0, 20.0]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end], 20.0).data
+    @test isapprox([real(ρT[LI[2, l, 1], LI[2, l, 1]]) for l in 1:4], exp(20.0 * Q)[:, 4]; atol=1e-9) && abs(tr(ρT) - 1) < 1e-12
+end
+
+# Every axis of unequal children and of four children, the middle axes too, rates far from the diagonal, a large
+# dephasing rate beside zeros, rates of 1e6 beside 1e-12, at times up to 1e5, and tables with every form of c_ops, the
+# operators that are not Hermitian among them, with and without drives. One case of each on the device.
+@testset "bare tables: every axis, every form of c_ops" begin
+    sys, nm, ch = _gnode([2, 3, 5]); node = sys.root.node; dims = [2, 3, 5]
+    dr = [_gx(nm[1]) => F0, _gy(nm[3]) => _F2]
+    for a in 1:3
+        n = dims[a]; g0 = zeros(n); g0[end] = 1e3
+        _check_tables(sys, dr, node, [ch[a] => _single(n, n, 1, 0.3)], [a => g0]; ts=(0.7, 1e5))
+    end
+    _check_tables(sys, Pair[], node, Dict(a => _randR(dims[a], a) for a in 1:3), [a => _randg(dims[a], a) for a in 3:-1:1]; ts=(0.0, -2.1), ons=_DEVICES)
+    _check_tables(sys, dr, node, [2 => [0 1e6 0; 1e-12 0 0; 0 3.0 0]], [3 => [1e-9, 0, 1e4, 0, 1.0]])
+    s4, nm4, ch4 = _gnode([2, 3, 2, 3])
+    _check_tables(s4, [_gx(nm4[2]) => F0, _gy(nm4[4]) => _F2], s4.root.node, Dict(2 => _randR(3, 2), ch4[3] => _randR(2, 3)),
+                  [3 => _randg(2, 3), 2 => _randg(3, 2)]; ts=(0.7, 1e5))
+    Ox = port_operator(sys, _gx(nm[2])); Oy = port_operator(sys, _gy(nm[1]))
+    Og = _hand(dims, (0.1, (1, _lower(2)), (3, Matrix(_lower(5)'))))                    # not Hermitian
+    J = [1 => _randR(2, 1), 2 => _randR(3, 2), 3 => _randR(5, 3)]; G = [1 => _randg(2, 1), 3 => _randg(5, 3)]
+    for (cops, drv) in ((Any[Og], dr), (Any[(Og, 0.5 - 0.2im)], Pair[]), (Any[3 => _seeded_cop(5, 3), Ox, (Oy, 0.2), Og, 1 => _lower(2)], dr))
+        _check_tables(sys, drv, node, J, G; cops, ts=(0.7, 1e5))
+    end
+    _check_tables(sys, dr, node, [2 => _randR(3, 2)], nothing; cops=Any[Og, (Oy, 0.2)], ons=_DEVICES)
+    s2 = SYSTEMS[2][2]; n2 = s2.root.node                                              # a port that is not Hermitian on the complex fixture
+    _check_tables(s2, _BARE_DRIVES(s2), n2, [1 => _randR(6, 1), n2.children[2] => _single(6, 1, 6, 0.4)], [2 => _randg(6, 2)];
+                  cops=Any[port_operator(s2, (:phi_1, expiphi(1))), 1 => _seeded_cop(6, 11)], ts=(0.7, 1e5))
+end
+
+# Kept order and tree shape. A child's axis is its kept eigenvectors in kept order, so a jump from kept index 1 to kept
+# index 2 of a child kept as indices([4, 1, 3]) changes the energy by E₂ − E₁ of that order. Tables at a node that is
+# a child of the root, on a node with one child, on a child with one kept state (adds exactly nothing), and on a node
+# child beside a given child. A child of another node of the same tree is refused.
+@testset "bare tables: kept order and tree shape" begin
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
+    spec1 = load_spec(fixture("transmon.json")); θ1 = (E_J=30.0, E_C=1.2, n_g=0.25)
+    N3(i) = Factor(Symbol("phi_$i"), nport())
+    pairs3 = [Term(Coefficient(0.05), [N3(2), N3(3)]), Term(Coefficient(0.03), [N3(1), N3(3)])]
+    hd(O) = dense_operator(_KF._on_storage(O, Array))
+    k1 = _tleaf(1, indices([4, 1, 3])); k2 = _tleaf(2, indices([5, 2]))
+    ks = materialize(Node([k1, k2]; solver=Dense(), keep=lowest(6)), spec2, θ2); kn = ks.root.node
+    V = eigenvectors(ks, k1)
+    @test !issorted(energies(ks, k1))
+    @test norm(hd(port_operator(ks, _n(1), kn)) - _on_axis([3, 2], 1, V' * hd(port_operator(ks, _n(1), k1)) * V)) < 1e-12 * norm(hd(port_operator(ks, _n(1), kn)))
+    L = first(drive_liouvillian(ks, Pair[], kn; basis=:bare, jumps=[k1 => _single(3, 2, 1, 1.0)], frame=:lab))
+    E1 = real(diag(V' * hd(operator(ks, k1)) * V))
+    ρ = zeros(ComplexF64, 6, 6); ρ[1, 1] = 1
+    W = reshape(_rhs(L, vec(ρ), 0.0), 6, 6)
+    @test isapprox(sum(real(W[i, i]) * E1[mod1(i, 3)] for i in 1:6), E1[2] - E1[1]; rtol=1e-12) && E1[2] < E1[1]
+
+    l1 = _tleaf(1, lowest(3)); l2 = _tleaf(2, lowest(5)); l3 = _tleaf(3, indices([3, 1]))
+    mid = Node([l1, l2]; solver=Dense(), keep=indices([7, 2, 5, 1]), ports=[_n(1), _n(2)])
+    deep = materialize(Node([l3, mid]; solver=Dense(), keep=lowest(8)), spec3, θ3; extra_terms=pairs3); dn = deep.root.node
+    _check_tables(deep, [_n(1) => F0, _n(2) => _F2], mid, [l1 => _randR(3, 1), 2 => _randR(5, 2)], [1 => _randg(3, 1), l2 => _randg(5, 2)]; ts=(0.7, -2.1))
+    for (nd, c) in ((dn, l1), (mid, l3), (mid, mid))
+        m = errmsg(() -> drive_liouvillian(deep, Pair[], nd; basis=:bare, jumps=[c => zeros(2, 2)]))
+        @test m isa String && occursin("jumps[1]", m) && occursin("not a child", m)
+    end
+    sc = materialize(Node([_tleaf(1, lowest(5))]; solver=Dense(), keep=lowest(5)), spec1, θ1)
+    _check_tables(sc, [_n(1) => F0], sc.root.node, [1 => _randR(5, 1)], [sc.root.node.children[1] => _randg(5, 1)]; ts=(0.7, 1e5))
+    ws = materialize(Node([_tleaf(1, within(40.0); compute=12), _tleaf(2, lowest(1))]; solver=Dense(), keep=lowest(3)), spec2, θ2)
+    nw = materialized(ws, ws.root.node).dims; dr = [_n(1) => F0, _n(2) => _F2]
+    @test nw[2] == 1 && nw[1] > 1
+    v = vec(_herm(prod(nw); seed=7))
+    @test _rhs(first(drive_liouvillian(ws, dr; basis=:bare)), v, 0.7) ==
+          _rhs(first(drive_liouvillian(ws, dr; basis=:bare, jumps=[2 => fill(5.0, 1, 1)], dephasing=[2 => [0.3]])), v, 0.7)
+    a4 = _lower(4); res = GivenSystem(:res; energies=6.0 .* (0:3) .+ 1.5, operators=Dict(:x => a4 + a4', :num => Matrix(a4' * a4)))
+    ext = [Term(Coefficient(0.05), [Factor(:phi_1, nport()), Factor(:res, Port(:x, 0))]), Term(Coefficient(0.2), [Factor(:res, Port(:num, 0))])]
+    tl = _tleaf(1, indices([2, 4, 1]))
+    gr = materialize(Node([tl, res]; solver=Dense(), keep=lowest(12)), spec1, θ1; extra_terms=ext)
+    _check_tables(gr, [_n(1) => F0, (:res, Port(:x, 0)) => _F2], gr.root.node, [tl => _randR(3, 1), res => _randR(4, 2)], [1 => _randg(3, 1), 2 => _randg(4, 2)])
+end
+
+# Input forms that build the right operator, and refusals that name the table and the child or the position.
+@testset "bare tables: input forms" begin
+    sys, nm, ch = _gnode([3, 4]); node = sys.root.node; N = 12; dr = [_gx(nm[1]) => F0]
+    R1 = _randR(3, 1); R2 = _randR(4, 2); g1 = _randg(3, 1); g2 = _randg(4, 2); ρ = _herm(N; seed=7); H = _dense_bare_H(sys, dr, node, 0.7)
+    function right(J, G; on=Array, kw...)
+        Cs = _tables_dense(sys, node, J, G)
+        W = reshape(Array(_rhs(first(drive_liouvillian(sys, dr; basis=:bare, frame=:lab, on, kw...)), on(vec(ρ)), 0.7)), N, N)
+        return norm(W - _lindblad(H, Cs, ρ)) <= 1e-13 * (norm(H) + sum(C -> norm(C)^2, Cs; init=0.0)) * norm(ρ)
+    end
+    J0 = [1 => R1, 2 => R2]; G0 = [1 => g1, 2 => g2]
+    @test right(J0, G0; jumps=Dict{Any,Any}(1 => R1, ch[2] => R2), dephasing=Dict{Any,Any}(ch[1] => g1, 2 => g2))
+    @test right(J0, G0; jumps=pairs([R1, R2]), dephasing=pairs([g1, g2]))
+    @test right(J0, [1 => g1]; jumps=[Int8(1) => R1, UInt(2) => R2], dephasing=[big(1) => g1])
+    @test right(Pair[], nothing; jumps=[1 => nothing], dephasing=[2 => nothing])
+    @test right([1 => R1], nothing; jumps=[1 => sparse(R1)]) && right([1 => Float64.(Float32.(R1))], nothing; jumps=[1 => Float32.(R1)])
+    @test right([1 => [0 1 2; 3 0 1; 0 2 0]], nothing; jumps=[1 => [0 1 2; 3 0 1; 0 2 0]])
+    @test right([1 => Matrix(R1'), 2 => Matrix(transpose(R2))], nothing; jumps=[1 => R1', 2 => transpose(R2)])
+    @test right([1 => R2[1:3, 2:4], 2 => Matrix(UpperTriangular(R2))], nothing; jumps=[1 => view(R2, 1:3, 2:4), 2 => UpperTriangular(R2)])
+    @test right(Pair[], nothing; jumps=[1 => Diagonal([1.0, 2.0, 3.0])])
+    @test right(nothing, [1 => [0.0, 0.5, 1.0], 2 => [1, 0, 2, 0]]; dephasing=[1 => 0:0.5:1, 2 => [1, 0, 2, 0]])
+    @test right(nothing, [1 => g2[2:4], 2 => g2]; dephasing=[1 => view(g2, 2:4), 2 => sparsevec(g2)])
+    if CUDA.functional()
+        cj = [1 => CuArray(R1), 2 => CuArray(R2)]; cg = [1 => CuArray(g1), 2 => CuArray(g2)]
+        @test right(J0, G0; jumps=cj, dephasing=cg) && right(J0, G0; on=CuArray, jumps=cj, dephasing=cg)
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, on=CuArray, jumps=[1 => CuArray(-R1)]))
+        @test m isa String && occursin("negative", m) && occursin("axis 1", m)
+    end
+    call(; kw...) = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, kw...))
+    for x in ((a => (R1, R2)[a] for a in 1:2), (a=1 => R1, b=2 => R2), zip([1, 2], [R1, R2]), [1 => R1 2 => R2], "decay", 0.1)
+        m = call(jumps=x)
+        @test m isa String && occursin("per child", m) && occursin("jumps", m)
+    end
+    for (kw, has) in (((jumps=[(1, R1)],), ("jumps[1]", "child => R")), ((dephasing=Any[1 => g1, g2],), ("dephasing[2]", "child => g")),
+                      ((jumps=[nm[1] => R1],), ("jumps[1]", "Symbol")), ((jumps=[0 => R1],), ("jumps[1]", "outside 1:2")),
+                      ((jumps=[_given(nm[1], 3, 1) => R1],), ("jumps[1]", "not a child")), ((jumps=[node => R1],), ("jumps[1]", "not a child")),
+                      ((jumps=[1 => R1, 2 => zeros(3, 4)],), ("jumps", "axis 2", "4×4", "(3, 4)")), ((jumps=[1 => zeros(9)],), ("jumps", "axis 1", "matrix")),
+                      ((jumps=[1 => Qobj(R1)],), ("jumps", "axis 1", "matrix")), ((dephasing=[1 => reshape(g1, 3, 1)],), ("dephasing", "axis 1", "vector")),
+                      ((dephasing=[2 => (0.1, 0.2, 0.3, 0.4)],), ("dephasing", "axis 2", "vector")), ((dephasing=[2 => g1],), ("dephasing", "axis 2", "4", "3")),
+                      ((dephasing=[1 => g1, 2 => -g2],), ("dephasing", "axis 2", "negative")), ((jumps=Any[1 => R1, true => R1],), ("jumps", "axis 1", "twice")),
+                      ((dephasing=(ch[2] => g2, 2 => g2),), ("dephasing", "axis 2", ":m2", "twice")), ((jumps=J0, n=12), ("n = 12", "dressed")))
+        m = call(; kw...)
+        @test m isa String && all(h -> occursin(h, m), has)
+    end
+end
+
+# The SciMLOperator with tables beside c_ops and a drive that reads params. Two operators from the out-of-place update
+# are held and applied in turn and share the tables, a deepcopy does not, mul! with the output aliasing the input, the
+# 5-argument mul!, and mesolve_map with params against single solves.
+_tp(p, t) = p[1] * cos(p[2] * t)
+@testset "bare tables: the wrapper ($frame on $on)" for frame in (:lab, :interaction), on in _DEVICES
+    sys = SYSTEMS[1][2]; N = 36; node = sys.root.node; k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
+    J = Dict(1 => _randR(6, 1), node.children[2] => _randR(6, 2)); G = [2 => _randg(6, 2)]
+    cops = Any[1 => _seeded_cop(6, 1), (port_operator(sys, k2), 0.2)]
+    ρ = _herm(N; seed=7); v = on(vec(ρ))
+    L, fr = drive_liouvillian(sys, [k1 => _tp, k2 => _F2]; basis=:bare, jumps=J, dephasing=G, c_ops=cops, frame, on); F = L.data
+    p1 = (0.05, 2.0); p2 = (0.03, 1.0)
+    out(p, t) = (w = similar(v); F(w, v, v, p, t); Array(w))
+    r1 = out(p1, 0.7); r2 = out(p2, -2.1)
+    Cs = [[_dense_cop(sys, node, c) for c in cops]..., _tables_dense(sys, node, J, G)...]
+    H = _dense_bare_H(sys, [k1 => (p, t) -> _tp(p1, t), k2 => _F2], node, 0.7); Ω = frame === :lab ? Float64[] : fr.ω
+    s = (norm(H) + sum(C -> norm(C)^2, Cs) + maximum(abs, Ω; init=0.0)) * norm(ρ)
+    @test norm(r1 - vec(frame === :lab ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, 0.7))) <= 1e-13 * s
+    SM = QuantumToolbox.SciMLOperators
+    A1 = SM.update_coefficients(F, v, p1, 0.7); A2 = SM.update_coefficients(F, v, p2, -2.1)
+    w = similar(v)
+    @test Array(mul!(w, A1, v)) == r1 && Array(mul!(w, A2, v)) == r2 && Array(mul!(w, A1, v)) == r1 && Array(A1 * v) == r1
+    @test A1.op.cops[end] isa QTExt.TableCollapse && A1.op.cops[end].dtab === F.op.cops[end].dtab
+    SM.update_coefficients!(F, v, p2, -2.1)
+    @test Array(mul!(w, F, v)) == r2
+    w0 = on(vec(_herm(N; seed=8))); w7 = copy(w0); mul!(w7, F, v, 0.3, -0.7); W7 = reshape(Array(w7), N, N)
+    @test W7 == W7' && norm(Array(w7) - (0.3 * r2 - 0.7 * Array(w0))) <= 1e-13 * (s + 1)
+    L2 = deepcopy(L); w2 = similar(v); L2.data(w2, v, v, p1, 0.7)
+    @test Array(w2) == r1 && L2.data.op.cops[end].dtab !== L.data.op.cops[end].dtab
+    va = copy(v); F(va, va, va, p1, 0.7)
+    @test Array(va) == r1
+    vm = copy(v); SM.update_coefficients!(F, v, p1, 0.7); mul!(vm, F, vm)
+    @test Array(vm) == r1 && Array(v) == vec(ρ)
+    if frame === :interaction && on === Array
+        as = [0.05, 0.03]; kw = (; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)); tl = [0.0, 0.05]
+        make(f) = first(drive_liouvillian(sys, [k1 => f]; basis=:bare, jumps=[1 => _ladder(6; dn=0.5)], dephasing=[2 => 0.2 .* (0:5)], frame))
+        ρs = [Qobj(test_density(36; seed=q).data; dims=36) for q in 1:2]
+        sols = mesolve_map(make(_tp), ρs, tl; params=(as, [2.0]), kw...)
+        @test all(isapprox(sols[i, j, 1].states[end].data, mesolve(make((p, t) -> _tp((as[j], 2.0), t)), ρs[i], tl; kw...).states[end].data; atol=1e-10)
+                  for i in 1:2, j in 1:2)
+    end
+end
+
+# Solves. At mesolve's default tolerances over 20 ns a solve with tables stays Hermitian to the bit with trace one
+# and agrees with a tight solve. From a start time of 3 ns, with tables and c_ops (one not Hermitian), both frames and
+# the device against mesolve with the dense operators.
+@testset "bare tables: solves at default tolerances and from a start time" begin
+    sys = SYSTEMS[1][2]; N = 36; node = sys.root.node
+    J = [1 => _ladder(6), node.children[2] => _ladder(6; dn=0.03, up=0.001)]; G = [1 => 0.01 .* (0:5), 2 => 0.02 .* (0:5)]
+    ρ0 = Qobj(_herm(N; seed=3); dims=N)
+    L, _ = drive_liouvillian(sys, _BARE_DRIVES(sys); basis=:bare, jumps=J, dephasing=G)
+    ρ = mesolve(L, ρ0, [0.0, 20.0]; progress_bar=Val(false)).states[end].data
+    ρt = mesolve(L, ρ0, [0.0, 20.0]; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end].data
+    @test ρ == ρ' && ρt == ρt' && abs(tr(ρ) - 1) < 1e-10 && minimum(eigvals(Hermitian(ρ))) > -1e-5
+    @test norm(ρ - ρt) < 1e-4 && norm(ρt - ρ0.data) > 0.1
+
+    gsys, nm, ch = _gnode([4, 3]); gn = gsys.root.node; Ng = 12
+    dr = [_gy(nm[1]) => F0, _gx(nm[2]) => _F2]
+    Jg = [1 => _randR(4, 1; s=0.8), ch[2] => _single(3, 1, 3, 0.6)]; Gg = Dict(2 => [0.0, 0.4, 0.1])
+    cops = Any[(port_operator(gsys, _gx(nm[1])), 0.2 + 0.1im), _hand([4, 3], (0.4, (1, _lower(4)), (2, Matrix(_lower(3)'))))]
+    Cd = [Qobj(sparse(C); dims=Ng) for C in [[_dense_cop(gsys, gn, c) for c in cops]..., _tables_dense(gsys, gn, Jg, Gg)...]]
+    g0 = test_density(Ng; seed=5); t0 = 3.0; tl = [t0, t0 + 1.0]
+    ref = _me_tight(dense_bare_hamiltonian(gsys, dr, gn), g0, tl, Cd).data
+    noiseless = _me_tight(dense_bare_hamiltonian(gsys, dr, gn), g0, tl, Cd[1:2]).data
+    @test norm(ref - g0.data) > 0.1 && norm(ref - noiseless) > 0.05
+    for (frame, on) in ((:lab, Array), (:interaction, Array), (:interaction, CuArray))
+        on === CuArray && !CUDA.functional() && continue
+        Lg, fr = drive_liouvillian(gsys, dr, gn; basis=:bare, c_ops=cops, jumps=Jg, dephasing=Gg, frame, on)
+        start = to_lab(fr, Qobj(on(g0.data); dims=Ng), -t0)                           # ρ_I(t0) = D(t0) ρ D(t0)†
+        ρs = Array(to_lab(fr, _me_tight(Lg, start, tl), tl[end]).data)
+        @test isapprox(ρs, ref; atol=1e-8) && abs(tr(ρs) - 1) < 1e-12 && norm(ρs - ρs') < 1e-12
+    end
+end
+
+# Per-child tables are not the dressed tables. On a node with one child they are the same table. On two children
+# without coupling the per-child jump tables and the dressed table that lifts them, R_d[(l, i₂), (s, i₂)] = R₁[l, s]
+# for every spectator state, give the same populations, but a coherence of the spectator is carried along by the bare
+# table and lost by the dressed one.
+@testset "bare tables against dressed tables" begin
+    sc = materialize(Node([_tleaf(1, lowest(5))]; solver=Dense(), keep=lowest(5)), load_spec(fixture("transmon.json")), (E_J=30.0, E_C=1.2, n_g=0.25))
+    V = eigenvectors(sc); R = _randR(5, 1); g = _randg(5, 1); ρ = _herm(5; seed=7)
+    for frame in (:lab, :interaction)
+        wb = reshape(_rhs(first(drive_liouvillian(sc, [_n(1) => F0]; basis=:bare, jumps=[1 => R], dephasing=[1 => g], frame)), vec(ρ), 0.7), 5, 5)
+        wd = reshape(_rhs(first(drive_liouvillian(sc, [_n(1) => F0]; n=5, jumps=R, dephasing=g, frame)), vec(V' * ρ * V), 0.7), 5, 5)
+        @test norm(V' * wb * V - wd) <= 1e-12 * norm(wd)
+    end
+    unc = materialize(top(ChargeBasis(15)), spec, two_transmons_params(g=0.0))
+    Vu = eigenvectors(unc); R1 = _ladder(6); R2 = _ladder(6; dn=0.03, up=0.001); Rd = zeros(36, 36); LI = LinearIndices((6, 6))
+    for i2 in 1:6, l in 1:6, s in 1:6
+        l == s && continue
+        Rd[dressed_index(unc, (l, i2)), dressed_index(unc, (s, i2))] += R1[l, s]
+        Rd[dressed_index(unc, (i2, l)), dressed_index(unc, (i2, s))] += R2[l, s]
+    end
+    kw = (; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)); T = 20.0
+    Lb, fb = drive_liouvillian(unc, Pair[]; basis=:bare, jumps=[1 => R1, 2 => R2])
+    Ld, fd = drive_liouvillian(unc, Pair[]; n=36, jumps=Rd)
+    ψ = zeros(ComplexF64, 36); ψ[LI[3, 1]] = ψ[LI[3, 2]] = 1 / √2; ρ0 = ψ * ψ'
+    ρb = Vu' * to_lab(fb, mesolve(Lb, Qobj(ρ0; dims=36), [0.0, T]; kw...).states[end], T).data * Vu
+    ρd = to_lab(fd, mesolve(Ld, Qobj(Vu' * ρ0 * Vu; dims=36), [0.0, T]; kw...).states[end], T).data
+    @test isapprox(real(diag(ρb)), real(diag(ρd)); atol=1e-9) && norm(ρb - ρd) > 0.1      # populations agree, coherences do not
+end

@@ -552,17 +552,51 @@ function _hermitian_port(sys::System, k, node::Node, n::Int, P)
     return d <= 1e-12 * norm(2π * _dressed_port(sys, k, node, nk))
 end
 
+# The rates R (n×n, diagonal ignored) and g (n) and the damping matrix of the dressed model, checked. The diagonal of R
+# is zeroed before any check, so a generator R − Diagonal(sum(R, dims=1)) is taken as it is. A rate must be real,
+# finite and not negative, and so must the outgoing rate of each state and the damping. Run at build only.
 function _rate_tables(jumps, dephasing, n)
-    R = jumps === nothing ? zeros(n, n) : Matrix{Float64}(jumps)
-    g = dephasing === nothing ? zeros(n) : Vector{Float64}(dephasing)
+    R = jumps === nothing ? zeros(n, n) : _real_rates(jumps, "jumps")
+    g = dephasing === nothing ? zeros(n) : _real_rates(dephasing, "dephasing")
+    ndims(R) == 2 || throw(ArgumentError("jumps must be a matrix of rates, got $(ndims(R)) dimensions"))
+    ndims(g) == 1 || throw(ArgumentError("dephasing must be a vector of rates, got $(ndims(g)) dimensions"))
     size(R) == (n, n) || throw(ArgumentError("jumps must be $n×$n for n = $n kept states, got $(size(R))"))
     length(g) == n || throw(ArgumentError("dephasing must have n = $n entries, got $(length(g))"))
-    all(>=(0), R) || throw(ArgumentError("jumps has a negative rate"))
-    all(>=(0), g) || throw(ArgumentError("dephasing has a negative rate"))
+    R = Matrix{Float64}(R); g = Vector{Float64}(g)
     R[diagind(R)] .= 0
+    for (name, x) in (("jumps", R), ("dephasing", g))
+        k = findfirst(!isfinite, x)
+        k === nothing || throw(ArgumentError("$name has the rate $(x[k]) at $(Tuple(CartesianIndices(x)[k])), which is not finite"))
+        k = findfirst(<(0), x)
+        k === nothing || throw(ArgumentError("$name has the negative rate $(x[k]) at $(Tuple(CartesianIndices(x)[k]))"))
+    end
     q = vec(sum(R; dims=1))                                   # outgoing rate of each state
+    s = findfirst(!isfinite, q)
+    s === nothing || throw(ArgumentError("jumps has rates out of state $s whose sum is not finite"))
     damp = [i == j ? -q[i] : -(q[i] + q[j]) / 2 - g[i] - g[j] for i in 1:n, j in 1:n]
+    all(isfinite, damp) || throw(ArgumentError("jumps and dephasing have rates whose sum is not finite"))
     return R, damp
+end
+
+# A table of rates as a host array of real numbers. A complex table is taken at its real part when every imaginary part
+# is zero and refused otherwise.
+function _real_rates(x, name)
+    x isa AbstractArray || throw(ArgumentError("$name must be an array of rates, got a $(typeof(x))"))
+    h = Array(x)
+    eltype(h) <: Number || all(z -> z isa Number, h) ||
+        throw(ArgumentError("$name must hold numbers, got a $(typeof(x))"))
+    any(z -> !(z isa Real) && !iszero(imag(z)), h) &&
+        throw(ArgumentError("$name has a rate with an imaginary part. Rates must be real"))
+    return real.(h)
+end
+
+# The dressed basis takes one matrix and one vector for the node's kept states. Per-child tables are refused.
+function _check_dressed_table(x, name::Symbol)
+    x === nothing && return nothing
+    per = x isa Union{AbstractDict,Tuple,Pair} || (x isa AbstractVector && any(e -> e isa Pair, x))
+    per && throw(ArgumentError("in the dressed basis $name is one $(name === :jumps ? "n×n matrix" : "vector of n rates") " *
+                               "for the node's kept states. Tables per child, child => table, belong to basis=:bare"))
+    return nothing
 end
 
 include("quantumtoolbox/dressed_collapse.jl")
@@ -579,6 +613,7 @@ end
 function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
     n = _check_request(sys, node, :dressed, n, Array)            # the dressed basis, here also on the device
     _check_drives(drives)
+    _check_dressed_table(jumps, :jumps); _check_dressed_table(dephasing, :dephasing)
     R, damp = _rate_tables(jumps, dephasing, n)
     Ls = _dressed_cops(c_ops, n)
     E = energies(sys, node)

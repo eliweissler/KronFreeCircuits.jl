@@ -187,18 +187,20 @@ _bare_dissipator!(L::BareLiouvillian, C::TableCollapse) =
 _axis_name(node::Node, a::Int) = "axis $a ($(_child_string(node.children[a])))"
 
 # The tables `x` (`jumps` or `dephasing`) as a Dict from axis to table. A table for the whole node, as the dressed basis
-# takes it, is refused, as is any container but a vector, a tuple or a Dict of pairs, and a child named twice.
+# takes it, is refused, as is any container but a vector, a tuple or a Dict of pairs, and a child named twice. An
+# element of a vector or tuple is named by its position, an entry of a Dict by its child.
 function _bare_table_pairs(node::Node, mn::MaterializedNode, x, name::Symbol, what::String)
     out = Dict{Int,Any}()
     x === nothing && return out
-    x isa Union{AbstractDict,Tuple} || (x isa AbstractVector && !(eltype(x) <: Number)) ||
+    numbers = x isa AbstractVector && (eltype(x) <: Number || (!isempty(x) && all(e -> e isa Number, x)))
+    x isa Union{AbstractDict,Tuple} || (x isa AbstractVector && !numbers) ||
         throw(ArgumentError("in the bare basis $name is given per child, as child => $what pairs in a vector, a tuple " *
                             "or a Dict, got a $(typeof(x))"))
     for (k, p) in enumerate(x)
         p isa Pair || throw(ArgumentError("$name[$k] must be child => $what, got a $(typeof(p))"))
-        a = _child_axis(node, p.first, "$name[$k]")
+        a = _child_axis(node, p.first, x isa AbstractDict ? "$name" : "$name[$k]")
         mn.children[a] isa MaterializedNode ||
-            throw(ArgumentError("$name[$k] names axis $a, which is a raw basis with no kept eigenstates. Give its noise " *
+            throw(ArgumentError("$name names $(_axis_name(node, a)), which has no kept eigenstates. Give its noise " *
                                 "as c_ops with a KronFreeOperator"))
         haskey(out, a) && throw(ArgumentError("$name names $(_axis_name(node, a)) twice"))
         out[a] = p.second
@@ -218,7 +220,7 @@ function _bare_tables(sys::System, node::Node, jumps, dephasing, on)
         haskey(J, a) || haskey(G, a) || continue
         n = dims[a]; R = get(J, a, nothing); g = get(G, a, nothing)
         R === nothing || R isa AbstractMatrix ||
-            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be an $n×$n matrix of rates, got a $(typeof(R))"))
+            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be a matrix of $n×$n rates, got a $(typeof(R))"))
         g === nothing || g isa AbstractVector ||
             throw(ArgumentError("dephasing for $(_axis_name(node, a)) must be a vector of $n rates, got a $(typeof(g))"))
         Ra, damp = try
@@ -255,6 +257,7 @@ function _child_axis(node::Node, child, what::AbstractString="the child")
 end
 _child_string(c::Node) = "the node on modes $(KronFreeCircuits.modes(c))"
 _child_string(c::GivenSystem) = "the given system :$(c.mode)"
+_child_string(c::Pair) = "the raw basis of :$(c.first)"
 
 # `O` applying with the scratch of `S`, so collapse operators do not each keep scratch of N columns. The applies of one
 # call run one after the other. An operator stored as global bands has no scratch to share.

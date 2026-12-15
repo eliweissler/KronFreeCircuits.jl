@@ -124,9 +124,10 @@ of its children's kept states, N states applied matrix free by the node's `KronF
 The Hamiltonian is that of [`drive_hamiltonian`](@ref) for the same `drives`, `2π [H0 − E₀ + Σ_k f_k(t) O_k]` in
 rad/ns. The coefficients `f_k(p, t)` must be real. The dissipator has the jumps `√jumps[i, j] |i⟩⟨j|` (rate from state
 `j` to state `i`, in 1/ns, either direction, diagonal ignored) and the dephasing `√(2 dephasing[l]) |l⟩⟨l|`, so a
-coherence `ρ_kl` decays at `dephasing[k] + dephasing[l]` besides half the outgoing jump rates of `k` and `l`. In the
-dressed basis this model needs only the populations and the elementwise coherences, so a call costs one product per
-drive and O(n²) besides.
+coherence `ρ_kl` decays at `dephasing[k] + dephasing[l]` besides half the outgoing jump rates of `k` and `l`. Rates
+must be real, finite and not negative, the diagonal of `jumps` aside, so a rate-equation generator may be given as it
+is. In the dressed basis this model needs only the populations and the elementwise coherences, so a call costs one
+product per drive and O(n²) besides.
 
 `c_ops` adds general collapse operators, each an n×n matrix or an `Operator` `Qobj` on the `n` kept dressed states,
 dense, complex and not necessarily Hermitian, with its rate inside as in QuantumToolbox. Their dissipator adds to that
@@ -143,8 +144,12 @@ An operator that fails the check is refused. An operator in single precision is 
 
 In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
 tuple or a `Dict`, with `R` and `g` that child's tables in its kept order and `child` as for `c_ops`. Each stands for
-the operators above on that child's axis and adds to `c_ops`. All tables together cost O(N²) per call and no buffer
-of the size of `ρ`. A raw basis axis takes no table.
+the operators above on that child's axis and adds to `c_ops`. All tables together cost one pass over `ρ` per call,
+whose work per entry grows with the node's number of axes, and no buffer of the size of `ρ`. A raw basis axis takes
+no table. Per-child tables describe noise local to each subsystem and are not the dressed tables, even without
+coupling. A local jump carries the coherences of the other subsystems along, and local dephasing damps a coherence
+only through the axes on which its two states differ, while the dressed tables treat every eigenstate of the node
+on its own.
 
 `n` applies to the dressed basis only. In the bare basis a call costs one block apply of the node's operator on the
 N columns of `ρ` and one per drive port, plus O(N²).
