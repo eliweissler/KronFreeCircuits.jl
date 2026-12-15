@@ -1,6 +1,6 @@
 using KronFreeCircuits: operator
 
-# Two coupled transmons, every product state kept at the top, so the dressed basis (n = 36) and the matrix-free basis
+# Two coupled transmons, every product state kept at the top, so the dressed basis (n = 36) and the bare basis
 # span the same space. Real: charge-basis leaves (n_g only shifts their diagonal). Complex: periodic-grid leaves.
 spec = load_spec(fixture("two_transmons.json"))
 _extra(b) = b isa ChargeBasis ? exp2pin(0.1) : expiphi(1)      # exp2pin is a complex-character port on a real node
@@ -20,20 +20,20 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
 
     Href = 2π * (dense_operator(operator(sys)) - E[1] * I)
     x = randn(ComplexF64, N)
-    y = similar(x); mul!(y, qt_hamiltonian(sys; basis=:free).data, x)
+    y = similar(x); mul!(y, qt_hamiltonian(sys; basis=:bare).data, x)
     @test y ≈ Href * x
     X = randn(ComplexF64, N, 3)
-    Y = similar(X); mul!(Y, qt_hamiltonian(sys; basis=:free, batch=true).data, X)
+    Y = similar(X); mul!(Y, qt_hamiltonian(sys; basis=:bare, batch=true).data, X)
     @test Y ≈ Href * X
 
     @test qt_operator(sys, (:phi_1, nport())).data ≈ port(sys, :phi_1, nport())
     @test size(qt_operator(sys, (:phi_1, nport()); n=10)) == (10, 10)
     Pref = dense_operator(port_operator(sys, (:phi_1, nport())))
-    mul!(y, qt_operator(sys, (:phi_1, nport()); basis=:free).data, x)
+    mul!(y, qt_operator(sys, (:phi_1, nport()); basis=:bare).data, x)
     @test y ≈ Pref * x
 
     p11 = LinearIndices((6, 6))[1, 1]
-    kf = qt_ket(sys, (1, 1); basis=:free)
+    kf = qt_ket(sys, (1, 1); basis=:bare)
     @test isket(kf) && kf.data == Float64.(1:N .== p11)
     @test to_dressed(sys, kf).data ≈ conj(V[p11, :])
     @test size(to_dressed(sys, kf; n=10)) == (10,)
@@ -43,18 +43,21 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
     B = qt_ket(sys, [(1, 1), (2, 1)])
     @test isoper(B) && size(B) == (N, 2)
     @test B.data[:, 1] == qt_ket(sys, (1, 1)).data && B.data[:, 2] == qt_ket(sys, (2, 1)).data
-    Bf = qt_ket(sys, [(1, 1), (2, 1)]; basis=:free)
+    Bf = qt_ket(sys, [(1, 1), (2, 1)]; basis=:bare)
     @test to_dressed(sys, Bf).data ≈ V' * Bf.data && size(to_dressed(sys, Bf)) == (N, 2)
 
     @test occursin("37", errmsg(() -> qt_hamiltonian(sys; n=37)))
     @test occursin("bogus", errmsg(() -> qt_hamiltonian(sys; basis=:bogus)))
     @test occursin("(7, 1)", errmsg(() -> qt_ket(sys, (7, 1))))
-    @test occursin("(7, 1)", errmsg(() -> qt_ket(sys, (7, 1); basis=:free)))
+    @test occursin("(7, 1)", errmsg(() -> qt_ket(sys, (7, 1); basis=:bare)))
     @test occursin("37", errmsg(() -> qt_operator(sys, (:phi_1, nport()); n=37)))
     if CUDA.functional()
         @test occursin("CuArray", errmsg(() -> qt_hamiltonian(sys; on=CuArray)))
     end
 end
+
+# The old name of the bare basis is rejected, once (the message does not depend on the system)
+@test_throws ArgumentError("basis must be :dressed or :bare, got :free") qt_hamiltonian(SYSTEMS[1][2]; basis=:free)
 
 const TLIST = collect(range(0, 20; length=21))
 evolve(H, ψ0) = sesolve(H, ψ0, TLIST; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end]
@@ -68,20 +71,20 @@ const LABELS = [(1, 1), (2, 1), (1, 2)]
     f = drive_of(sys)
     drives = [(:phi_1, nport()) => f]
     Hd, frd = drive_hamiltonian(sys, drives; n=36)
-    Hf, frf = drive_hamiltonian(sys, drives; basis=:free)
+    Hf, frf = drive_hamiltonian(sys, drives; basis=:bare)
     @test frd.ω === nothing && frf.ω === nothing
 
     # the same physical initial state in both bases: the product state (2, 1), and its dressed amplitudes
-    ψf0 = qt_ket(sys, (2, 1); basis=:free)
+    ψf0 = qt_ket(sys, (2, 1); basis=:bare)
     ψd = evolve(Hd, to_dressed(sys, ψf0))
     ψf = evolve(Hf, ψf0)
     @test isapprox(to_dressed(sys, ψf).data, ψd.data; atol=1e-7)
 
     # partial propagator: an N×3 block evolves as three single kets
-    Hfb, _ = drive_hamiltonian(sys, drives; basis=:free, batch=true)
-    Bf = evolve(Hfb, qt_ket(sys, LABELS; basis=:free))
+    Hfb, _ = drive_hamiltonian(sys, drives; basis=:bare, batch=true)
+    Bf = evolve(Hfb, qt_ket(sys, LABELS; basis=:bare))
     for (j, l) in enumerate(LABELS)
-        @test isapprox(Bf.data[:, j], evolve(Hf, qt_ket(sys, l; basis=:free)).data; atol=1e-7)
+        @test isapprox(Bf.data[:, j], evolve(Hf, qt_ket(sys, l; basis=:bare)).data; atol=1e-7)
     end
     Bd = evolve(Hd, qt_ket(sys, LABELS))
     for (j, l) in enumerate(LABELS)
@@ -91,11 +94,11 @@ const LABELS = [(1, 1), (2, 1), (1, 2)]
     # the other formed port: complex-character on the real system (exp2pin), expiphi on the complex one
     drives2 = [(:phi_1, kind === :real ? exp2pin(0.1) : expiphi(1)) => f]
     ψd2 = evolve(first(drive_hamiltonian(sys, drives2; n=36)), to_dressed(sys, ψf0))
-    ψf2 = evolve(first(drive_hamiltonian(sys, drives2; basis=:free)), ψf0)
+    ψf2 = evolve(first(drive_hamiltonian(sys, drives2; basis=:bare)), ψf0)
     @test isapprox(to_dressed(sys, ψf2).data, ψd2.data; atol=1e-7)
 
     @test errmsg(() -> drive_hamiltonian(sys, [(:phi_2, n2port()) => f])) isa String
-    @test errmsg(() -> drive_hamiltonian(sys, [(:phi_2, n2port()) => f]; basis=:free)) isa String
+    @test errmsg(() -> drive_hamiltonian(sys, [(:phi_2, n2port()) => f]; basis=:bare)) isa String
     @test occursin("bogus", errmsg(() -> drive_hamiltonian(sys, drives; frame=:bogus)))
 end
 
@@ -110,9 +113,9 @@ end
     f = drive_of(sys)
     drives = [(:phi_1, nport()) => f]
     T = TLIST[end]
-    for basis in (:dressed, :free)
-        kw = basis === :dressed ? (; n=36) : (; basis=:free)
-        ket(l) = basis === :dressed ? qt_ket(sys, l) : qt_ket(sys, l; basis=:free)
+    for basis in (:dressed, :bare)
+        kw = basis === :dressed ? (; n=36) : (; basis=:bare)
+        ket(l) = basis === :dressed ? qt_ket(sys, l) : qt_ket(sys, l; basis=:bare)
         Hl, _ = drive_hamiltonian(sys, drives; kw...)
         Hi, fr = drive_hamiltonian(sys, drives; frame=:interaction, kw...)
         @test fr.ω isa Vector{Float64} && length(fr.ω) == 36
@@ -141,10 +144,10 @@ end
     i = dressed_index(sys, (2, 1))
     ψd = evolve(first(drive_hamiltonian(sys, Pair[])), ψd0)                         # dressed lab: H0 alone
     @test isapprox(ψd.data, cis(-Ω[i] * T) .* ψd0.data; atol=1e-7)
-    ψf0 = qt_ket(sys, (2, 1); basis=:free)
-    ψfl = evolve(first(drive_hamiltonian(sys, Pair[]; basis=:free)), ψf0)
+    ψf0 = qt_ket(sys, (2, 1); basis=:bare)
+    ψfl = evolve(first(drive_hamiltonian(sys, Pair[]; basis=:bare)), ψf0)
     @test isapprox(to_dressed(sys, ψfl).data, cis.(-Ω .* T) .* to_dressed(sys, ψf0).data; atol=1e-7)
-    Hfi, fr = drive_hamiltonian(sys, Pair[]; basis=:free, frame=:interaction)
+    Hfi, fr = drive_hamiltonian(sys, Pair[]; basis=:bare, frame=:interaction)
     @test isapprox(to_lab(fr, evolve(Hfi, ψf0), T).data, ψfl.data; atol=1e-7)
 end
 
@@ -159,11 +162,11 @@ end
         evolve_g(H, ψ0) = sesolve(H, ψ0, tg; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end]
         T = tg[end]
         for frame in (:lab, :interaction), batch in (false, true)
-            ket(on) = batch ? qt_ket(sys, LABELS; basis=:free, on) : qt_ket(sys, (2, 1); basis=:free, on)
+            ket(on) = batch ? qt_ket(sys, LABELS; basis=:bare, on) : qt_ket(sys, (2, 1); basis=:bare, on)
             ψ0g = ket(CuArray)
             @test ψ0g.data isa CuArray
-            Hc, frc = drive_hamiltonian(sys, drives; basis=:free, frame, batch)
-            Hg, frg = drive_hamiltonian(sys, drives; basis=:free, frame, batch, on=CuArray)
+            Hc, frc = drive_hamiltonian(sys, drives; basis=:bare, frame, batch)
+            Hg, frg = drive_hamiltonian(sys, drives; basis=:bare, frame, batch, on=CuArray)
             ψc = evolve_g(Hc, ket(Array))
             ψg = evolve_g(Hg, ψ0g)
             @test ψg.data isa CuArray
@@ -172,8 +175,8 @@ end
             @test lg.data isa CuArray
             @test isapprox(Array(lg.data), to_lab(frc, ψc, T).data; atol=1e-7)
         end
-        @test to_dressed(sys, qt_ket(sys, (2, 1); basis=:free, on=CuArray)).data ≈
-              to_dressed(sys, qt_ket(sys, (2, 1); basis=:free)).data
+        @test to_dressed(sys, qt_ket(sys, (2, 1); basis=:bare, on=CuArray)).data ≈
+              to_dressed(sys, qt_ket(sys, (2, 1); basis=:bare)).data
     end
 end
 
@@ -206,13 +209,13 @@ phase(Ω, t, M) = cis.(Ω .* t) .* M .* transpose(cis.(-Ω .* t))           # e^
     @test Hi(P0, t).data ≈ phase(fri.ω, t, 2π * F0(P0, t) * P)
     @test size(qt_ket(sys, LABELS; n)) == (n, 3)
 
-    # matrix-free, lab and interaction picture: the same terms, applied
+    # bare basis, lab and interaction picture: the same terms, applied
     H0 = dense_operator(operator(sys)) - E[1] * I
     Pf = dense_operator(port_operator(sys, key))
     x = randn(ComplexF64, 36)
-    Hf, _ = drive_hamiltonian(sys, [key => F0]; basis=:free)
+    Hf, _ = drive_hamiltonian(sys, [key => F0]; basis=:bare)
     @test apply_at(Hf, x, t) ≈ 2π * (H0 + F0(P0, t) * Pf) * x
-    Hfi, frf = drive_hamiltonian(sys, [key => F0]; basis=:free, frame=:interaction)
+    Hfi, frf = drive_hamiltonian(sys, [key => F0]; basis=:bare, frame=:interaction)
     @test frf.ω ≈ 2π * real.(diag(H0))
     @test apply_at(Hfi, x, t) ≈ phase(frf.ω, t, 2π * (H0 + F0(P0, t) * Pf) - Diagonal(frf.ω)) * x
 end
@@ -251,11 +254,11 @@ end
     H0 = dense_operator(operator(sys, node)) - El[1] * I
     N = size(H0, 1)
     x = randn(ComplexF64, N)
-    Hf, _ = drive_hamiltonian(sys, [key => F0], node; basis=:free)
+    Hf, _ = drive_hamiltonian(sys, [key => F0], node; basis=:bare)
     @test apply_at(Hf, x, t) ≈ 2π * (H0 + F0(P0, t) * dense_operator(port_operator(sys, key, node))) * x
-    Hfi, fr = drive_hamiltonian(sys, [key => drive_of(sys)], node; basis=:free, frame=:interaction)
-    Hfl, _ = drive_hamiltonian(sys, [key => drive_of(sys)], node; basis=:free)
-    ψ0 = qt_ket(sys, (2,), node; basis=:free)
+    Hfi, fr = drive_hamiltonian(sys, [key => drive_of(sys)], node; basis=:bare, frame=:interaction)
+    Hfl, _ = drive_hamiltonian(sys, [key => drive_of(sys)], node; basis=:bare)
+    ψ0 = qt_ket(sys, (2,), node; basis=:bare)
     @test size(ψ0) == (N,)
     short(H) = sesolve(H, ψ0, [0.0, 2.0]; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end]  # stiff leaf
     @test isapprox(to_lab(fr, short(Hfi), 2.0).data, short(Hfl).data; atol=1e-7)
@@ -263,8 +266,8 @@ end
 
 @testset "complex-character port in the interaction picture ($kind)" for (kind, sys) in SYSTEMS
     drives = [(:phi_1, _extra(first(sys.root.node.children[1].children).second)) => drive_of(sys)]
-    for kw in ((; n=36), (; basis=:free))
-        ψ0 = haskey(kw, :n) ? qt_ket(sys, (2, 1)) : qt_ket(sys, (2, 1); basis=:free)
+    for kw in ((; n=36), (; basis=:bare))
+        ψ0 = haskey(kw, :n) ? qt_ket(sys, (2, 1)) : qt_ket(sys, (2, 1); basis=:bare)
         Hi, fr = drive_hamiltonian(sys, drives; frame=:interaction, kw...)
         Hl, _ = drive_hamiltonian(sys, drives; kw...)
         @test isapprox(to_lab(fr, evolve(Hi, ψ0), TLIST[end]).data, evolve(Hl, ψ0).data; atol=1e-7)
@@ -280,9 +283,9 @@ end
     Hd, _ = drive_hamiltonian(sys, [J => F0]; n=36)
     @test Hd(P0, t).data ≈ 2π * (Diagonal(E .- E[1]) + F0(P0, t) * PJ)
     @test qt_operator(sys, J; n=10).data ≈ PJ[1:10, 1:10]
-    ψf0 = qt_ket(sys, (2, 1); basis=:free)
+    ψf0 = qt_ket(sys, (2, 1); basis=:bare)
     ψd = evolve(first(drive_hamiltonian(sys, [J => drive_of(sys)]; n=36)), to_dressed(sys, ψf0))
-    ψf = evolve(first(drive_hamiltonian(sys, [J => drive_of(sys)]; basis=:free)), ψf0)
+    ψf = evolve(first(drive_hamiltonian(sys, [J => drive_of(sys)]; basis=:bare)), ψf0)
     @test isapprox(to_dressed(sys, ψf).data, ψd.data; atol=1e-7)
 end
 
@@ -290,15 +293,15 @@ end
     E = energies(sys)
     xr = randn(36)
     Href = 2π * (dense_operator(operator(sys)) - E[1] * I)
-    F = qt_hamiltonian(sys; basis=:free).data
+    F = qt_hamiltonian(sys; basis=:bare).data
     @test F.op(xr, xr, P0, 0.0) ≈ Href * xr                                # out of place: a complex result
-    Fi = first(drive_hamiltonian(sys, Pair[]; basis=:free, frame=:interaction)).data
+    Fi = first(drive_hamiltonian(sys, Pair[]; basis=:bare, frame=:interaction)).data
     @test Fi.op(xr, xr, P0, 0.0) ≈ (Href - Diagonal(2π * real.(diag(Href / 2π)))) * xr
-    @test qt_operator(sys, (:phi_1, nport()); basis=:free).data * xr ≈ dense_operator(port_operator(sys, (:phi_1, nport()))) * xr
+    @test qt_operator(sys, (:phi_1, nport()); basis=:bare).data * xr ≈ dense_operator(port_operator(sys, (:phi_1, nport()))) * xr
 end
 
-@testset "matrix-free interaction picture is concretely typed ($kind)" for (kind, sys) in SYSTEMS
+@testset "bare-basis interaction picture is concretely typed ($kind)" for (kind, sys) in SYSTEMS
     drives = [(:phi_1, nport()) => F0, (:phi_1, _extra(first(sys.root.node.children[1].children).second)) => F0]
-    A = first(drive_hamiltonian(sys, drives; basis=:free, frame=:interaction)).data.op
+    A = first(drive_hamiltonian(sys, drives; basis=:bare, frame=:interaction)).data.op
     @test all(isconcretetype, fieldtypes(typeof(A)))
 end

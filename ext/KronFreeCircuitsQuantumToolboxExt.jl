@@ -1,7 +1,7 @@
 module KronFreeCircuitsQuantumToolboxExt
 
 # QuantumToolbox objects from a materialized System (conventions in src/quantumtoolbox.jl). Dressed objects are plain
-# `Qobj`s; matrix-free ones are SciMLOperators `FunctionOperator`s over the `KronFreeOperator`, inside a `QobjEvo`.
+# `Qobj`s; bare-basis ones are SciMLOperators `FunctionOperator`s over the `KronFreeOperator`, inside a `QobjEvo`.
 
 using LinearAlgebra
 using QuantumToolbox
@@ -16,12 +16,12 @@ const _Key = Union{Tuple{Symbol,Port},AbstractVector{<:Tuple{Symbol,Port}}}
 
 # The validated retained count `n` of a request (all kept when `nothing`), after checking `basis` and `on`.
 function _check_request(sys::System, node::Node, basis::Symbol, n, on)
-    basis in (:dressed, :free) || throw(ArgumentError("basis must be :dressed or :free, got :$basis"))
+    basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
     nk = length(energies(sys, node))
     n = n === nothing ? nk : n
     1 <= n <= nk || throw(ArgumentError("n = $n is outside 1:$nk, the kept states of the node"))
     basis === :dressed && on !== Array &&
-        throw(ArgumentError("the dressed basis lives on the host; on=$on applies to basis=:free only"))
+        throw(ArgumentError("the dressed basis lives on the host; on=$on applies to basis=:bare only"))
     return n
 end
 
@@ -100,7 +100,7 @@ function _function_operator(f, N::Int, on, batch::Bool; hermitian::Bool, constan
                                 islinear=true, isconstant=constant, has_mul5=true, ishermitian=hermitian)
 end
 
-_free_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
+_bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
 
 # ---- static objects
 
@@ -111,7 +111,7 @@ function qt_hamiltonian(sys::System, node::Node=sys.root.node; basis::Symbol=:dr
     basis === :dressed && return Qobj(2π * Diagonal(E[1:n] .- E[1]); type=Operator(), dims=n)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    return _free_qobjevo(_function_operator(KronFreeApply(H, 2π, E[1]), N, on, batch; hermitian=true), N)
+    return _bare_qobjevo(_function_operator(KronFreeApply(H, 2π, E[1]), N, on, batch; hermitian=true), N)
 end
 
 function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array,
@@ -120,7 +120,7 @@ function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Sy
     basis === :dressed && return Qobj(_dressed_port(sys, key, node, n); type=Operator(), dims=n)
     O = port_operator(sys, key, node; on)
     N = size(O, 1)
-    return _free_qobjevo(_function_operator(KronFreeApply(O, 1.0, 0.0), N, on, batch; hermitian=ishermitian(O)), N)
+    return _bare_qobjevo(_function_operator(KronFreeApply(O, 1.0, 0.0), N, on, batch; hermitian=ishermitian(O)), N)
 end
 
 # The index of `label` in the requested basis (1-based), with errors naming the label.
@@ -180,7 +180,7 @@ function _check_drives(drives)
     return drives
 end
 
-# The coefficient of a matrix-free drive term: a ScalarOperator that QuantumToolbox's solver updates at each t.
+# The coefficient of a bare-basis drive term: a ScalarOperator that QuantumToolbox's solver updates at each t.
 _coefficient(f) = SMO.ScalarOperator(zero(ComplexF64); update_func=(a, u, p, t) -> ComplexF64(f(p, t)))
 
 function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
@@ -203,13 +203,13 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         Ok = port_operator(sys, k, node; on)
         L = L + _coefficient(f) * _function_operator(KronFreeApply(Ok, 2π, 0.0), N, on, batch; hermitian=ishermitian(Ok))
     end
-    return _free_qobjevo(L, N), Frame(nothing)
+    return _bare_qobjevo(L, N), Frame(nothing)
 end
 
 # ---- interaction picture, in the frame of the diagonal Ω of 2π(H0 − E₀) in the evolved basis:
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
 # Dressed: H0 is diagonal and drops out; H_I(t) is a dense matrix refilled at each t (a MatrixOperator, so it takes a
-# ket or a block). Matrix-free: a FunctionOperator; the phase vector is formed once per call, buffers follow the block
+# ket or a block). Bare: a FunctionOperator; the phase vector is formed once per call, buffers follow the block
 # width. The drives are tuples (operators of different element types, one closure type per coefficient), applied by
 # recursion so the loop is unrolled and every call is concretely typed.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
@@ -358,7 +358,7 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
     A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E[1]), ops, Tuple(f for (_, f) in drives),
                          X0, similar(X0))
     F = _function_operator(A, N, on, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
-    return _free_qobjevo(F, N), Frame(Ω)
+    return _bare_qobjevo(F, N), Frame(Ω)
 end
 
 to_lab(frame::Frame, ψ::QuantumObject, t::Real) =
