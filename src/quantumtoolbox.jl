@@ -367,7 +367,7 @@ Keywords
   single nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
   products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
   `M` after its conversion to double precision. It applies `H(t)` and the local operators factor by factor along
-  their axes, with BLAS or cuBLAS, or off the host with a kernel of its own for an axis of at most 32 levels. The
+  their axes, with BLAS on the host and with a kernel of its own on the device, at every size of a factor. The
   tables and the separable diagonal of `H₀` go into the pass that forms the output. A factor whose imaginary parts
   are all at most `eps(Float64)^2` times its largest entry in magnitude is applied as real, its imaginary part
   dropped, which halves the work of that kernel. This threshold is provisional. An operator stored as global

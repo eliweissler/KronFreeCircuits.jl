@@ -118,12 +118,12 @@ end
     @test size(F.S1) == (24, 24) && size(F.ref.cx) == (0, 0) && size(F.ref.yc) == (0, 0)
 end
 
-# ---- item 2, the products without the core mul!. Off the host a factor of n ≤ 32 levels is a fiber kernel and one of
-#      more levels a gemm, on the host every factor is a gemm (axis 1 from the left, the others from the right).
+# ---- item 2, the products without the core mul!. Off the host every factor is a fiber kernel, whatever its size, on
+#      the host every factor is a gemm (axis 1 from the left, the others from the right).
 
-# n = 32 and 33 on the first axis and in the middle, each against the dense equation on both devices. On the device
-# the adjoint pass of the gemm route is there exactly when a dense operator sits on an axis of more than 32 levels.
-@testset "bare kernels=:fast: the fiber boundary at 32 levels" begin
+# n = 32 and 33 on the first axis and in the middle (the fiber kernel once stopped at 32 levels), each against the
+# dense equation on both devices. The adjoint pass of the gemm route is there on the host only.
+@testset "bare kernels=:fast: 32 and 33 levels, where the fiber kernel once stopped" begin
     rng = MersenneTwister(41)
     for ns in ([32, 3], [33, 3], [3, 33, 2])
         sys, nm, ch = _gnode(ns); node = sys.root.node; dr = [_gx(nm[1]) => F0, _gy(nm[end]) => _F2]
@@ -133,7 +133,7 @@ end
         _check_fast(sys, dr, node, kw; ts=(0.7, 1e5))
         for on in _DEVICES
             F = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
-            @test any(s -> s.kind == 2, F.noise) == (on === Array || ns[big] > 32)
+            @test any(s -> s.kind == 2, F.noise) == (on === Array)
         end
     end
 end
@@ -567,3 +567,127 @@ end
 end # _SLOW_FAST
 
 println("kernels=:fast against the dense equation, the largest ‖fast − dense‖ / (size of the terms) seen: ", _FAST_WORST[])
+
+# ---- The mode products of src/bare_fast_kernels.jl by themselves (kernel optimisation). Off the host one fiber
+#      kernel serves every size of a factor, real or complex, on a 3-d grid. On the host BLAS.
+
+# Y = α X ×mid G + β Y on the (P, n, Q) view of N×N arrays, slab by slab with dense products
+function _mode_dense(Y0, X, G, P, n, Q, α, β)
+    X3 = reshape(X, P, n, Q); R = reshape(copy(Y0), P, n, Q)
+    for q in 1:Q
+        R[:, :, q] = α * (X3[:, :, q] * G) + β * R[:, :, q]
+    end
+    return reshape(R, size(X))
+end
+
+# Every axis in the row and in the column geometry, a real and a complex factor, three pairs (α, β), on both devices.
+# The shapes take every branch of the work-group rule: P == 1, P up to 8, a P with a divisor up to 8
+# and a prime one, a long P that 8 does not divide, n above 32, and with the slow tests a slab count above 64 and a
+# group that is widened along p. A real factor on real X gives an output that is real to the bit, and the same for
+# imaginary X, so the two parts of X never meet.
+@testset "bare kernels=:fast: the mode product on raw arrays" begin
+    rng = MersenneTwister(71)
+    shapes = _SLOW_FAST ? ([3, 4, 2], [5, 33], [11, 2, 3], [5], [8, 9], [16, 3, 2], [2, 37, 7], [67, 2], [2, 2, 5, 5]) : ([3, 4, 2], [5, 33], [11, 2, 3])
+    for dims in shapes
+        N = prod(dims); X = randn(rng, ComplexF64, N, N); Y0 = randn(rng, ComplexF64, N, N)
+        for a in eachindex(dims), geom in (:row, :col)
+            n = dims[a]
+            P, Q = geom === :row ? (prod(dims[1:a-1]), prod(dims[a+1:end]) * N) : (N * prod(dims[1:a-1]), prod(dims[a+1:end]))
+            for G in (randn(rng, n, n), randn(rng, ComplexF64, n, n)), (α, β) in ((1.0, 0.0), (0.3 - 0.7im, 1.0), (-0.5, 0.25 - 0.5im))
+                ref = _mode_dense(Y0, X, G, P, n, Q, α, β)
+                tol = 1e-13 * (abs(α) * norm(X) * norm(G) + abs(β) * norm(Y0))
+                for on in _DEVICES
+                    Gd = on === Array ? on(complex.(G)) : on(G)                # the host products take a complex factor
+                    Y = on(copy(Y0)); KronFreeCircuits._bare_mode!(Y, on(X), Gd, P, n, Q, α, β)
+                    @test norm(Array(Y) - ref) <= tol
+                end
+            end
+            for on in _DEVICES
+                on === Array && continue
+                G = on(randn(rng, n, n)); Y = on(copy(Y0))
+                KronFreeCircuits._bare_mode!(Y, on(complex.(real.(X))), G, P, n, Q, 1.0, 0.0)
+                @test iszero(imag(Array(Y)))
+                KronFreeCircuits._bare_mode!(Y, on(im .* real.(X)), G, P, n, Q, 1.0, 0.0)
+                @test iszero(real(Array(Y)))
+            end
+        end
+    end
+end
+
+# The work groups of the fiber kernel. At most 256 items and 64 slabs, no group ragged along a short P, and no
+# tiny group on a long one.
+@testset "bare kernels=:fast: the work groups of the fiber kernel" begin
+    for P in (1, 2, 5, 8, 9, 11, 12, 22, 72, 255, 256, 257, 825, 8978, 2^21), n in (1, 2, 3, 24, 32, 33, 64, 870), Q in (1, 2, 21, 64, 65, 10^6)
+        a, b, c = KronFreeCircuits._bare_fiber_groups(P, n, Q)
+        @test 1 <= a <= min(P, 64) && 1 <= b <= n && 1 <= c <= min(Q, 64) && a * b * c <= 256
+        @test P >= 256 || P % a == 0
+        @test P < 256 || a * b * c >= 32
+    end
+end
+
+# One test decides between the fiber kernel and BLAS, at build and in every product. Off the host no program has an
+# adjoint pass or a gemm from the left, whatever the sizes, and on the host the first axis is a gemm from the left.
+@testset "bare kernels=:fast: one decision between the fiber kernel and BLAS" begin
+    for ns in ([33, 3], [3, 4, 2])
+        sys, nm, ch = _gnode(ns); dr = [_gx(nm[1]) => F0, _gy(nm[end]) => _F2]
+        kw = (; c_ops=Any[1 => 0.1 * randn(MersenneTwister(5), ComplexF64, ns[1], ns[1])])
+        for on in _DEVICES
+            F = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
+            steps = [F.H0; (s for s in F.drives if s !== nothing)...; F.noise]
+            fib = KronFreeCircuits._bare_fibers(F.ref.ρr)
+            @test fib == (on !== Array)
+            @test fib ? !any(s -> s.kind == 2 || s.left, steps) : any(s -> s.left, steps)
+        end
+    end
+end
+
+# A real factor keeps the real and the imaginary part of the density apart (found by the adversary of items 2 and 3
+# on the device, where a real factor above 32 levels once went through cuBLAS's Gauss form of the complex product,
+# which mixes them). One real drive x alone, energies zero, ρ = 1/N + i ε A / N with A real and antisymmetric. The
+# exact right-hand side is (ε/N) [H, A], a commutator of real matrices, far below the rounding of the real part of ρ.
+@testset "bare kernels=:fast: a real factor keeps the parts of the density apart" begin
+    for (ns, a) in (([3, 33], 2), ([40, 40], 2), ([128], 1)), ε in (1e-8, 1e-12)
+        sys, nm, ch = _gnode(ns; g=0, energies=[zeros(n) for n in ns]); node = sys.root.node; N = prod(ns)
+        dr = [_gx(nm[a]) => (p, t) -> 0.05]
+        A = randn(MersenneTwister(N), N, N); A = (A - A') / 2; A ./= norm(A)
+        ρ = Matrix{ComplexF64}(I / N, N, N) + im * (ε / N) * A; ρ = (ρ + ρ') / 2
+        Hc = _dense_bare_H(sys, dr, node, 0.0); H = real(Hc)
+        @test iszero(imag(Hc))
+        ex = (ε / N) * (H * A - A * H)
+        for on in _DEVICES
+            L = first(drive_liouvillian(sys, dr, node; basis=:bare, frame=:lab, on, kernels=:fast))
+            w = reshape(Array(_rhs(L, on(vec(ρ)), 0.0)), N, N)
+            @test norm(w - ex) <= 1e-13 * norm(ex)
+        end
+    end
+end
+
+if _SLOW_FAST
+# A child above 32 levels with a complex factor (the drive y and a complex local operator on it) on the first axis, in
+# the middle and on the last axis, against the dense equation on both devices
+@testset "bare kernels=:fast: complex factors above 32 levels on every axis" begin
+    rng = MersenneTwister(43)
+    for (ns, big) in (([65, 2], 1), ([2, 40, 3], 2), ([3, 48], 2))
+        sys, nm, ch = _gnode(ns); node = sys.root.node; dr = [_gy(nm[big]) => F0, _gx(nm[1]) => _F2]
+        kw = (; c_ops=Any[big => 0.05 * randn(rng, ComplexF64, ns[big], ns[big]), big => 0.05 * randn(rng, ns[big], ns[big])])
+        _check_fast(sys, dr, node, kw; ts=(0.7, 1e5))
+    end
+end
+
+# A grid with more groups along q than the device takes (65535) is launched on the linear grid instead. P = 2 and
+# n = 2 on N = 4096 has 2^22 slabs in groups of 64.
+if length(_DEVICES) > 1
+@testset "bare kernels=:fast: a grid beyond the device's group count" begin
+    N = 4096; P, n, Q = 2, 2, N * N ÷ 4
+    rng = MersenneTwister(72); X = randn(rng, ComplexF64, N, N); G = randn(rng, ComplexF64, 2, 2)
+    @test Q ÷ KronFreeCircuits._bare_fiber_groups(P, n, Q)[3] > 65535
+    X3 = reshape(X, P, n, Q); R = similar(X3)
+    for j in 1:2
+        R[:, j, :] .= X3[:, 1, :] .* G[1, j] .+ X3[:, 2, :] .* G[2, j]
+    end
+    on = _DEVICES[2]; Y = on(zeros(ComplexF64, N, N))
+    KronFreeCircuits._bare_mode!(Y, on(X), on(G), P, n, Q, 1.0, 0.0)
+    @test norm(Array(Y) - reshape(R, N, N)) <= 1e-13 * norm(X) * norm(G)
+end
+end
+end # _SLOW_FAST

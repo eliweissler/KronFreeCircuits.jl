@@ -2,6 +2,12 @@
 # the package calls them, against the size d of the child whose factor is applied, on the host and on the GPU.
 # Not part of the package.
 #
+# This is the sweep that decided the single fiber path on the device (stage A of the kernel optimisation). It measures
+# the package as it was at commit 7413dc6, with the switch `_BARE_FIBER_MAX` between the two paths and the hook
+# `_bare_gemm!`. Both are gone since. The parts `micro` and `hostfiber` need that commit. The part `rhs` still runs and
+# now times the one path twice, which serves as a check that the whole call did not get slower. The device layout
+# that followed is in kernel_layout.jl.
+#
 #   julia --project=test/quantumtoolbox -t 8 bench/master_equation/profile/kernel_sweep.jl --out FILE.csv [--tag NAME]
 #         [--devices cpu,gpu] [--parts micro,rhs,hostfiber] [--budget SECONDS] [--host-fiber-max D] [--smoke]
 #
@@ -170,11 +176,11 @@ end
 
 const HOSTFIBER = Ref(false)
 const FIBER_MAX_NOW = Ref(32)
-set_fiber_max!(v::Int) = (FIBER_MAX_NOW[] == v || Core.eval(KF, :(const _BARE_FIBER_MAX = $v)); FIBER_MAX_NOW[] = v)
+set_fiber_max!(v::Int) = isdefined(KF, :_BARE_FIBER_MAX) ? (FIBER_MAX_NOW[] == v || Core.eval(KF, :(const _BARE_FIBER_MAX = $v)); FIBER_MAX_NOW[] = v) : v
 
 # The steps an object runs, in order (H0, the drives, the noise).
 function signature(F, gpu::Bool)
-    mx = KF._BARE_FIBER_MAX
+    mx = isdefined(KF, :_BARE_FIBER_MAX) ? KF._BARE_FIBER_MAX : typemax(Int)      # no switch since the single fiber path
     steps = Any[]
     F.H0 === nothing ? push!(steps, "ref") : append!(steps, F.H0)
     for s in F.drives

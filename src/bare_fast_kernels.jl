@@ -7,48 +7,69 @@
 # G = transpose(F) with P = prod(dims[1:a-1]) and Q = prod(dims[a+1:end]) N. The right product X (I ⊗ G ⊗ I) on column
 # axis a has P = N prod(dims[1:a-1]) and Q = prod(dims[a+1:end]).
 
-# One work item per entry (p, j, q) of Y, p fastest so neighbouring items read and write neighbouring entries (or one
-# broadcast entry of X when P == 1). The fiber X[p, :, q] is shared through the cache by the n items of its row. G may
-# be real (a real factor on complex X). β == 0 does not read Y. X and Y must not alias.
-@kernel function _bare_fiber_kernel!(Y, @Const(X), @Const(G), P::Int, α, β, ::Val{n}) where {n}
-    t = @index(Global, Linear) - 1
-    p = t % P
-    r = t ÷ P
-    j = r % n + 1
-    q = r ÷ n
-    base = p + q * P * n + 1
+# acc + x g with fused multiply-adds, two for a real g and four for a complex one. It is written out because
+# `acc += x * g` compiles to six floating point operations per complex term on the device, where these operations are
+# what a product costs. A real g keeps the real and the imaginary part of x apart.
+@inline _bare_fma(x::ComplexF64, g::Real, acc::ComplexF64) = complex(muladd(real(x), g, real(acc)), muladd(imag(x), g, imag(acc)))
+@inline _bare_fma(x::ComplexF64, g::Complex, acc::ComplexF64) =
+    complex(muladd(-imag(x), imag(g), muladd(real(x), real(g), real(acc))),
+            muladd(imag(x), real(g), muladd(real(x), imag(g), imag(acc))))
+
+# The fiber kernel, one work item per entry (p, j, q) of Y on a 3-d grid, Y and X as their (P, n, Q) views. An item
+# has its indices from the grid, without a division. The fiber X[p, :, q] is shared through the cache by the items of
+# its work group. G may be real (a real factor on complex X). β == 0 does not read Y. X and Y must not alias.
+@kernel function _bare_fiber_kernel!(Y, @Const(X), @Const(G), α, β, ::Val{n}) where {n}
+    p, j, q = @index(Global, NTuple)
     acc = zero(ComplexF64)
     for k in 1:n
-        acc += @inbounds(X[base+(k-1)*P]) * @inbounds(G[k, j])
+        acc = _bare_fma(@inbounds(X[p, k, q]), @inbounds(G[k, j]), acc)
     end
-    @inbounds Y[t+1] = iszero(β) ? α * acc : α * acc + β * Y[t+1]
+    @inbounds Y[p, j, q] = iszero(β) ? α * acc : α * acc + β * Y[p, j, q]
 end
 
-# C = α A B + β C for the BLAS path of the mode products. The CUDA extension takes complex device matrices to
-# cuBLAS's Gauss form (cublasZgemm3m), about a quarter faster than ZGEMM at these shapes.
-_bare_gemm!(C, A, B, α, β) = mul!(C, A, B, α, β)
+# The work group (a, b, c) of the fiber kernel along (p, j, q), at most 256 items. Along the contiguous index p it has
+# 8 items where 8 divides P or P is long, else the largest divisor of P up to 8, so that no group is ragged along a
+# short P. Then as many outputs j of a fiber as fit, then slabs q (64 is the device's limit on the third index). A
+# group under 64 items on a long P is widened along p. Tuning constants of the device, measured on an RTX A4500 with
+# bench/master_equation/profile/kernel_layout.jl (ragged or tiny groups cost up to 2 and 6 times, larger ones nothing).
+function _bare_fiber_groups(P::Int, n::Int, Q::Int)
+    a = P <= 8 ? P : (P % 8 == 0 || P >= 256) ? 8 : maximum(d -> P % d == 0 ? d : 1, 2:8)
+    b = min(n, 256 ÷ a)
+    c = min(Q, 256 ÷ (a * b), 64)
+    a * b * c < 64 && P >= 256 && (a = 8 * (64 ÷ (8 * b * c)))
+    return (a, b, c)
+end
 
-const _BARE_FIBER_MAX = 32          # the largest n of the fiber kernel, BLAS above (n FMAs per entry beyond pays less than a gemm)
+# Whether the mode products of arrays like A are fiber kernels (off the host) or BLAS (on it). The one test of the
+# programs' builder and of the products themselves.
+_bare_fibers(A) = !(get_backend(A) isa KernelAbstractions.CPU)
 
-# Y = α X ×mid G + β Y on (P, n, Q). The fiber kernel off the host for n ≤ 32, else BLAS: one gemm when P == 1 (a left
-# product, G^T X) or Q == 1 (a right product, X G), a gemm per q otherwise. G must be complex on the BLAS path.
+# Y = α X ×mid G + β Y on (P, n, Q). Off the host the fiber kernel at every n, with a real or a complex G. On the host
+# BLAS, one gemm when P == 1 (a left product, G^T X) or Q == 1 (a right product, X G), a gemm per q otherwise, and G
+# must be complex there.
 function _bare_mode!(Y::AbstractMatrix, X::AbstractMatrix, G::AbstractMatrix, P::Int, n::Int, Q::Int, α, β)
-    backend = get_backend(Y)
-    if !(backend isa KernelAbstractions.CPU) && n <= _BARE_FIBER_MAX
-        _bare_fiber_kernel!(backend, 256)(Y, X, G, P, ComplexF64(α), ComplexF64(β), Val(n); ndrange=P * n * Q)
+    if _bare_fibers(Y)
+        backend = get_backend(Y)
+        _bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), Val(n);
+                                     ndrange=(P, n, Q), workgroupsize=_bare_fiber_groups(P, n, Q))
         _density_sync(backend)
     elseif P == 1
         mul!(reshape(Y, n, Q), transpose(G), reshape(X, n, Q), α, β)
     elseif Q == 1
-        _bare_gemm!(reshape(Y, P, n), reshape(X, P, n), G, α, β)
+        mul!(reshape(Y, P, n), reshape(X, P, n), G, α, β)
     else
         X3 = reshape(X, P, n, Q); Y3 = reshape(Y, P, n, Q)
         for q in 1:Q
-            _bare_gemm!(view(Y3, :, :, q), view(X3, :, :, q), G, α, β)
+            mul!(view(Y3, :, :, q), view(X3, :, :, q), G, α, β)
         end
     end
     return Y
 end
+
+# The left product of the host programs, Y = α Gt X + β Y on (n, Q) with the factor stored transposed (Gt = G^T) so
+# that BLAS takes it as it is.
+_bare_left!(Y::AbstractMatrix, X::AbstractMatrix, Gt::AbstractMatrix, n::Int, Q::Int, α, β) =
+    mul!(reshape(Y, n, Q), Gt, reshape(X, n, Q), α, β)
 
 # Y = X† on N×N arrays (X and Y must not alias).
 @kernel function _bare_dagger_kernel!(Y, @Const(X))
@@ -133,7 +154,7 @@ end
 function _bare_fast_out!(W, Z, ρr, ph, r, tab, hasz::Bool, hasr::Bool, interaction::Bool, α, β)
     N = size(W, 1)
     backend = get_backend(W)
-    idx, dims, st, doff, roff, dtab, rtab, na, rates = tab
+    (; idx, dims, doff, dtab, rtab, na, rates) = tab
     _bare_fast_out_kernel!(backend)(W, Z, ρr, ph, r, idx, dims, doff, dtab, na, hasz, hasr, interaction,
                                     ComplexF64(α), ComplexF64(β); ndrange=(N, N))
     _density_sync(backend)
