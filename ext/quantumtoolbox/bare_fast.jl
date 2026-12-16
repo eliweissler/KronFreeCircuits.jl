@@ -14,11 +14,10 @@
 # Products. The commutator and every local product are mode products of src/bare_fast_kernels.jl, with no call of the
 # core `mul!`. Off the host a term is a chain of fiber products on its row axes, whatever the sizes of its factors. On
 # the host each axis is taken where one gemm does it, axis 1 from the left and the others from the right, using ρr
-# Hermitian. A term
-# c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. The separable diagonal of
-# H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored as global bands (raw
-# axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators, are applied as in the
-# reference, into the same Z.
+# Hermitian. A term c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. The
+# separable diagonal of H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored
+# as global bands (raw axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators,
+# are applied as in the reference, into the same Z.
 
 # One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
 # buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the term's runtime multiplier.

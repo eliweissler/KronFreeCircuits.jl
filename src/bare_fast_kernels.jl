@@ -10,7 +10,8 @@
 # acc + x g with fused multiply-adds, two for a real g and four for a complex one. It is written out because
 # `acc += x * g` compiles to six floating point operations per complex term on the device, where these operations are
 # what a product costs. A real g keeps the real and the imaginary part of x apart.
-@inline _bare_fma(x::ComplexF64, g::Real, acc::ComplexF64) = complex(muladd(real(x), g, real(acc)), muladd(imag(x), g, imag(acc)))
+@inline _bare_fma(x::ComplexF64, g::Real, acc::ComplexF64) =
+    complex(muladd(real(x), g, real(acc)), muladd(imag(x), g, imag(acc)))
 @inline _bare_fma(x::ComplexF64, g::Complex, acc::ComplexF64) =
     complex(muladd(-imag(x), imag(g), muladd(real(x), real(g), real(acc))),
             muladd(imag(x), real(g), muladd(real(x), imag(g), imag(acc))))
@@ -30,7 +31,7 @@ end
 # The work group (a, b, c) of the fiber kernel along (p, j, q), at most 256 items. Along the contiguous index p it has
 # 8 items where 8 divides P or P is long, else the largest divisor of P up to 8, so that no group is ragged along a
 # short P. Then as many outputs j of a fiber as fit, then slabs q (64 is the device's limit on the third index). A
-# group under 64 items on a long P is widened along p. Tuning constants of the device, measured on an RTX A4500 with
+# group under 64 items on a long P is widened along p in steps of 8, to between 40 and 64 items. Tuning constants of the device, measured on an RTX A4500 with
 # bench/master_equation/profile/kernel_layout.jl (ragged or tiny groups cost up to 2 and 6 times, larger ones nothing).
 function _bare_fiber_groups(P::Int, n::Int, Q::Int)
     a = P <= 8 ? P : (P % 8 == 0 || P >= 256) ? 8 : maximum(d -> P % d == 0 ? d : 1, 2:8)
@@ -45,8 +46,9 @@ end
 _bare_fibers(A) = !(get_backend(A) isa KernelAbstractions.CPU)
 
 # Y = α X ×mid G + β Y on (P, n, Q). Off the host the fiber kernel at every n, with a real or a complex G. On the host
-# BLAS, one gemm when P == 1 (a left product, G^T X) or Q == 1 (a right product, X G), a gemm per q otherwise, and G
-# must be complex there.
+# BLAS, one gemm when P == 1 (a left product, G^T X) or Q == 1 (a right product, X G), a gemm per q otherwise. The
+# programs hand the host the complex copy of a factor (`s.G`). A real G gives the same result there, more slowly
+# (`mul!` leaves BLAS for it unless both coefficients are real).
 function _bare_mode!(Y::AbstractMatrix, X::AbstractMatrix, G::AbstractMatrix, P::Int, n::Int, Q::Int, α, β)
     if _bare_fibers(Y)
         backend = get_backend(Y)

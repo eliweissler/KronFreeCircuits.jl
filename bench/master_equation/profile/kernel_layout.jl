@@ -3,6 +3,8 @@
 #
 #   groups     the fiber kernel with the work groups of the package against other groups, for a real and a complex
 #              factor, on the shapes that decided the rule (P == 1, short and long P, ragged and tiny groups).
+#   prime      (on request) a short P without a divisor up to 8, where the rule takes one item along p, against a
+#              ragged group of 8 and against the whole of P in one group.
 #   blas       the fiber kernel against cuBLAS as a function of the child size. For a complex factor ZGEMM and the
 #              Gauss form `cublasZgemm3m`. For a real factor one DGEMM on the arrays reinterpreted as real (2P, n),
 #              which exists without a copy for Q == 1 only, and the strided batch of DGEMMs with the factor at stride
@@ -13,7 +15,7 @@
 #              the product at that shape.
 #
 # usage: julia --project=test/quantumtoolbox -t 8 bench/master_equation/profile/kernel_layout.jl
-#            [--parts groups,blas,accuracy] [--smoke]
+#            [--parts groups,prime,blas,accuracy] [--smoke]
 # Lines start with LAYOUT. Times are medians in ms over repeats that fill 0.25 s (at least 5, at most 300), the device
 # synchronized after every call.
 using LinearAlgebra, Random, Printf, Statistics
@@ -67,6 +69,34 @@ function part_groups(smoke)
             @printf("LAYOUT groups %-12s a%d %-3s P=%-7d n=%-3d Q=%-8d %-7s rule %-10s %.4g  best %-10s %.4g  worst %-10s %.4g  rule/best %.2f\n",
                     join(dims, "x"), a, geom, P, n, Q, factor, join(rule, ","), ts[1], join(cands[best], ","), ts[best],
                     join(cands[argmax(ts)], ","), maximum(ts), ts[1] / ts[best])
+        end
+        CUDA.unsafe_free!(X); CUDA.unsafe_free!(Y)
+    end
+end
+
+# A short P without a divisor up to 8 (a prime, or 143 = 11·13), where the rule takes one item along p. Every
+# candidate is printed: one item along p, a ragged group of 8, and the whole of P in a group where it fits.
+function part_prime(smoke)
+    println("LAYOUT prime, ms. (a, b, c) along (p, j, q), the first is the package's work group")
+    shapes = smoke ? [([11, 5], 2, :row)] :
+             [([11, 13], 2, :row), ([11, 24, 24], 2, :row), ([12, 24, 24], 2, :row), ([13, 24, 24], 2, :row), ([13, 17, 19], 2, :row),
+              ([13, 17, 19], 3, :row), ([11, 13, 17], 2, :row), ([11, 13, 17], 3, :row), ([17, 64, 4], 2, :row), ([16, 64, 4], 2, :row)]
+    for (dims, a, geom) in shapes
+        P, n, Q = geometry(dims, a, geom); N = prod(dims)
+        rng = MersenneTwister(1); X = CuArray(randn(rng, ComplexF64, N, N)); Y = similar(X)
+        cands = Any[KF._bare_fiber_groups(P, n, Q)]
+        for a1 in (1, 8, 16, P), tot in (64, 256, 1024)
+            (a1 > 1024 || (a1 > P && a1 != 8)) && continue
+            b1 = min(n, max(1, tot ÷ a1)); c1 = min(Q, max(1, tot ÷ (a1 * b1)), 64)
+            (a1, b1, c1) in cands || push!(cands, (a1, b1, c1))
+        end
+        for (factor, G) in (("real", CuArray(randn(rng, n, n))), ("complex", CuArray(randn(rng, ComplexF64, n, n))))
+            ts = [layout_time(() -> fiber_groups!(Y, X, G, P, n, Q, wg)) for wg in cands]
+            @printf("LAYOUT prime %-10s a%d %-3s P=%-4d n=%-3d Q=%-8d %-7s", join(dims, "x"), a, geom, P, n, Q, factor)
+            for (wg, t) in zip(cands, ts)
+                @printf("  %s %.4g", join(wg, ","), t)
+            end
+            println()
         end
         CUDA.unsafe_free!(X); CUDA.unsafe_free!(Y)
     end
@@ -137,6 +167,7 @@ function layout_main(args)
     BLAS.set_num_threads(1)
     println("LAYOUT ", CUDA.name(CUDA.device()), ", CUDA.jl ", pkgversion(CUDA), ", KernelAbstractions ", pkgversion(KA))
     "groups" in parts && part_groups(smoke)
+    "prime" in parts && part_prime(smoke)
     "blas" in parts && part_blas(smoke)
     "accuracy" in parts && part_accuracy(smoke)
 end

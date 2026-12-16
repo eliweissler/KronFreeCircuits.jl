@@ -580,11 +580,21 @@ function _mode_dense(Y0, X, G, P, n, Q, α, β)
     return reshape(R, size(X))
 end
 
+# The fiber kernel launched on the host backend as `_bare_mode!` launches it on a device, so that its index maps and
+# both of its multiply-add forms run on a machine without a GPU too (the host products themselves are BLAS)
+function _fiber_host!(Y, X, G, P, n, Q, α, β)
+    backend = KronFreeCircuits.KernelAbstractions.CPU()
+    KronFreeCircuits._bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), Val(n);
+                                                  ndrange=(P, n, Q), workgroupsize=KronFreeCircuits._bare_fiber_groups(P, n, Q))
+    KronFreeCircuits.KernelAbstractions.synchronize(backend)
+    return Y
+end
+
 # Every axis in the row and in the column geometry, a real and a complex factor, three pairs (α, β), on both devices.
 # The shapes take every branch of the work-group rule: P == 1, P up to 8, a P with a divisor up to 8
 # and a prime one, a long P that 8 does not divide, n above 32, and with the slow tests a slab count above 64 and a
 # group that is widened along p. A real factor on real X gives an output that is real to the bit, and the same for
-# imaginary X, so the two parts of X never meet.
+# imaginary X, so the two parts of X never meet. The kernel is also launched on the host backend for every case.
 @testset "bare kernels=:fast: the mode product on raw arrays" begin
     rng = MersenneTwister(71)
     shapes = _SLOW_FAST ? ([3, 4, 2], [5, 33], [11, 2, 3], [5], [8, 9], [16, 3, 2], [2, 37, 7], [67, 2], [2, 2, 5, 5]) : ([3, 4, 2], [5, 33], [11, 2, 3])
@@ -601,6 +611,14 @@ end
                     Y = on(copy(Y0)); KronFreeCircuits._bare_mode!(Y, on(X), Gd, P, n, Q, α, β)
                     @test norm(Array(Y) - ref) <= tol
                 end
+                Y = copy(Y0); _fiber_host!(Y, X, G, P, n, Q, α, β)             # the fiber kernel itself, without a device
+                @test norm(Y - ref) <= tol
+            end
+            let G = randn(rng, n, n), Y = copy(Y0)
+                _fiber_host!(Y, complex.(real.(X)), G, P, n, Q, 1.0, 0.0)
+                @test iszero(imag(Y))
+                _fiber_host!(Y, im .* real.(X), G, P, n, Q, 1.0, 0.0)
+                @test iszero(real(Y))
             end
             for on in _DEVICES
                 on === Array && continue
@@ -615,14 +633,15 @@ end
 end
 
 # The work groups of the fiber kernel. At most 256 items and 64 slabs, no group ragged along a short P, and no
-# tiny group on a long one.
+# tiny group on a long one (at least 40 items, which a fiber of 5 outputs and one slab gives).
 @testset "bare kernels=:fast: the work groups of the fiber kernel" begin
-    for P in (1, 2, 5, 8, 9, 11, 12, 22, 72, 255, 256, 257, 825, 8978, 2^21), n in (1, 2, 3, 24, 32, 33, 64, 870), Q in (1, 2, 21, 64, 65, 10^6)
+    for P in (1, 2, 5, 8, 9, 11, 12, 22, 72, 255, 256, 257, 825, 8978, 2^21), n in (1, 2, 3, 5, 7, 24, 32, 33, 64, 870), Q in (1, 2, 21, 64, 65, 10^6)
         a, b, c = KronFreeCircuits._bare_fiber_groups(P, n, Q)
         @test 1 <= a <= min(P, 64) && 1 <= b <= n && 1 <= c <= min(Q, 64) && a * b * c <= 256
         @test P >= 256 || P % a == 0
-        @test P < 256 || a * b * c >= 32
+        @test P < 256 || a * b * c >= 40
     end
+    @test KronFreeCircuits._bare_fiber_groups(1000, 5, 1) == (8, 5, 1) && KronFreeCircuits._bare_fiber_groups(1000, 2, 1) == (32, 2, 1)
 end
 
 # One test decides between the fiber kernel and BLAS, at build and in every product. Off the host no program has an
@@ -656,6 +675,9 @@ end
         ex = (ε / N) * (H * A - A * H)
         for on in _DEVICES
             L = first(drive_liouvillian(sys, dr, node; basis=:bare, frame=:lab, on, kernels=:fast))
+            prog = L.data.op.drives[1]                      # the drive has a fast program, and every product of it a real factor
+            @test prog !== nothing && any(s -> s.kind == 1, prog) && all(s -> s.kind == 2 || !isempty(s.Gr), prog)
+            on === Array || @test !any(s -> s.kind == 2 || s.left, prog)
             w = reshape(Array(_rhs(L, on(vec(ρ)), 0.0)), N, N)
             @test norm(w - ex) <= 1e-13 * norm(ex)
         end
@@ -690,4 +712,5 @@ if length(_DEVICES) > 1
     @test norm(Array(Y) - reshape(R, N, N)) <= 1e-13 * norm(X) * norm(G)
 end
 end
+println("kernels=:fast against the dense equation, the largest scaled difference with the slow cases of the mode products: ", _FAST_WORST[])
 end # _SLOW_FAST
