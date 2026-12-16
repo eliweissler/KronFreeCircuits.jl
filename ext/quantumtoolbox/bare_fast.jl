@@ -285,12 +285,13 @@ function _add_diagonal_damping!(Da, m)
     return Da
 end
 
-# The table arguments of the out kernel for every axis with data: the damping D[a] (complex only when some entry is,
+# The table arguments of the out kernels for every axis with data: the damping D[a] (complex only when some entry is,
 # else real) and the jump rates R[a], at the offsets of `_bare_tables`, na = 0 without any.
 function _fast_table_args(D, R, dims, on)
     na = length(dims)
     if all(isnothing, D) && all(isnothing, R)
-        e = adapt(on, zeros(Int, 0)); return (adapt(on, zeros(Int32, 0, 0)), e, e, e, e, adapt(on, zeros(0)), adapt(on, zeros(0)), 0)
+        e = adapt(on, zeros(Int, 0))
+        return (adapt(on, zeros(Int32, 0, 0)), e, e, e, e, adapt(on, zeros(0)), adapt(on, zeros(0)), 0, NTuple{3,Int}[])
     end
     cplx = any(a -> D[a] !== nothing && any(z -> !iszero(imag(z)), D[a]), 1:na)
     doff = zeros(Int, na); roff = zeros(Int, na)
@@ -306,5 +307,7 @@ function _fast_table_args(D, R, dims, on)
     end
     st = [prod(dims[1:a-1]) for a in 1:na]
     idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in 1:na]
-    return (adapt(on, idx), adapt(on, dims), adapt(on, st), adapt(on, doff), adapt(on, roff), adapt(on, dtab), adapt(on, rtab), na)
+    rates = NTuple{3,Int}[(roff[a], dims[a], st[a]) for a in 1:na if roff[a] > 0]
+    return (adapt(on, idx), adapt(on, dims), adapt(on, st), adapt(on, doff), adapt(on, roff), adapt(on, dtab), adapt(on, rtab), na,
+            rates)
 end

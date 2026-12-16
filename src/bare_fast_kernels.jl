@@ -59,35 +59,25 @@ function _bare_dagger!(Y, X)
     return Y
 end
 
-# The out kernel of the fast path. With Y = Z + Z† (if `hasz`), the tables of `_bare_table_kernel!` on ρr (if na > 0,
-# their whole term, since the damping is Hermitian per axis and the rates real), and the residual diagonal of the
-# commutator −i (r_i − r_j) ρr[i, j] (if `hasr`), T = Y in the lab frame and D Y D† in the interaction frame. In the
-# interaction frame r = 2π diag(H) − Ω, so the frame term i (Ω_i − Ω_j) ρh and the separable diagonal of H0 are one term
-# with no cancellation. W = α T + β W in conjugate pairs as in `_bare_out_kernel!`. Reads only Z and ρr, so W may be ρ.
+# The out kernel of the fast path. With Y = Z + Z† (if `hasz`), the damping tables on ρr (if na > 0, their whole term,
+# since the damping is Hermitian per axis) and the residual diagonal of the commutator −i (r_i − r_j) ρr[i, j] (if
+# `hasr`), T = Y in the lab frame and D Y D† in the interaction frame. In the interaction frame r = 2π diag(H) − Ω, so
+# the frame term i (Ω_i − Ω_j) ρh and the separable diagonal of H0 are one term with no cancellation. W = α T + β W in
+# conjugate pairs as in `_bare_out_kernel!`. Reads only Z and ρr, so W may be ρ. The jump rates follow in
+# `_bare_fast_rates_kernel!`, one launch per axis that has them.
 @kernel function _bare_fast_out_kernel!(W, @Const(Z), @Const(ρr), @Const(ph), @Const(r), @Const(idx), @Const(dims),
-                                        @Const(st), @Const(doff), @Const(roff), @Const(dtab), @Const(rtab), na::Int,
-                                        hasz::Bool, hasr::Bool, interaction::Bool, α, β)
+                                        @Const(doff), @Const(dtab), na::Int, hasz::Bool, hasr::Bool, interaction::Bool,
+                                        α, β)
     i, j = @index(Global, NTuple)
     @inbounds if i <= j
         y = hasz ? Z[i, j] + conj(Z[j, i]) : zero(ComplexF64)
         if na > 0
             dm = zero(eltype(dtab))
-            g = zero(ComplexF64)
             for a in 1:na
-                n = dims[a]
-                ia = Int(idx[i, a]); ja = Int(idx[j, a])
                 o = doff[a]
-                o > 0 && (dm += dtab[o + ia + n * ja])
-                ro = roff[a]
-                if ro > 0 && ia == ja
-                    sa = st[a]
-                    for s in 0:n-1
-                        k = (s - ia) * sa
-                        g += rtab[ro + ia + n * s] * ρr[i + k, j + k]
-                    end
-                end
+                o > 0 && (dm += dtab[o + Int(idx[i, a]) + dims[a] * Int(idx[j, a])])
             end
-            y += dm * ρr[i, j] + g
+            y += dm * ρr[i, j]
         end
         hasr && i != j && (y -= im * (r[i] - r[j]) * ρr[i, j])
         if i == j
@@ -108,12 +98,44 @@ end
     end
 end
 
+# The jump rates of axis a (size n, stride sa, rates R = rtab[ro .+ (0:n²-1)] column-major) added to W after the out
+# kernel. Entry (i, j) with i_a = j_a = l gains g = Σ_s R[l, s] ρr at (i, j) with axis a moved to s, inside the phases,
+# α g at (i, j) and α ḡ at (j, i) (the real part on the diagonal). One work item per (i, the rest of j), so only the
+# N²/n entries with i_a = j_a are visited, and neighbouring items read neighbouring rows.
+@kernel function _bare_fast_rates_kernel!(W, @Const(ρr), @Const(ph), @Const(rtab), ro::Int, n::Int, sa::Int,
+                                          interaction::Bool, α)
+    i, jr = @index(Global, NTuple)
+    @inbounds begin
+        l = ((i - 1) ÷ sa) % n
+        jr0 = jr - 1
+        j = jr0 % sa + l * sa + (jr0 ÷ sa) * sa * n + 1
+        if i <= j
+            g = zero(ComplexF64)
+            for s in 0:n-1
+                k = (s - l) * sa
+                g += rtab[ro + l + n * s] * ρr[i + k, j + k]
+            end
+            if i == j
+                W[i, i] += α * real(g)
+            else
+                interaction && (g = ph[i] * g * conj(ph[j]))
+                W[i, j] += α * g
+                W[j, i] += α * conj(g)
+            end
+        end
+    end
+end
+
 function _bare_fast_out!(W, Z, ρr, ph, r, tab, hasz::Bool, hasr::Bool, interaction::Bool, α, β)
-    n = size(W, 1)
+    N = size(W, 1)
     backend = get_backend(W)
-    idx, dims, st, doff, roff, dtab, rtab, na = tab
-    _bare_fast_out_kernel!(backend)(W, Z, ρr, ph, r, idx, dims, st, doff, roff, dtab, rtab, na, hasz, hasr, interaction,
-                                    ComplexF64(α), ComplexF64(β); ndrange=(n, n))
+    idx, dims, st, doff, roff, dtab, rtab, na, rates = tab
+    _bare_fast_out_kernel!(backend)(W, Z, ρr, ph, r, idx, dims, doff, dtab, na, hasz, hasr, interaction,
+                                    ComplexF64(α), ComplexF64(β); ndrange=(N, N))
     _density_sync(backend)
+    for (ro, n, sa) in rates
+        _bare_fast_rates_kernel!(backend)(W, ρr, ph, rtab, ro, n, sa, interaction, ComplexF64(α); ndrange=(N, N ÷ n))
+        _density_sync(backend)
+    end
     return W
 end
