@@ -147,7 +147,31 @@ end
     for on in _DEVICES
         F = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
         @test any(s -> s.kind == 2, F.H0) == (on === Array)          # y ⊗ x on axes 1 and 3 takes an adjoint pass on the host
+        mul = [s for s in F.H0 if s.kind == 1]                       # x real, y complex (item 3)
+        @test any(s -> !isempty(s.Gr), mul) && any(s -> isempty(s.Gr), mul)
     end
+end
+
+# ---- item 3. A factor whose imaginary parts are at most eps² max|M| is stored real, on both paths. Just under the
+#      threshold it is real and its tiny imaginary part is dropped, just over it stays complex. Both against the dense
+#      equation (with the operator as given), on both devices.
+@testset "bare kernels=:fast: real factors at the eps² threshold" begin
+    sys, nm, ch = _gnode([3, 4]); node = sys.root.node; dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
+    A = clamp.(0.3 * randn(MersenneTwister(13), 4, 4), -0.8, 0.8); A[2, 3] = 0.9    # max|M| = 0.9 exactly
+    th = eps(Float64)^2 * 0.9
+    for (δ, real) in ((0.5th, true), (th, true), (2th, false), (prevfloat(th), true), (nextfloat(th) * (1 + 1e-12), false))
+        M = complex.(A); M[1, 4] += im * δ; M[4, 1] -= im * δ / 2
+        kw = (; c_ops=Any[2 => M])
+        _check_fast(sys, dr, node, kw; ts=(0.7,))
+        for on in _DEVICES
+            F = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
+            st = first(F.noise)                                         # the first product of M
+            @test isempty(st.Gr) == !real && iszero(imag(Array(st.G))) == real
+        end
+    end
+    # real and complex factors on one node: x real, y complex, and the complex dense operator on the same axis as a real one
+    kw = (; c_ops=Any[1 => complex.(0.2 * randn(MersenneTwister(3), 3, 3)), 2 => 0.2 * randn(MersenneTwister(4), ComplexF64, 4, 4)])
+    _check_fast(sys, dr, node, kw; ts=(0.7, 1e5))
 end
 
 # The table and the separable diagonal of H0 are applied in the out kernel. With H0 stored as global bands (raw axes)

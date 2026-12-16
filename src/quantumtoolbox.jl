@@ -368,7 +368,9 @@ Keywords
   products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
   `M` after its conversion to double precision. It applies `H(t)` and the local operators factor by factor along
   their axes, with BLAS or cuBLAS, or off the host with a kernel of its own for an axis of at most 32 levels. The
-  tables and the separable diagonal of `H₀` go into the pass that forms the output. An operator stored as global
+  tables and the separable diagonal of `H₀` go into the pass that forms the output. A factor whose imaginary parts
+  are all at most `eps(Float64)^2` times its largest entry in magnitude is applied as real, its imaginary part
+  dropped, which halves the work of that kernel. This threshold is provisional. An operator stored as global
   bands, and a `KronFreeOperator` in `c_ops`, it applies as `:reference` does. The dressed basis refuses `:fast`.
 
 The coefficients `f_k(p, t)` must return a real value. A complex value with an imaginary part of exactly zero passes as

@@ -122,10 +122,16 @@ struct _Plan{On}
 end
 _rowgeom(p::_Plan, a) = (prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]) * p.N)
 _colgeom(p::_Plan, a) = (p.N * prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]))
-_realof(G) = eltype(G) <: Real ? Matrix{Float64}(G) : zeros(0, 0)
+# A factor is real when its imaginary parts are all at most eps(Float64)² max|G| (item 3, the threshold of the
+# `kernels` docstring). It is then stored as its real part on both paths, so the fiber kernel and BLAS apply the same
+# matrix. A factor exactly real in its type passes the test with zero imaginary parts.
+_isrealish(G) = maximum(z -> abs(imag(z)), G; init=0.0) <= eps(Float64)^2 * maximum(abs, G; init=0.0)
 function _prod(p::_Plan, src, dst, G, geom, α)
     P, n, Q = geom
-    return _Step(1, src, dst, adapt(p.on, Matrix{ComplexF64}(G)), adapt(p.on, _realof(G)), P, n, Q, ComplexF64(α))
+    real = _isrealish(G)
+    Gc = real ? Matrix{ComplexF64}(Base.real.(G)) : Matrix{ComplexF64}(G)
+    return _Step(1, src, dst, adapt(p.on, Gc), adapt(p.on, real ? Matrix{Float64}(Base.real.(G)) : zeros(0, 0)), P, n, Q,
+                 ComplexF64(α))
 end
 _adj(p::_Plan, src, dst) = _Step(2, src, dst, adapt(p.on, zeros(ComplexF64, 0, 0)), adapt(p.on, zeros(0, 0)), 0, 0, 0,
                                  ComplexF64(1))

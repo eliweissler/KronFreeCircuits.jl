@@ -389,6 +389,7 @@ It reads each local operator by the exact zeros of its matrix in double precisio
 A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of all of them summed per axis at build and applied once.
 It applies the Hamiltonian and the local operators factor by factor along their axes, with BLAS or cuBLAS, or on the device with a kernel of its own for an axis of at most 32 levels.
 The tables and the separable diagonal of `H₀` are applied in the pass that forms the output.
+A factor whose imaginary parts are all at most `eps(Float64)^2` times its largest entry in magnitude is applied as real, with its imaginary part dropped.
 An operator stored as global bands on raw axes, and a `KronFreeOperator` given in `c_ops`, it applies as `:reference` does.
 The dressed basis refuses `kernels=:fast`.
 
