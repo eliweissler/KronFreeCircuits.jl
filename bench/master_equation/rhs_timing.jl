@@ -4,7 +4,7 @@
 # baseline against an older checkout.
 #
 #   julia --project=test/quantumtoolbox -t 8 bench/master_equation/rhs_timing.jl --inputs DIR [--out FILE]
-#         [--cases c1,c2,...] [--devices cpu,gpu] [--smoke] [--budget SECONDS] [--blas N]
+#         [--cases c1,c2,...] [--devices cpu,gpu] [--smoke] [--budget SECONDS] [--blas N] [--kernels reference|fast]
 #
 # Cases (all by default):
 #   dressed_tables       dressed basis, the X-gate model at K = 300 (the spike's ranked levels), rate tables, one drive.
@@ -15,6 +15,8 @@
 #   bare_local4          the same with four local collapse operators (per qubit one decay and one dephasing matrix), a
 #                        cost example and not the noise model of the tables.
 #   bare_local_equiv     the same noise as bare_tables, every rank-one table entry as its own local collapse operator.
+# --kernels chooses the kernels of the bare cases (drive_liouvillian's `kernels`, :reference by default). The dressed
+# cases have one set and ignore it.
 # --smoke shrinks every case (K = 40, K = 20 with 2 and 5 operators, 6 states per child) to check the script.
 using LinearAlgebra, Serialization, Statistics, Random, Dates
 using QuantumToolbox, KronFreeCircuits
@@ -27,7 +29,8 @@ const ALL_CASES = ["dressed_tables", "dressed_cops10", "dressed_cops50", "bare_n
 
 function parse_args(args)
     o = Dict{String,Any}("inputs" => get(ENV, "ME_BENCH_INPUTS", ""), "out" => "", "cases" => join(ALL_CASES, ","),
-                         "devices" => "cpu,gpu", "smoke" => false, "budget" => "3", "blas" => "8")
+                         "devices" => "cpu,gpu", "smoke" => false, "budget" => "3", "blas" => "8",
+                         "kernels" => "reference")
     i = 1
     while i <= length(args)
         a = args[i]
@@ -42,6 +45,7 @@ function parse_args(args)
     isdir(o["inputs"]) || error("--inputs must name the folder with xgate_inputs.jls and cz_inputs.jls (README.md)")
     o["cases"] = String.(split(o["cases"], ","))
     o["devices"] = String.(split(o["devices"], ","))
+    o["kernels"] in ("reference", "fast") || error("--kernels must be reference or fast, got $(o["kernels"])")
     for c in o["cases"]
         c in ALL_CASES || error("unknown case $c, the cases are $(join(ALL_CASES, ", "))")
     end
@@ -154,7 +158,7 @@ function time_calls(L, ρ, gpu::Bool; budget::Float64)
                             "finite" => all(isfinite, Array(w)))
 end
 
-function build(case, X, C, smoke, on)
+function build(case, X, C, smoke, on, kernels::Symbol)
     if case == "dressed_tables"
         m = xgate(X, smoke ? 40 : 300, true)
         L, _ = drive_liouvillian(m.sys, m.drives; jumps=m.R, dephasing=m.g, on)
@@ -171,8 +175,8 @@ function build(case, X, C, smoke, on)
          case == "bare_tables" ? (; jumps=[m.c1 => m.tabs[1][1], m.c2 => m.tabs[2][1]],
                                     dephasing=[m.c1 => m.tabs[1][2], m.c2 => m.tabs[2][2]]) :
          case == "bare_local4" ? (; c_ops=local4(m)) : (; c_ops=local_equiv(m))
-    L, _ = drive_liouvillian(m.sys, m.drives; basis=:bare, on, kw...)
-    info = Dict{String,Any}("N" => N, "n_per_child" => m.n)
+    L, _ = drive_liouvillian(m.sys, m.drives; basis=:bare, on, kernels, kw...)
+    info = Dict{String,Any}("N" => N, "n_per_child" => m.n, "kernels" => String(kernels))
     haskey(kw, :c_ops) && (info["c_ops"] = length(kw.c_ops))
     case == "bare_local4" && (info["note"] = "a cost example, not the noise model of the tables")
     case == "bare_local_equiv" && (info["note"] = "the noise of the tables, one local operator per table entry")
@@ -188,8 +192,10 @@ function main()
     meta = Dict{String,Any}("package" => pkgdir(KronFreeCircuits), "commit" => commit, "host" => gethostname(),
                             "date" => string(now()), "julia_threads" => Threads.nthreads(), "blas_threads_cpu" => o["blas"],
                             "smoke" => smoke, "budget_s" => budget, "gpu" => CUDA.functional() ? CUDA.name(CUDA.device()) : "none",
-                            "cpu" => Sys.cpu_info()[1].model, "julia" => string(VERSION), "args" => ARGS)
-    println("rhs_timing at $(meta["package"]) $(commit), $(meta["julia_threads"]) Julia threads, smoke $smoke")
+                            "cpu" => Sys.cpu_info()[1].model, "julia" => string(VERSION), "args" => ARGS,
+                            "kernels" => o["kernels"])
+    println("rhs_timing at $(meta["package"]) $(commit), $(meta["julia_threads"]) Julia threads, smoke $smoke, ",
+            "bare kernels :$(o["kernels"])")
     rows = Dict{String,Any}[]
     for dev in o["devices"]
         gpu = dev == "gpu"
@@ -197,7 +203,7 @@ function main()
         BLAS.set_num_threads(gpu ? 1 : parse(Int, o["blas"]))
         on = gpu ? CuArray : Array
         for case in o["cases"]
-            L, N, info = build(case, X, C, smoke, on)
+            L, N, info = build(case, X, C, smoke, on, Symbol(o["kernels"]))
             r = time_calls(L, density(N), gpu; budget)
             merge!(r, info, Dict("case" => case, "device" => dev))
             r["finite"] || error("$case on $dev gave a result that is not finite")

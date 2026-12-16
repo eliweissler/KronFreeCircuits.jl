@@ -785,11 +785,16 @@ include("quantumtoolbox/dressed_collapse.jl")
 
 function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            c_ops=nothing, jumps=nothing, dephasing=nothing, n=nothing, frame::Symbol=:interaction,
-                           on=Array)
+                           on=Array, kernels=:reference)
     _check_node(sys, node)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
-    basis === :bare && return _bare_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on)
+    kernels === :reference || kernels === :fast ||
+        throw(ArgumentError("kernels must be :reference or :fast, got $(repr(kernels))"))
+    basis === :dressed && kernels === :fast &&
+        throw(ArgumentError("kernels=:fast applies to basis=:bare. The dressed basis has one set of kernels, leave " *
+                            "kernels at :reference"))
+    basis === :bare && return _bare_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on, kernels)
     return _dressed_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on)
 end
 
@@ -831,7 +836,7 @@ function _liouville_dims(n::Int)
 end
 
 # The callables as functions of (w, v, u, p, t[, α, β]) and (v, u, p, t), as SciMLOperators calls an operator.
-for T in (:KronFreeApply, :InteractionApply, :DressedLiouvillian, :DressedCollapse, :BareLiouvillian)
+for T in (:KronFreeApply, :InteractionApply, :DressedLiouvillian, :DressedCollapse, :BareLiouvillian, :BareFast)
     @eval begin
         (A::$T)(w, v, u, p, t) = (_update!(A, p, t); _apply!(A, w, v, true, false))
         (A::$T)(w, v, u, p, t, α, β) = (_update!(A, p, t); _apply!(A, w, v, α, β))

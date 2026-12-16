@@ -382,6 +382,13 @@ The dressed table does not.
 In the local model the decay of transmon 1 carries the coherence of transmon 2 down with it.
 Each jump of the dressed table acts on its own and does not, so less of that coherence reaches the lower states.
 
+The bare basis has two sets of kernels, chosen with `kernels`.
+The default `:reference` is the one described above and stays the oracle for the other.
+`kernels=:fast` gives the same equation to rounding and takes every input `:reference` takes.
+It reads each local operator by the exact zeros of its matrix.
+A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of its axis summed once at build.
+The dressed basis refuses `kernels=:fast`.
+
 ### Hermitian densities
 
 The density given to a `drive_liouvillian` object must be Hermitian, in both bases, and nothing warns when it is not.

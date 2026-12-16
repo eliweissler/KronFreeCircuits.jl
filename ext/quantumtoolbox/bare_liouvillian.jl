@@ -171,13 +171,13 @@ end
 # The damping and rate matrices of the axes with a table, flat and column major, at the offsets doff and roff (0 for
 # none), with the axis indices idx[i, a] of each product state (N × axes, 0-based) and the strides st, on the device
 # of the operator.
-struct TableCollapse{X,I,R}
+struct TableCollapse{X,I,R,D}
     idx::X
     dims::I
     st::I
     doff::I
     roff::I
-    dtab::R
+    dtab::D              # real, or complex and Hermitian per axis under kernels=:fast
     rtab::R
 end
 
@@ -365,7 +365,8 @@ end
 # is returned as is.
 _own_scratch(O::KronFreeOperator, m::Int) = O.bands === nothing ? KronFreeCircuits.with_block_capacity(O, m) : O
 
-function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
+function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on,
+                           kernels::Symbol=:reference)
     _check_request(sys, node, :bare, n, on)
     _check_drives(drives)
     H0 = operator(sys, node)
@@ -396,6 +397,9 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
                         fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
                         xr, similar(xr), similar(ρr, cc ? N : 0, cc ? N : 0), similar(xr, cr ? N : 0, cr ? 2N : 0),
                         zeros(length(drives)), String[string(k) for (k, _) in drives], 0.0)
-    F = _scimlop(A, N^2, false; hermitian=false, constant=false)
+    B = kernels === :fast ? _bare_fast(A, collect(Int, materialized(sys, node).dims), on) : A
+    F = _scimlop(B, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end
+
+include("bare_fast.jl")

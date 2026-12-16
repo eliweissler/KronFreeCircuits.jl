@@ -333,7 +333,7 @@ function drive_hamiltonian end
 
 """
     drive_liouvillian(sys, drives, node=root; basis=:dressed, c_ops=nothing, jumps=nothing, dephasing=nothing,
-                      n=nothing, frame=:interaction, on=Array)
+                      n=nothing, frame=:interaction, on=Array, kernels=:reference)
         -> (L::QobjEvo, frame::Frame)
 
 The Lindblad master equation of `node` for `mesolve(L, ρ0, tlist)`,
@@ -362,6 +362,11 @@ Keywords
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `frame` is `:interaction` (the default) or `:lab`, see below.
 - `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too.
+- `kernels = :reference` (the default) or `:fast` chooses how a bare `L` is applied. Both give the same equation to
+  rounding and take the same inputs. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a
+  single nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
+  products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
+  `M` as given. What it has no faster form for it applies as `:reference` does. The dressed basis refuses `:fast`.
 
 The coefficients `f_k(p, t)` must return a real value. A complex value with an imaginary part of exactly zero passes as
 its real part. Any other value throws an `ArgumentError` during the solve, naming the drive. Each drive port must be
@@ -387,14 +392,15 @@ Each element of `c_ops` takes one of three forms.
   operator, Hermitian or not.
 - `(O, c)` with a number `c` stands for `c O`.
 
-A local operator costs three products along its axis per call. An operator `O` costs two block applies when it is
-flagged Hermitian and three otherwise, one of them with its adjoint. The `hermitian` flag of an operator built by hand
-is a claim that is spot-checked on a few fixed vectors at build, not proven. Only an operator Hermitian to the
-rounding of double precision takes the two applies. One flagged Hermitian that is Hermitian only to about 1e-10, the
-tolerance with which [`port_operator`](@ref) flags its factors, or only to the rounding of the single precision it was
-built in, takes the three applies, which are right for any operator. One further from Hermitian is refused with an
-`ArgumentError`, and so is an operator with an entry that is not finite. An operator in single precision is promoted
-to double precision at build.
+A local operator costs three products along its axis per call with `kernels=:reference`. With `kernels=:fast` a
+diagonal or single-entry one rides on the table pass and any other costs two, plus one per axis for all of them. An
+operator `O` costs two block applies when it is flagged Hermitian and three otherwise, one of them with its adjoint.
+The `hermitian` flag of an operator built by hand is a claim that is spot-checked on a few fixed vectors at build,
+not proven. Only an operator Hermitian to the rounding of double precision takes the two applies. One flagged
+Hermitian that is Hermitian only to about 1e-10, the tolerance with which [`port_operator`](@ref) flags its factors,
+or only to the rounding of the single precision it was built in, takes the three applies, which are right for any
+operator. One further from Hermitian is refused with an `ArgumentError`, and so is an operator with an entry that is
+not finite. An operator in single precision is promoted to double precision at build.
 
 In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
 tuple or a `Dict`, with `R` and `g` that child's tables in its kept order and `child` as for `c_ops`. Each table stands

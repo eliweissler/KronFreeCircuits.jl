@@ -64,6 +64,7 @@ julia --project=test/quantumtoolbox -t 8 bench/master_equation/hermiticity.jl --
 | `--smoke` | small sizes | off |
 | `--budget S` | seconds of timed calls per case | 3 |
 | `--blas N` | BLAS threads on the host (the GPU runs use one) | 8 |
+| `--kernels K` | `reference` or `fast`, the `kernels` of the bare cases (the dressed cases ignore it) | `reference` |
 | `--out FILE` | the JSON file of the results | `results/<host>-<date>/rhs_timing.json` here |
 
 The JSON file holds the run's identity (commit, host, threads, devices) and for every case and device the median and minimum milliseconds per call and the number of calls.
