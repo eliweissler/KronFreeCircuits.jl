@@ -24,6 +24,9 @@ The dressed Hamiltonians live on the host.
 With `on=CuArray` (and `using CUDA, cuTENSOR`) the bare objects and both kinds of Liouvillian live on the GPU, and the state must be given there too.
 The dressed states and observables are built on the host, so for a dressed Liouvillian on the GPU move them there by hand, as `Qobj(CuArray(ρ0.data); dims=n)`.
 Any other value of `on` than `Array` or a device array type such as `CuArray` throws an `ArgumentError`.
+The device type is given without element type or dimension, so `CuArray{Float64}` and `CuVector` are refused.
+The objects write complex output, and a real output vector given to `mul!` throws an `ArgumentError` before anything runs.
+A static real operator on the host (`qt_hamiltonian`, or `qt_operator` of a real port) applied to a real vector is the exception.
 
 The node is the root (the default) or one of the root's direct children, passed after the other arguments.
 A deeper node throws an `ArgumentError`, and the bare basis of a node is never deeper than its direct children.
@@ -98,6 +101,7 @@ A square N×N `Operator` may be a density or a block of N kets, and the keyword 
 Unset, `to_dressed` throws an `ArgumentError` for such an operator.
 Unset, `to_lab` takes the frame's kind. A density frame rotates both sides, and a ket frame given a square matrix throws an `ArgumentError`.
 A lab frame returns the state as it is, whatever the keyword.
+On the host a Hermitian density stays Hermitian to the bit, since both sides take conjugate phases formed alike. On the device it stays Hermitian to rounding.
 
 A frame belongs to the object it came with and to that object's basis, and its `show` names the basis.
 So a bare state bound for the dressed basis goes through `to_lab` with the bare frame first and through `to_dressed` after.

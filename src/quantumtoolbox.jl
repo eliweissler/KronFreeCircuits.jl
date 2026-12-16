@@ -78,8 +78,8 @@ end
 The lab-frame state `e^{−iΩt} ψ` of an interaction-picture state `ψ` at time `t` in ns. `ψ` is a vector, an N×m
 block whose rows are rotated by their Ω, or, with the QuantumToolbox extension, a `Ket` or an `Operator`. The result
 has the type and dims of `ψ` and lives where `ψ` lives, on the host or the device. A density frame (`frame.density`,
-from [`drive_liouvillian`](@ref)) takes a density matrix `ρ` to `e^{−iΩt} ρ e^{iΩt}`. For the lab frame
-(`frame.ω === nothing`) `to_lab` returns `ψ` itself.
+from [`drive_liouvillian`](@ref)) takes a density matrix `ρ` to `e^{−iΩt} ρ e^{iΩt}`. A Hermitian `ρ` stays Hermitian
+to the bit on the host and to rounding on the device. For the lab frame (`frame.ω === nothing`) `to_lab` returns `ψ` itself.
 
 Keywords
 - `density` says what `ψ` is. Unset, it follows the frame. A density frame then rotates both sides, and a ket
@@ -145,7 +145,10 @@ function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat{<:Number}, t::Re
     size(ψ) == (length(ω), length(ω)) ||
         throw(DimensionMismatch("to_lab: rotating both sides (a density frame or density=true) needs a square density " *
                                 "of $(length(ω))×$(length(ω)), got $(size(ψ)). Pass density=false for a ket or a block of kets"))
-    return cis.(-w .* t) .* ψ .* transpose(cis.(w .* t))
+    # the phase product first, so entries (i, j) and (j, i) take conjugate factors formed alike and a Hermitian ψ
+    # stays Hermitian to the bit on the host. The device contracts the products to fused multiply-adds, and there the
+    # two factors differ in the last bit.
+    return ψ .* (cis.(-w .* t) .* transpose(cis.(w .* t)))
 end
 
 const _QT_HINT = "load QuantumToolbox to use the time-evolution interface (`using QuantumToolbox`)"
@@ -290,6 +293,8 @@ Keywords
   The rest of H0, the diagonal of the couplings included, stays in `H_I(t)` and is rotated with the drives.
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `on = CuArray` (with `using CUDA, cuTENSOR`) puts the bare operator on the device. The dressed basis refuses it.
+  The type is given without element type or dimension. The operator writes complex output and refuses a real output
+  vector.
 - `batch = true` (bare basis only) builds an `H` that evolves an N×m block of initial states at once, any m, such as
   `qt_ket(sys, labels; basis=:bare)`. It takes a single ket as well. `batch = false` rejects a block. Dressed
   objects take either.
@@ -361,7 +366,8 @@ Keywords
   bare basis they are given per child, see below.
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `frame` is `:interaction` (the default) or `:lab`, see below.
-- `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too.
+- `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too. The
+  type is given without element type or dimension. `L` writes complex output and refuses a real output vector.
 - `kernels = :reference` (the default) or `:fast` chooses how a bare `L` is applied. Both give the same equation to
   rounding and take the same inputs. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a
   single nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two

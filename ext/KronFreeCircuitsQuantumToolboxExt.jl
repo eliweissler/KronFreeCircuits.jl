@@ -31,15 +31,22 @@ end
 # E₀, the lowest kept energy of `node`, wherever it sits in the kept order. Every Hamiltonian is 2π (H0 − E₀ + …).
 _ground_energy(sys::System, node::Node) = minimum(energies(sys, node))
 
-# `on` is `Array` (the host) or a device array type such as `CuArray`, one that `adapt` moves an array to. Anything
-# else, a symbol, an abstract type, a host array type such as `Vector` or `SparseMatrixCSC`, would run on the host with
-# no word or fail later.
+# `on` is `Array` (the host) or a device array type such as `CuArray`, one that `adapt` moves an array to, given without
+# element type or dimension. It must keep the element type and the shape of what it moves, a real vector and a complex
+# matrix alike. Anything else, a symbol, an abstract type, a host array type such as `Vector` or `SparseMatrixCSC`, or
+# a device type with its element type or dimension fixed such as `CuArray{Float64}` or `CuVector`, would run on the
+# host with no word or fail later.
 function _check_on(on)
     on === Array && return nothing
-    device = on isa Type && on <: AbstractArray && !(on <: Array) && !(try adapt(on, zeros(1)) catch; zeros(1) end isa Array)
+    device = on isa Type && on <: AbstractArray && !(on <: Array) && _moves(on, zeros(2)) && _moves(on, zeros(ComplexF64, 2, 2))
     device || throw(ArgumentError("on must be Array for the host or a device array type such as CuArray (with using " *
-                                  "CUDA, cuTENSOR), got $(repr(on))"))
+                                  "CUDA, cuTENSOR), given without element type or dimension, got $(repr(on))"))
     return nothing
+end
+# whether `adapt(on, x)` moves x off the host with its element type and its shape
+function _moves(on, x)
+    y = try adapt(on, x) catch; return false end
+    return !(y isa Array) && eltype(y) === eltype(x) && size(y) == size(x)
 end
 
 # The validated retained count `n` of a request as an `Int` (all kept when `nothing`), after checking `basis` and `on`.
@@ -184,8 +191,20 @@ function _check_shapes(L::KronFreeSciMLOperator, w, v)
     return nothing
 end
 
+# The output of every operator here is complex, so a real `w` is refused before any kernel runs (a kernel would fail
+# on it, on the device only at a later call). The exception is a static real operator on the host (`qt_hamiltonian`,
+# `qt_operator` of a real port) applied to a real input, whose output is real.
+function _check_output(w, v, realok::Bool=false)
+    eltype(w) <: Complex && return nothing
+    realok && eltype(v) <: Real && _host(w) && return nothing
+    throw(ArgumentError("the output has element type $(eltype(w)), and it must be complex (ComplexF64 or ComplexF32)"))
+end
+_host(x) = (p = parent(x); p === x ? x isa Array : _host(p))
+_realok(A) = A isa KronFreeApply && eltype(A.H) <: Real
+
 function LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat, α, β)
     _check_shapes(L, w, v)
+    _check_output(w, v, _realok(L.op))
     return _apply!(L.op, w, v, α, β)
 end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
@@ -581,8 +600,9 @@ function _dressed_apply!(w, L::DressedInteraction, v, α, β)
     end
     return w
 end
-LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(w, L, v, true, false)
-LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β) = _dressed_apply!(w, L, v, α, β)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
+LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β) =
+    (_check_output(w, v); _dressed_apply!(w, L, v, α, β))
 Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(similar(v, ComplexF64), L, v, true, false)
 Base.copy(L::DressedInteraction) = deepcopy(L)
 

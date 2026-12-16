@@ -2104,3 +2104,117 @@ end
     ρd = to_lab(fd, mesolve(Ld, Qobj(Vu' * ρ0 * Vu; dims=36), [0.0, T]; kw...).states[end], T).data
     @test isapprox(real(diag(ρb)), real(diag(ρd)); atol=1e-9) && norm(ρb - ρd) > 0.1      # populations agree, coherences do not
 end
+
+# ---- the addendum of the items 2 and 3 fix round (A, B, C)
+
+# A. `on` is a device type given without element type or dimension. A type with either fixed is refused by every
+# builder that takes `on`, with one message, and the forms that work are taken.
+@testset "on, a device type without element type or dimension, in every builder" begin
+    sys, nm, ch = _gnode([3, 4]); dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
+    msg(g) = try g(); "ACCEPTED" catch e; sprint(showerror, e) end
+    builders = Any[on -> qt_hamiltonian(sys; basis=:bare, on), on -> qt_operator(sys, _gx(nm[1]); basis=:bare, on),
+                   on -> qt_ket(sys, (1, 2); basis=:bare, on), on -> qt_ket(sys, [(1, 2), (3, 1)]; basis=:bare, on),
+                   on -> drive_hamiltonian(sys, dr; basis=:bare, on),
+                   on -> drive_hamiltonian(sys, dr; basis=:bare, frame=:interaction, on),
+                   on -> drive_liouvillian(sys, dr; basis=:bare, on), on -> drive_liouvillian(sys, dr; basis=:bare, frame=:lab, on),
+                   on -> drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast), on -> drive_liouvillian(sys, dr; on),
+                   on -> drive_liouvillian(sys, dr; on, frame=:lab)]
+    bad = Any[Vector, Array{ComplexF64}, :gpu]
+    good = Any[Array]
+    if CuArray in _DEVICES
+        append!(bad, Any[CuArray{Float64}, CuArray{Float32}, CuArray{ComplexF64}, CuArray{ComplexF32}, CuVector, CuArray{Float64,1},
+                         CuArray{T,1} where T, CuArray{T,2} where T, CuArray{Int}])
+        append!(good, Any[CuArray, CuArray{T,N,CUDA.DeviceMemory} where {T,N}, CuArray{T,N,CUDA.UnifiedMemory} where {T,N}])
+    end
+    for b in builders
+        for on in bad
+            m = msg(() -> b(on))
+            @test startswith(m, "ArgumentError: on must be Array for the host or a device array type") &&
+                  occursin("given without element type or dimension", m)
+        end
+        @test all(on -> msg(() -> b(on)) == "ACCEPTED", good)
+    end
+    if CuArray in _DEVICES                                  # a form taken gives the bits of on=CuArray
+        v = CuArray(vec(_herm(12; seed=7)))
+        w = Array(_rhs(first(drive_liouvillian(sys, dr; basis=:bare, on=CuArray)), v, 0.7))
+        for on in good[2:end]
+            @test Array(_rhs(first(drive_liouvillian(sys, dr; basis=:bare, on)), v, 0.7)) == w
+        end
+    end
+end
+
+# B. Every object writes complex output, so a real output vector is refused with an ArgumentError before any kernel
+# runs. A real input and a ComplexF32 output are taken, and the object gives the same bits afterwards. A static real
+# operator on the host applied to a real vector may write a real output.
+@testset "a real output vector is refused before any kernel runs" begin
+    sys, nm, ch = _gnode([3, 4]); dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
+    kwb = (; c_ops=Any[2 => _seeded_cop(4, 3; s=0.3)], jumps=[1 => _randR(3, 1)])
+    kwd = (; c_ops=Any[0.1 * randn(MersenneTwister(2), ComplexF64, 12, 12)], jumps=_randR(12, 1))
+    for on in _DEVICES
+        objs = Any[(qt_hamiltonian(sys; basis=:bare, on).data, 12, on), (qt_operator(sys, _gy(nm[2]); basis=:bare, on).data, 12, on),
+                   (first(drive_hamiltonian(sys, dr; basis=:bare, on)).data, 12, on),
+                   (first(drive_hamiltonian(sys, dr; basis=:bare, frame=:interaction, on)).data, 12, on)]
+        on === Array && push!(objs, (first(drive_hamiltonian(sys, dr; frame=:interaction)).data, 12, Array))   # DressedInteraction
+        for frame in (:lab, :interaction)
+            for kern in (:reference, :fast), kw in ((;), kwb)
+                push!(objs, (first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=kern, kw...)).data, 144, on))
+            end
+            for kw in ((;), kwd)
+                push!(objs, (first(drive_liouvillian(sys, dr; frame, on, kw...)).data, 144, on))
+            end
+        end
+        for (A, n, dev) in objs
+            SciMLOperators = QuantumToolbox.SciMLOperators
+            A isa SciMLOperators.AbstractSciMLOperator && SciMLOperators.isconstant(A) || SciMLOperators.update_coefficients!(A, nothing, P0, 0.7)
+            vc = dev(randn(MersenneTwister(5), ComplexF64, n)); vr = dev(randn(MersenneTwister(6), n))
+            w0 = Array(mul!(dev(zeros(ComplexF64, n)), A, vc))
+            for v in (vc, vr), T in (Float64, Float32)
+                e = try mul!(dev(zeros(T, n)), A, v); nothing catch err; err end
+                if dev === Array && v === vr && A isa QTExt.KronFreeSciMLOperator && A.op isa QTExt.KronFreeApply && eltype(A.op.H) <: Real
+                    @test e === nothing                      # a static real operator, real in and out on the host
+                else
+                    @test e isa ArgumentError && occursin("the output has element type $T", e.msg) && occursin("must be complex", e.msg)
+                end
+            end
+            @test Array(mul!(dev(zeros(ComplexF64, n)), A, vc)) == w0
+            wr = Array(mul!(dev(zeros(ComplexF64, n)), A, vr)); wc = Array(mul!(dev(zeros(ComplexF64, n)), A, dev(ComplexF64.(Array(vr)))))
+            @test norm(wr - wc) <= 1e-14 * norm(wc)
+            @test norm(Array(mul!(dev(zeros(ComplexF32, n)), A, vc)) - w0) <= 1e-6 * norm(w0)
+        end
+    end
+    # the static real operator writes the real part of its complex output
+    Hq = qt_hamiltonian(sys; basis=:bare).data; vr = randn(MersenneTwister(6), 12)
+    @test mul!(zeros(12), Hq, vr) == real(mul!(zeros(ComplexF64, 12), Hq, vr))
+end
+
+# C. `to_lab` of a Hermitian density is Hermitian to the bit on the host, since both sides take conjugate phases formed
+# alike. It agrees with the earlier association to 1e-15, the ket path is unchanged, and a solve in the interaction
+# frame started from to_lab(frame, ρ, −t0) stays Hermitian to the bit. On the device the broadcast's complex products
+# are contracted to fused multiply-adds, so the phases of (i, j) and (j, i) are not exact conjugates and the result is
+# Hermitian only to 2e-17 (marked broken, not symmetrised).
+@testset "to_lab keeps a density Hermitian to the bit" begin
+    sys, nm, ch = _gnode([3, 4]); dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
+    ρ = _herm(12; seed=7); ψ = randn(MersenneTwister(3), ComplexF64, 12); B = randn(MersenneTwister(4), ComplexF64, 12, 3)
+    for basis in (:bare, :dressed), on in _DEVICES
+        fr = last(drive_liouvillian(sys, dr; basis, on))
+        frk = last(drive_hamiltonian(sys, dr; basis, frame=:interaction, (basis === :bare ? (; on) : (;))...))
+        for t in (0.7, -0.7, 3.3e6, -4.4e5)
+            R = Array(to_lab(fr, Qobj(on(ρ); dims=12), t).data)
+            old = cis.(-fr.ω .* t) .* ρ .* transpose(cis.(fr.ω .* t))
+            @test norm(R - old) <= 1e-15 * norm(old)
+            on === Array ? (@test R == R') : (@test_broken R == R')
+            @test norm(R - R') <= 1e-15 * norm(R)
+            w = on(frk.ω)                                   # the ket path, as before
+            @test Array(to_lab(frk, on(ψ), t)) == Array(cis.(-w .* t) .* on(ψ))
+            @test Array(to_lab(frk, on(B), t; density=false)) == Array(cis.(-w .* t) .* on(B))
+        end
+    end
+    p = [0.05, 1.3]; f1 = (p, t) -> p[1] * cos(p[2] * t); f2 = (p, t) -> p[1] * 0.4 * sin(t) + 0.01
+    for on in _DEVICES, kern in (:reference, :fast), t0 in (2.5, -1.5)
+        L, fr = drive_liouvillian(sys, [_gx(nm[1]) => f1, _gy(nm[2]) => f2]; basis=:bare, on, kernels=kern, c_ops=Any[2 => _seeded_cop(4, 3; s=0.3)])
+        ρ0 = to_lab(fr, Qobj(on(ρ); dims=12), -t0)
+        sol = mesolve(L, ρ0, [t0, t0 + 1.0]; params=p, reltol=1e-10, abstol=1e-12, progress_bar=Val(false))
+        X0 = Array(ρ0.data); X = Array(sol.states[end].data)
+        on === Array ? (@test X0 == X0' && X == X') : (@test_broken X0 == X0' && X == X')
+    end
+end
