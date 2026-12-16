@@ -102,10 +102,17 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function qt_ket end
 
 """
-    to_dressed(sys, ψ, node=root; n=nothing)
+    to_dressed(sys, ψ, node=root; n=nothing, density=false)
 
 The amplitudes `V† ψ` of a product-basis state `ψ` (a `Ket`, or an N×m `Operator` block) on the first `n` kept
-dressed states of `node`, on the host, as a `Ket` or `n × m` `Operator`. Row `i` is the `i`-th kept state.
+dressed states of `node`, on the host, as a `Ket` or `n × m` `Operator`. Row `i` is the `i`-th kept state. `V` holds
+the kept eigenvectors of `node` in kept order.
+
+With `density = true` the state is a density matrix `ρ`, an N×N `Operator` on `node`'s product basis such as a state
+of `mesolve` with `basis = :bare`, and the result is `V† ρ V` on the first `n` kept states, an `n × n` `Operator` on
+the host. Without it an N×N `Operator` throws an `ArgumentError`, since it reads as a density, and with it a `Ket`
+or a block that is not square throws one. Where `node` keeps every product state of its children, `to_dressed` after
+[`to_lab`](@ref) takes a bare solution to the dressed one of the same physics.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.

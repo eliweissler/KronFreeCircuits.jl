@@ -258,14 +258,30 @@ function qt_ket(sys::System, labels::AbstractVector, node::Node=sys.root.node; b
     return Qobj(adapt(on, M); type=Operator(), dims=((N,), (m,)))
 end
 
-function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=nothing)
+# A ket, an N×m block of kets or (`density`) an N×N density, on the host whatever the input's storage. An N×N operator
+# reads as a density, so without `density` it is refused rather than taken as N kets.
+function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=nothing, density::Bool=false)
     _check_node(sys, node)
     n = _check_request(sys, node, :dressed, n, Array)
     V = eigenvectors(sys, node)
+    N = size(V, 1)
     data = Array(ψ.data)
-    size(data, 1) == size(V, 1) ||
-        throw(ArgumentError("to_dressed: the state has $(size(data, 1)) rows, the node's product basis $(size(V, 1))"))
-    A = view(V, :, 1:n)' * data
+    W = view(V, :, 1:n)
+    if density
+        isoper(ψ) || throw(ArgumentError("to_dressed: density=true takes a density matrix, an Operator of size " *
+                                         "$(N)×$(N), got a $(nameof(typeof(ψ.type))). Pass density=false for kets"))
+        size(data) == (N, N) ||
+            throw(ArgumentError("to_dressed: density=true takes a density on the node's product basis, of size " *
+                                "$(N)×$(N), got $(join(size(data), "×"))"))
+        return Qobj(W' * data * W; type=Operator(), dims=n)
+    end
+    size(data, 1) == N ||
+        throw(ArgumentError("to_dressed: the state has $(size(data, 1)) rows, the node's product basis $N"))
+    isoper(ψ) && size(data) == (N, N) &&
+        throw(ArgumentError("to_dressed: a square Operator of size $(N)×$(N) reads as a density matrix ρ. Pass " *
+                            "density=true for V† ρ V. A block of $N kets is refused for the same reason, so convert it " *
+                            "in narrower blocks"))
+    A = W' * data
     isket(ψ) && return Qobj(A; type=Ket(), dims=n)
     return Qobj(A; type=Operator(), dims=((n,), (size(A, 2),)))
 end

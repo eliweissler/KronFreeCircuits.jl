@@ -14,4 +14,5 @@ include("../helpers.jl")
     include("test_params.jl")
     include("test_node_levels.jl")
     include("test_node_levels_gaps.jl")
+    include("test_cross_basis.jl")
 end
