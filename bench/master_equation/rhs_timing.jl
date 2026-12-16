@@ -12,7 +12,8 @@
 #   dressed_cops10/50    dressed basis, the X-gate model at K = 60 (lowest levels), 10 or 50 dense collapse operators.
 #   bare_none            bare basis, the packet's two GivenSystem children of 24 states (N = 576), no noise.
 #   bare_tables          the same with the per-child tables of the packet's local noise.
-#   bare_local4          the same with four local collapse operators (per qubit one decay and one dephasing matrix).
+#   bare_local4          the same with four local collapse operators (per qubit one decay and one dephasing matrix), a
+#                        cost example and not the noise model of the tables.
 #   bare_local_equiv     the same noise as bare_tables, every rank-one table entry as its own local collapse operator.
 # --smoke shrinks every case (K = 40, K = 20 with 2 and 5 operators, 6 states per child) to check the script.
 using LinearAlgebra, Serialization, Statistics, Random, Dates
@@ -131,7 +132,8 @@ end
 const P0 = QuantumToolbox.NullParameters()
 
 # Milliseconds per call of `L.data(w, v, v, p, t)` at times spread over the gate, after warm-up. The GPU is synchronized
-# after each call. Repeats fill about `budget` seconds, between 5 and 1000.
+# after each call. Repeats fill about `budget` seconds, at least MIN_REPEATS and at most 1000.
+const MIN_REPEATS = 15
 function time_calls(L, ρ, gpu::Bool; budget::Float64)
     F = L.data
     v = gpu ? CuArray(vec(ComplexF64.(ρ))) : vec(ComplexF64.(ρ))
@@ -141,7 +143,7 @@ function time_calls(L, ρ, gpu::Bool; budget::Float64)
         F(w, v, v, P0, 10.0 + k); sync()
     end
     t0 = time_ns(); F(w, v, v, P0, 20.0); sync(); one = (time_ns() - t0) / 1e9
-    reps = clamp(ceil(Int, budget / max(one, 1e-6)), 5, 1000)
+    reps = clamp(ceil(Int, budget / max(one, 1e-6)), MIN_REPEATS, 1000)
     ms = Float64[]
     for t in range(2.0, 48.0; length=reps)
         t0 = time_ns()
@@ -172,6 +174,8 @@ function build(case, X, C, smoke, on)
     L, _ = drive_liouvillian(m.sys, m.drives; basis=:bare, on, kw...)
     info = Dict{String,Any}("N" => N, "n_per_child" => m.n)
     haskey(kw, :c_ops) && (info["c_ops"] = length(kw.c_ops))
+    case == "bare_local4" && (info["note"] = "a cost example, not the noise model of the tables")
+    case == "bare_local_equiv" && (info["note"] = "the noise of the tables, one local operator per table entry")
     return L, N, info
 end
 
@@ -207,33 +211,46 @@ function main()
     end
     # derived figures: the tables as a fraction of the commutator, the same noise as local operators against the tables,
     # and the GPU target of the brief (commutator plus tables at most 5.1 ms per call)
-    get_ms(case, dev) = (i = findfirst(r -> r["case"] == case && r["device"] == dev, rows); i === nothing ? nothing : rows[i]["median_ms"])
+    getrow(case, dev) = (i = findfirst(r -> r["case"] == case && r["device"] == dev, rows); i === nothing ? nothing : rows[i])
+    get_ms(case, dev) = (r = getrow(case, dev); r === nothing ? nothing : r["median_ms"])
+    # The extra cost of case `a` over case `b`, as a fraction of `b`. It is a difference of two medians, so it is flagged as
+    # within the timing scatter when it is not larger than the sum of the two spreads median − minimum.
+    function extra(a, b, dev, label)
+        ra, rb = getrow(a, dev), getrow(b, dev)
+        d = ra["median_ms"] - rb["median_ms"]
+        scatter = (ra["median_ms"] - ra["min_ms"]) + (rb["median_ms"] - rb["min_ms"])
+        inside = abs(d) <= scatter
+        pct = round(100 * d / rb["median_ms"]; digits=1)
+        println("SUMMARY bare $label on $dev = ", inside ? "within scatter ($(pct) %, difference $(round(d; sigdigits=3)) ms, " *
+                "scatter $(round(scatter; sigdigits=3)) ms)" : "$(pct) % (difference $(round(d; sigdigits=3)) ms, scatter " *
+                "$(round(scatter; sigdigits=3)) ms)")
+        return Dict("fraction" => d / rb["median_ms"], "difference_ms" => d, "scatter_ms" => scatter, "within_scatter" => inside)
+    end
     derived = Dict{String,Any}()
     for dev in o["devices"]
         none, tabs, l4, eq = get_ms("bare_none", dev), get_ms("bare_tables", dev), get_ms("bare_local4", dev),
                              get_ms("bare_local_equiv", dev)
         if none !== nothing && tabs !== nothing
-            derived["tables_over_commutator_$dev"] = (tabs - none) / none
-            println("SUMMARY bare tables / commutator on $dev = ", round(100 * (tabs - none) / none; digits=1),
-                    " % (the extra cost of the tables over the call without noise)")
+            t = extra("bare_tables", "bare_none", dev, "tables / commutator (the extra cost of the tables over the call without noise)")
+            derived["tables_over_commutator_$dev"] = t
             if eq !== nothing
                 # the whole call with the same noise as local operators against the whole call with tables, and the
                 # noise parts alone, which mean something only where the tables cost more than the timing scatter
                 derived["local_equiv_call_over_tables_call_$dev"] = eq / tabs
-                println("SUMMARY bare same noise as $(rows[findfirst(r -> r["case"] == "bare_local_equiv", rows)]["c_ops"]) ",
+                println("SUMMARY bare same noise as $(getrow("bare_local_equiv", dev)["c_ops"]) ",
                         "local c_ops / tables on $dev = ", round(eq / tabs; sigdigits=3), "x per call")
-                if tabs - none > 0.02none
+                if !t["within_scatter"] && tabs - none > 0.02none
                     derived["local_equiv_noise_over_tables_noise_$dev"] = (eq - none) / (tabs - none)
                     println("SUMMARY bare noise part, local c_ops / tables on $dev = ",
                             round((eq - none) / (tabs - none); sigdigits=3), "x")
                 else
-                    println("SUMMARY bare noise part, local c_ops / tables on $dev: the tables cost less than 2 % of the ",
-                            "commutator here, no ratio of noise parts")
+                    println("SUMMARY bare noise part, local c_ops / tables on $dev: the tables cost is within the scatter ",
+                            "or below 2 % of the commutator here, no ratio of noise parts")
                 end
             end
             if l4 !== nothing
-                derived["local4_over_commutator_$dev"] = (l4 - none) / none
-                println("SUMMARY bare four local c_ops / commutator on $dev = ", round(100 * (l4 - none) / none; digits=1), " %")
+                derived["local4_over_commutator_$dev"] = extra("bare_local4", "bare_none", dev,
+                    "four local c_ops / commutator (a cost example, not the noise model of the tables)")
             end
         end
     end
