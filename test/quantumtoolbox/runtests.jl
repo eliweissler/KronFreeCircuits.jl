@@ -12,4 +12,5 @@ include("../helpers.jl")
     include("test_bare_frame.jl")
     include("test_bare_liouvillian.jl")
     include("test_params.jl")
+    include("test_node_levels.jl")
 end

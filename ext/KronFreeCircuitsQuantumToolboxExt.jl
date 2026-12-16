@@ -17,6 +17,20 @@ const SMO = QuantumToolbox.SciMLOperators
 
 const _Key = Union{Tuple{Symbol,Port},AbstractVector{<:Tuple{Symbol,Port}}}
 
+# `node` is the root of `sys` or one of the root's direct children, the levels every entry point takes. A node that is
+# not in the tree keeps the error of `materialized`. Called first by every entry point.
+function _check_node(sys::System, node::Node)
+    node === sys.root.node && return nothing
+    any(c -> c isa MaterializedNode && c.node === node, sys.root.children) && return nothing
+    materialized(sys, node)
+    throw(ArgumentError("node must be the root of the system or one of the root's direct children, got the node on " *
+                        "modes $(KronFreeCircuits.modes(node)), which lies deeper. Evolve its ancestor among the root's " *
+                        "children, or materialize the node as a system of its own"))
+end
+
+# E₀, the lowest kept energy of `node`, wherever it sits in the kept order. Every Hamiltonian is 2π (H0 − E₀ + …).
+_ground_energy(sys::System, node::Node) = minimum(energies(sys, node))
+
 # The validated retained count `n` of a request (all kept when `nothing`), after checking `basis` and `on`.
 function _check_request(sys::System, node::Node, basis::Symbol, n, on)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
@@ -31,9 +45,9 @@ end
 _keyvec(key::Tuple{Symbol,Port}) = Tuple{Symbol,Port}[key]
 _keyvec(key::AbstractVector) = Tuple{Symbol,Port}[k for k in key]
 
-# The port `key` on the `n` lowest kept states of `node`: the stored port when `node` formed it, else the product-basis
-# operator projected onto those states, V† O V (a joint port, which no node forms for itself, or a port missing from
-# `node`'s `ports`; `port_operator` names what a child lacks).
+# The port `key` on the first `n` kept states of `node`, in kept order: the stored port when `node` formed it, else the
+# product-basis operator projected onto those states, V† O V (a joint port, which no node forms for itself, or a port
+# missing from `node`'s `ports`; `port_operator` names what a child lacks).
 function _dressed_port(sys::System, key, node::Node, n::Int)
     K = KronFreeCircuits._sortkey!(_keyvec(key))
     mn = materialized(sys, node)
@@ -181,16 +195,18 @@ _bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
 
 function qt_hamiltonian(sys::System, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array,
                         batch::Bool=false)
+    _check_node(sys, node)
     n = _check_request(sys, node, basis, n, on)
-    E = energies(sys, node)
-    basis === :dressed && return Qobj(2π * Diagonal(E[1:n] .- E[1]); type=Operator(), dims=n)
+    E = energies(sys, node); E₀ = _ground_energy(sys, node)
+    basis === :dressed && return Qobj(2π * Diagonal(E[1:n] .- E₀); type=Operator(), dims=n)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    return _bare_qobjevo(_scimlop(KronFreeApply(H, 2π, E[1]), N, batch; hermitian=true), N)
+    return _bare_qobjevo(_scimlop(KronFreeApply(H, 2π, E₀), N, batch; hermitian=true), N)
 end
 
 function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array,
                      batch::Bool=false)
+    _check_node(sys, node)
     n = _check_request(sys, node, basis, n, on)
     basis === :dressed && return Qobj(_dressed_port(sys, key, node, n); type=Operator(), dims=n)
     O = port_operator(sys, key, node; on)
@@ -215,6 +231,7 @@ end
 _basis_dim(sys, node, basis, n) = basis === :dressed ? n : prod(materialized(sys, node).dims)
 
 function qt_ket(sys::System, label::Tuple, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array)
+    _check_node(sys, node)
     n = _check_request(sys, node, basis, n, on)
     N = _basis_dim(sys, node, basis, n)
     v = zeros(ComplexF64, N); v[_label_index(sys, node, label, basis, n)] = 1
@@ -223,6 +240,7 @@ end
 
 function qt_ket(sys::System, labels::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing,
                 on=Array)
+    _check_node(sys, node)
     isempty(labels) && throw(ArgumentError("qt_ket: no labels"))
     n = _check_request(sys, node, basis, n, on)
     N = _basis_dim(sys, node, basis, n)
@@ -235,6 +253,7 @@ function qt_ket(sys::System, labels::AbstractVector, node::Node=sys.root.node; b
 end
 
 function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=nothing)
+    _check_node(sys, node)
     n = _check_request(sys, node, :dressed, n, Array)
     V = eigenvectors(sys, node)
     data = Array(ψ.data)
@@ -260,6 +279,7 @@ _coefficient(f) = SMO.ScalarOperator(zero(ComplexF64); update_func=(a, u, p, t) 
 
 function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            frame::Symbol=:lab, n=nothing, on=Array, batch::Bool=false)
+    _check_node(sys, node)
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
     n = _check_request(sys, node, basis, n, on)
     _check_drives(drives)
@@ -270,10 +290,9 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         terms = [(Qobj(2π * _dressed_port(sys, k, node, n); type=Operator(), dims=n), f) for (k, f) in drives]
         return QobjEvo((H0, terms...)), Frame(nothing)
     end
-    E = energies(sys, node)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    L = _scimlop(KronFreeApply(H, 2π, E[1]), N, batch; hermitian=true)
+    L = _scimlop(KronFreeApply(H, 2π, _ground_energy(sys, node)), N, batch; hermitian=true)
     for (k, f) in drives
         Ok = port_operator(sys, k, node; on)
         L = L + _coefficient(f) * _scimlop(KronFreeApply(Ok, 2π, 0.0), N, batch; hermitian=ishermitian(Ok))
@@ -456,9 +475,9 @@ for T in (:KronFreeSciMLOperator, :DressedInteraction)
 end
 
 function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol, n::Int, on, batch::Bool)
-    E = energies(sys, node)
+    E = energies(sys, node); E₀ = _ground_energy(sys, node)
     if basis === :dressed
-        Ω = 2π .* (E[1:n] .- E[1])
+        Ω = 2π .* (E[1:n] .- E₀)
         ops = Tuple(2π * _dressed_port(sys, k, node, n) for (k, _) in drives)
         L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
         return QobjEvo(L; type=Operator(), dims=n), Frame(Ω)
@@ -470,7 +489,7 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
     ops = Tuple(KronFreeApply(port_operator(sys, k, node; on), 2π, 0.0) for (k, _) in drives)
     Ωd = adapt(on, Ω)
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply
-    A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E[1]), ops, Tuple(f for (_, f) in drives),
+    A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E₀), ops, Tuple(f for (_, f) in drives),
                          X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
     F = _scimlop(A, N, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
     return _bare_qobjevo(F, N), Frame(Ω)
@@ -540,7 +559,7 @@ function _apply!(L::DressedLiouvillian, w, v, α, β)
     return w
 end
 
-# Whether `P`, 2π times the port `k` on the `n` lowest kept states, is Hermitian. The tolerance is relative to the port
+# Whether `P`, 2π times the port `k` on the first `n` kept states, is Hermitian. The tolerance is relative to the port
 # on all kept states of the node, so a block that is tiny at small n (rounding of the size of the whole port) passes.
 # The whole port is formed only when the block fails on its own scale.
 function _hermitian_port(sys::System, k, node::Node, n::Int, P)
@@ -604,6 +623,7 @@ include("quantumtoolbox/dressed_collapse.jl")
 function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            c_ops=nothing, jumps=nothing, dephasing=nothing, n=nothing, frame::Symbol=:interaction,
                            on=Array)
+    _check_node(sys, node)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
     basis === :bare && return _bare_liouvillian(sys, drives, node, c_ops, jumps, dephasing, n, frame, on)
@@ -617,7 +637,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     R, damp = _rate_tables(jumps, dephasing, n)
     Ls = _dressed_cops(c_ops, n)
     E = energies(sys, node)
-    Ω = 2π .* (E[1:n] .- E[1])
+    Ω = 2π .* (E[1:n] .- _ground_energy(sys, node))
     hops = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
     for ((k, _), P) in zip(drives, hops)
         _hermitian_port(sys, k, node, n, P) ||

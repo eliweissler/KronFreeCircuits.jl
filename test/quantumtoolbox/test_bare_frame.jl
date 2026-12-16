@@ -30,7 +30,7 @@ end
 _kron_sum(ωs) = vec(broadcast(+, (reshape(ω, ntuple(i -> i == a ? length(ω) : 1, length(ωs))) for (a, ω) in enumerate(ωs))...))
 # The dense H_I(t) in the frame Ω, built by hand: D [2π(H0 − E₀ + Σ f_k O_k) − diag Ω] D†, D = diag e^{iΩt}
 function _dense_interaction(sys, node, drives, Ω, t)
-    M = 2π * (dense_operator(KronFreeCircuits._on_storage(operator(sys, node), Array)) - energies(sys, node)[1] * I)
+    M = 2π * (dense_operator(KronFreeCircuits._on_storage(operator(sys, node), Array)) - minimum(energies(sys, node)) * I)
     for (k, f) in drives
         M += 2π * f(P0, t) * dense_operator(port_operator(sys, k, node))
     end

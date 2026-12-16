@@ -12,7 +12,7 @@ _bare_me(L, ρ0, tl=TL_BARE) =
 function dense_bare_hamiltonian(sys, drives, node=sys.root.node)
     N = prod(materialized(sys, node).dims)
     H0 = 2π * (sparse(Matrix{ComplexF64}(sparse(KronFreeCircuits._on_storage(operator(sys, node), Array)))) -
-               energies(sys, node)[1] * I)
+               minimum(energies(sys, node)) * I)
     terms = [(Qobj(sparse(2π * dense_operator(port_operator(sys, k, node))); dims=N), f) for (k, f) in drives]
     return isempty(terms) ? QobjEvo(Qobj(H0; dims=N)) : QobjEvo((Qobj(H0; dims=N), terms...))
 end

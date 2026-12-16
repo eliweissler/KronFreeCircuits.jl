@@ -2,9 +2,10 @@
 # (ext/KronFreeCircuitsQuantumToolboxExt.jl), so the core loads without QuantumToolbox and its SciML stack.
 #
 # Conventions shared by every function here:
-# - `basis = :dressed`: the `n` lowest kept eigenstates of `node` (default: all kept), dense, on the host.
-#   `basis = :bare`: `node`'s product basis of its children's kept states, applied matrix-free by the
-#   `KronFreeOperator` (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed.
+# - `node` is the root (the default) or one of the root's direct children. A deeper node is refused.
+# - `basis = :dressed`: the first `n` kept eigenstates of `node` in kept order (default: all kept), dense, on the host.
+#   `basis = :bare`: `node`'s product basis of its direct children's kept states, each in its kept order, applied
+#   matrix-free by the `KronFreeOperator` (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed.
 # - Units: time in ns, Hamiltonians in rad/ns: `H/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]`, `f_k` in GHz, `E₀` the node's
 #   lowest kept energy (so the ground state carries no phase in either basis). Operators from `qt_operator` carry no 2π.
 # - `batch = true` (bare basis only) builds operators that act on an N×m block, for several initial states evolved at
@@ -48,12 +49,21 @@ end
 
 const _QT_HINT = "load QuantumToolbox to use the time-evolution interface (`using QuantumToolbox`)"
 
+const _QT_NODE = "`node` is the root of `sys` (the default) or one of the root's direct children, and a deeper node " *
+    "throws an `ArgumentError`. With `basis = :dressed` the states are the kept eigenstates of `node` in kept order, " *
+    "the order of [`energies`](@ref)`(sys, node)`, which the selection rule sets and which need not ascend. `n` takes " *
+    "the first `n` of them in that order. With `basis = :bare` the basis is the product of the kept states of the " *
+    "direct children of `node`, each child's in its own kept order, and never anything deeper. E₀ is the lowest kept " *
+    "energy of `node` in both bases, so the dressed energies `E − E₀` and the dressed frame are not negative."
+
 """
     qt_hamiltonian(sys, node=root; basis=:dressed, n=nothing, on=Array, batch=false)
 
-`node`'s Hamiltonian `2π (H0 − E₀)` in rad/ns as a QuantumToolbox object. It is a diagonal `Qobj` of the `n` lowest kept
+`node`'s Hamiltonian `2π (H0 − E₀)` in rad/ns as a QuantumToolbox object. It is a diagonal `Qobj` of the first `n` kept
 energies (`basis=:dressed`), or a `QobjEvo` around the matrix-free `KronFreeOperator` on `node`'s product basis
 (`basis=:bare`, on `on`, with `batch` as for [`drive_hamiltonian`](@ref)).
+
+$_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function qt_hamiltonian end
@@ -62,9 +72,11 @@ function qt_hamiltonian end
     qt_operator(sys, key, node=root; basis=:dressed, n=nothing, on=Array, batch=false)
 
 The port `key = (mode, p)` or joint port `key = [(mode, p), ...]` of `node`, with no 2π. It is a `Qobj` of
-`port(sys, key, node)` on the `n` lowest kept states (`basis=:dressed`), or a `QobjEvo` around
+`port(sys, key, node)` on the first `n` kept states (`basis=:dressed`), or a `QobjEvo` around
 [`port_operator`](@ref) (`basis=:bare`). A dressed port `node` did not form (a joint port at the root, a port missing
 from `node`'s `ports`) is `port_operator` projected onto the kept states, `V† O V`, which needs the children's ports.
+
+$_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function qt_operator end
@@ -77,6 +89,8 @@ The state of the bare label `label` (a tuple of child indices, as [`bare_labels`
 [`dressed_index`](@ref) assigns to it, among the `n` retained (`basis=:dressed`), or the product state itself
 (`basis=:bare`, on `on`). With a vector of labels it is the N×m `Operator` whose columns are those states, the initial
 state of a partial propagator, evolved by `sesolve` as one block.
+
+$_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function qt_ket end
@@ -84,8 +98,10 @@ function qt_ket end
 """
     to_dressed(sys, ψ, node=root; n=nothing)
 
-The amplitudes `V† ψ` of a product-basis state `ψ` (a `Ket`, or an N×m `Operator` block) on the `n` lowest kept
-dressed states of `node`, on the host, as a `Ket` or `n × m` `Operator`.
+The amplitudes `V† ψ` of a product-basis state `ψ` (a `Ket`, or an N×m `Operator` block) on the first `n` kept
+dressed states of `node`, on the host, as a `Ket` or `n × m` `Operator`. Row `i` is the `i`-th kept state.
+
+$_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function to_dressed end
@@ -107,6 +123,8 @@ The returned [`Frame`](@ref) takes a solution back to the lab frame with [`to_la
 
 `batch = true` (bare basis only) evolves an N×m block of initial states at once (any m, from
 `qt_ket(sys, labels; basis=:bare)`). It then rejects a single ket, and `batch = false` rejects a block.
+
+$_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function drive_hamiltonian end
@@ -117,17 +135,20 @@ function drive_hamiltonian end
         -> (L::QobjEvo, frame::Frame)
 
 The Lindblad master equation of `node` for `mesolve(L, ρ0, tlist)`. With `basis = :dressed` (the default) it is the
-secular model on the `n` lowest kept dressed states. With `basis = :bare` it is the equation on `node`'s product basis
+secular model on the first `n` kept dressed states. With `basis = :bare` it is the equation on `node`'s product basis
 of its children's kept states, N states applied matrix free by the node's `KronFreeOperator`.
 `L` is a `SuperOperator` acting on `vec(ρ)`, applied without forming the Liouvillian, which would be n²×n² or N²×N².
+
+$_QT_NODE
 
 The Hamiltonian is that of [`drive_hamiltonian`](@ref) for the same `drives`, `2π [H0 − E₀ + Σ_k f_k(t) O_k]` in
 rad/ns. The coefficients `f_k(p, t)` must be real. The dissipator has the jumps `√jumps[i, j] |i⟩⟨j|` (rate from state
 `j` to state `i`, in 1/ns, either direction, diagonal ignored) and the dephasing `√(2 dephasing[l]) |l⟩⟨l|`, so a
 coherence `ρ_kl` decays at `dephasing[k] + dephasing[l]` besides half the outgoing jump rates of `k` and `l`. Rates
 must be real, finite and not negative, the diagonal of `jumps` aside, so a rate-equation generator may be given as it
-is. In the dressed basis this model needs only the populations and the elementwise coherences, so a call costs one
-product per drive and O(n²) besides.
+is. In the dressed basis row and column `i` of `jumps` and entry `i` of `dephasing` are the `i`-th kept state of
+`node`. This dressed model needs only the populations and the elementwise coherences, so a call costs one product
+per drive and O(n²) besides.
 
 `c_ops` adds general collapse operators, each an n×n matrix or an `Operator` `Qobj` on the `n` kept dressed states,
 dense, complex and not necessarily Hermitian, with its rate inside as in QuantumToolbox. Their dissipator adds to that
