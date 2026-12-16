@@ -368,10 +368,13 @@ Keywords
   products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
   `M` after its conversion to double precision. It applies `H(t)` and the local operators factor by factor along
   their axes, with BLAS or cuBLAS, or off the host with a kernel of its own for an axis of at most 32 levels. The
-  tables and the separable diagonal of `H₀` go into the pass that forms the output. A factor whose imaginary parts
-  are all at most `eps(Float64)^2` times its largest entry in magnitude is applied as real, its imaginary part
-  dropped, which halves the work of that kernel. This threshold is provisional. An operator stored as global
-  bands, and a `KronFreeOperator` in `c_ops`, it applies as `:reference` does. The dressed basis refuses `:fast`.
+  tables and the separable diagonal of `H₀` go into the pass that forms the output. In an operator as given (a
+  port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2` times the
+  largest entry of that operator in magnitude are dropped, and the operator is stored real. The sum `M†M` it forms is
+  stored real only when its imaginary parts are exactly zero. On the device, for an axis of at most 32 levels, a real
+  factor is applied with real arithmetic, about a quarter of the work of a complex one. Everywhere else it is applied
+  as a complex matrix with a zero imaginary part. An operator stored as global bands, and a `KronFreeOperator` in
+  `c_ops`, it applies as `:reference` does. The dressed basis refuses `:fast`.
 
 The coefficients `f_k(p, t)` must return a real value. A complex value with an imaginary part of exactly zero passes as
 its real part. Any other value throws an `ArgumentError` during the solve, naming the drive. Each drive port must be

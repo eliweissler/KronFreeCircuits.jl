@@ -125,13 +125,17 @@ struct _Plan{On}
 end
 _rowgeom(p::_Plan, a) = (prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]) * p.N)
 _colgeom(p::_Plan, a) = (p.N * prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]))
-# A factor is real when its imaginary parts are all at most eps(Float64)² max|G| (item 3, the threshold of the
-# `kernels` docstring). It is then stored as its real part on both paths, so the fiber kernel and BLAS apply the same
-# matrix. A factor exactly real in its type passes the test with zero imaginary parts.
+# Item 3. An operator as the caller gives it (a port, a term factor, a drive operator, a collapse operator M) is real
+# when its imaginary parts are all at most eps(Float64)² max|G|, the threshold of the `kernels` docstring, and is then
+# stored as its real part. A product formed here, K = Σ M†M of the operators as stored, is stored real only when every
+# imaginary part is exactly zero. A threshold on K would act on the square of the span of M, and drop imaginary parts
+# of K that carry the answer when one entry of M is far larger than the others. A real factor is stored as its real
+# part on both paths, so the fiber kernel and BLAS apply the same matrix.
 _isrealish(G) = maximum(z -> abs(imag(z)), G; init=0.0) <= eps(Float64)^2 * maximum(abs, G; init=0.0)
-function _prod(p::_Plan, src, dst, G, geom, α)
+_isreal_exact(G) = all(z -> iszero(imag(z)), G)
+function _prod(p::_Plan, src, dst, G, geom, α; exact=false)
     P, n, Q = geom
-    real = _isrealish(G)
+    real = exact ? _isreal_exact(G) : _isrealish(G)
     Gc = real ? Matrix{ComplexF64}(Base.real.(G)) : Matrix{ComplexF64}(G)
     left = P == 1 && !(p.fiber && n <= KronFreeCircuits._BARE_FIBER_MAX)
     return _Step(1, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
@@ -143,33 +147,33 @@ _other(k) = k == 2 ? 3 : 2
 
 # A term κ ⊗_a F_a applied to ρr, added to Z (through Z + Z†, so its adjoint serves as well). `fs` is [(a, F_a)],
 # axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel.
-function _term_steps(p::_Plan, fs, κ)
+function _term_steps(p::_Plan, fs, κ; exact=false)
     steps = []
     if p.fiber && all(((a, F),) -> p.dims[a] <= KronFreeCircuits._BARE_FIBER_MAX, fs)
         src = 0
         for (k, (a, F)) in enumerate(fs)
             dst = k == length(fs) ? 1 : (src == 2 ? 3 : 2)
-            push!(steps, _prod(p, src, dst, transpose(F), _rowgeom(p, a), k == length(fs) ? κ : 1))
+            push!(steps, _prod(p, src, dst, transpose(F), _rowgeom(p, a), k == length(fs) ? κ : 1; exact))
             src = dst
         end
     elseif length(fs) == 1 && fs[1][1] == 1
-        push!(steps, _prod(p, 0, 1, transpose(fs[1][2]), _rowgeom(p, 1), κ))
+        push!(steps, _prod(p, 0, 1, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
     elseif fs[1][1] != 1
         src = 0
         for (k, (a, F)) in enumerate(fs)
             dst = k == length(fs) ? 1 : (src == 2 ? 3 : 2)
-            push!(steps, _prod(p, src, dst, F', _colgeom(p, a), k == length(fs) ? conj(κ) : 1))
+            push!(steps, _prod(p, src, dst, F', _colgeom(p, a), k == length(fs) ? conj(κ) : 1; exact))
             src = dst
         end
     else                                          # (F_1 ⊗ R) ρr = (F_1 ⊗ I) [ρr (I ⊗ R†)]†
         src = 0
         for (a, F) in fs[2:end]
             dst = src == 2 ? 3 : 2
-            push!(steps, _prod(p, src, dst, F', _colgeom(p, a), 1))
+            push!(steps, _prod(p, src, dst, F', _colgeom(p, a), 1; exact))
             src = dst
         end
         push!(steps, _adj(p, src, _other(src)))
-        push!(steps, _prod(p, _other(src), 1, transpose(fs[1][2]), _rowgeom(p, 1), κ))
+        push!(steps, _prod(p, _other(src), 1, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
     end
     return steps
 end
@@ -230,6 +234,7 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
             Ra(a)[l, s] += r
             Da(a)[s, :] .-= r / 2; Da(a)[:, s] .-= r / 2
         else
+            _isrealish(M) && (M = complex.(real.(M)))           # M as stored, and K of it
             push!(dense, (a, M))
             Ks[a] = Ks[a] === nothing ? M' * M : Ks[a] + M' * M
         end
@@ -257,7 +262,7 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
         append!(noise, _local_steps(p, a, M))
     end
     for a in 1:na
-        Ks[a] === nothing || append!(noise, _term_steps(p, [(a, Ks[a])], -0.5))
+        Ks[a] === nothing || append!(noise, _term_steps(p, [(a, Ks[a])], -0.5; exact=true))
     end
     allsteps = [something(H0prog, []); (something(s, []) for s in drv)...; noise]
     S = isempty(allsteps) ? typeof(_adj(p, 2, 3)) : typeof(first(allsteps))

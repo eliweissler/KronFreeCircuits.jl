@@ -23,18 +23,19 @@ _fast_cops(sys, node, kw; ref=something(get(kw, :c_ops, nothing), ())) =
 _fast_rhs(H, Cs, ρ, Ω, t) = isempty(Ω) ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, t)
 # the size of the terms of one application and the tolerance, with the rounding of Ω t at large t
 _fast_size(H, Cs, Ω, ρ) = (norm(H) + sum(C -> norm(C)^2, Cs; init=0.0) + maximum(abs, Ω; init=0.0)) * norm(ρ)
-# Against the dense equation and :reference. A phase of size max|Ω| |t| is known to about eps max|Ω| |t|, and it enters
-# every term of size s once in D and once in D†. The dense oracle forms cis(Ω t) on its own. :reference adds the frame
-# term i (Ω_i − Ω_j) ρh from ρ, while :fast forms it with the diagonal of H0 as −i (r_i − r_j) ρr inside the phases.
-# So both comparisons carry that phase term and nothing looser.
+# Against the dense equation. A phase of size max|Ω| |t| is known to about eps max|Ω| |t|, and it enters every term of
+# size s once in D and once in D†. The dense oracle forms cis(Ω t) on its own, so the bound grows with t as the
+# oracle's own error does. :fast and :reference read the same phase vector and ρr, and the frame term of either is the
+# other's to a few eps of s at any t, so they are compared at 1e-12 s for every t.
 _fast_tol(s, Ω, t) = 1e-13 * s + 4eps() * maximum(abs, Ω; init=0.0) * abs(t) * s
 
-# One application in both frames at each t on each device. Against the dense equation, then :reference (`ref`), the
+# One application in both frames at each t on each device. `e` is the size of the energies as given when it exceeds
+# that of H, whose E₀ is taken off (2π Σ max|E| over the children for an offset of 1e6 GHz). Against the dense equation, then :reference (`ref`), the
 # output Hermitian to the bit with zero trace, the 7-argument call, and only the Hermitian part of a general input read.
 function _check_fast(sys, drives, node, kw; ts=(0.0, -2.1, 1e5), ons=_DEVICES, want=nothing, ref=true,
-                     Cs=_fast_cops(sys, node, kw))
+                     Cs=_fast_cops(sys, node, kw), frames=(:lab, :interaction), e=0.0)
     N = prod(materialized(sys, node).dims)
-    for on in ons, frame in (:lab, :interaction)
+    for on in ons, frame in frames
         Lr = ref ? first(drive_liouvillian(sys, drives, node; basis=:bare, frame, on, kw...)) : nothing
         Lf, fr = drive_liouvillian(sys, drives, node; basis=:bare, frame, on, kernels=:fast, kw...)
         parts = _fast_parts(Lf)
@@ -42,11 +43,11 @@ function _check_fast(sys, drives, node, kw; ts=(0.0, -2.1, 1e5), ons=_DEVICES, w
         Ω = frame === :lab ? Float64[] : fr.ω
         for t in ts
             ρ = _herm(N; seed=7); H = _dense_bare_H(sys, drives, node, t)
-            r = _fast_rhs(H, Cs, ρ, Ω, t); s = _fast_size(H, Cs, Ω, ρ); tol = _fast_tol(s, Ω, t)
+            r = _fast_rhs(H, Cs, ρ, Ω, t); s = _fast_size(H, Cs, Ω, ρ) + e * norm(ρ); tol = _fast_tol(s, Ω, t)
             v = on(vec(ρ)); W = reshape(Array(_rhs(Lf, v, t)), N, N)
             _FAST_WORST[] = max(_FAST_WORST[], norm(W - r) / s)
             @test norm(W - r) <= tol && W == W' && abs(tr(W)) <= 1e-13 * s
-            ref && @test norm(W - reshape(Array(_rhs(Lr, v, t)), N, N)) <= tol
+            ref && @test norm(W - reshape(Array(_rhs(Lr, v, t)), N, N)) <= 1e-12 * s
             w0 = _herm(N; seed=8); w7 = on(vec(w0)); Lf.data(w7, v, v, P0, t, 0.3, -0.7); W7 = reshape(Array(w7), N, N)
             @test W7 == W7' && norm(W7 - (0.3 * r - 0.7 * w0)) <= tol + 1e-13 * norm(w0)
             X = ρ + _antiherm(N, 0.3; seed=32)
@@ -121,11 +122,12 @@ end
 # ---- item 2, the products without the core mul!. Off the host a factor of n ≤ 32 levels is a fiber kernel and one of
 #      more levels a gemm, on the host every factor is a gemm (axis 1 from the left, the others from the right).
 
-# n = 32 and 33 on the first axis and in the middle, each against the dense equation on both devices. On the device
-# the adjoint pass of the gemm route is there exactly when a dense operator sits on an axis of more than 32 levels.
+# n = 32 and 33 on the first axis, in the middle and last (the device's right gemm with Q = 1), each against the
+# dense equation on both devices. On the device the adjoint pass of the gemm route is there exactly when a dense
+# operator sits on an axis of more than 32 levels.
 @testset "bare kernels=:fast: the fiber boundary at 32 levels" begin
     rng = MersenneTwister(41)
-    for ns in ([32, 3], [33, 3], [3, 33, 2])
+    for ns in ([32, 3], [33, 3], [3, 32, 2], [3, 33, 2], [3, 33])
         sys, nm, ch = _gnode(ns); node = sys.root.node; dr = [_gx(nm[1]) => F0, _gy(nm[end]) => _F2]
         big = findfirst(>(30), ns)
         kw = (; c_ops=Any[big => 0.05 * randn(rng, ComplexF64, ns[big], ns[big]), big => _E(ns[big], 2, 5, 0.3 - 0.1im),
@@ -152,21 +154,28 @@ end
     end
 end
 
-# ---- item 3. A factor whose imaginary parts are at most eps² max|M| is stored real, on both paths. Just under the
-#      threshold it is real and its tiny imaginary part is dropped, just over it stays complex. Both against the dense
-#      equation (with the operator as given), on both devices.
-@testset "bare kernels=:fast: real factors at the eps² threshold" begin
+# ---- item 3. An operator as given whose imaginary parts are at most eps² max|M| is stored real, on both paths. Just
+#      under the threshold it is real and its tiny imaginary part is dropped, just over it stays complex. K = M†M is
+#      formed from M as stored and is real exactly when its imaginary parts are all zero, so a real M gives a real K
+#      and a purely imaginary M (complex) a real K as well. Against the dense equation (with M as given), both devices.
+@testset "bare kernels=:fast: real factors at the eps² threshold, K exactly real" begin
     sys, nm, ch = _gnode([3, 4]); node = sys.root.node; dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
     A = clamp.(0.3 * randn(MersenneTwister(13), 4, 4), -0.8, 0.8); A[2, 3] = 0.9    # max|M| = 0.9 exactly
     th = eps(Float64)^2 * 0.9
-    for (δ, real) in ((0.5th, true), (th, true), (2th, false), (prevfloat(th), true), (nextfloat(th) * (1 + 1e-12), false))
+    cases = Any[(complex.(A, 0.0), true, true), (complex.(A, -0.0), true, true), (A, true, true), (im * A, false, true)]
+    for (δ, real) in ((5e-324, true), (0.5th, true), (th, true), (2th, false), (prevfloat(th), true), (nextfloat(th) * (1 + 1e-12), false))
         M = complex.(A); M[1, 4] += im * δ; M[4, 1] -= im * δ / 2
+        push!(cases, (M, real, real))
+    end
+    for (M, mreal, kreal) in cases
         kw = (; c_ops=Any[2 => M])
         _check_fast(sys, dr, node, kw; ts=(0.7,))
         for on in _DEVICES
             F = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
-            st = first(F.noise)                                         # the first product of M
-            @test isempty(st.Gr) == !real && iszero(imag(Array(st.G))) == real
+            st = first(F.noise); sk = last(F.noise)                     # the first product of M, the product of K
+            @test F.nK == 1 && sk.kind == 1
+            @test isempty(st.Gr) == !mreal && iszero(imag(Array(st.G))) == mreal
+            @test isempty(sk.Gr) == !kreal && iszero(imag(Array(sk.G))) == kreal
         end
     end
     # real and complex factors on one node: x real, y complex, and the complex dense operator on the same axis as a real one
@@ -212,6 +221,282 @@ end
     F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, kw...)).data.op
     @test eltype(F.ref.H0) <: Real && size(F.ref.yc) == (0, 0) && size(F.ref.cx) == (0, 0)
     _check_fast(sys, dr, node, kw; ts=(0.7, 1e5), want=(0, 0, ComplexF64))
+end
+
+# ---- the adversary's cases for items 2 and 3 (approach-c items 2 and 3 fix round). The first part runs in the default
+#      tier, the rest behind KRONFREE_SLOW_TESTS=1 further down.
+
+# A node of given children with terms [(coefficient, [(axis, port), ...]), ...] and extra ports per child. The suite's
+# `_gnode` has its terms fixed. `_adv_terms` are its terms, with a term on the single child of a one-child node.
+function _gnode_terms(ns, terms; seed=0, energies=nothing, extra=nothing)
+    names = [Symbol("m", k) for k in eachindex(ns)]
+    ch = map(eachindex(ns)) do k
+        g = energies === nothing ? _given(names[k], ns[k], seed + k) : _given(names[k], ns[k], seed + k; energies=energies[k])
+        extra === nothing ? g : GivenSystem(names[k]; energies=g.energies, operators=merge(Dict{Symbol,Any}(g.operators), extra[k]))
+    end
+    T = [Term(Coefficient(c), [Factor(names[a], Port(p, 0)) for (a, p) in fs]) for (c, fs) in terms]
+    return materialize(Node(ch; solver=Dense(), keep=lowest(prod(ns))), T, (;)), names, ch
+end
+function _adv_terms(ns; g=0.07)
+    terms = Any[(g * (1 + 0.3k), [(k, :x), (k + 1, :x)]) for k in 1:length(ns)-1]
+    length(ns) >= 3 && push!(terms, (0.5g, [(1, :y), (length(ns), :x)]))
+    length(ns) == 1 && push!(terms, (0.01, [(1, :num)]))
+    return terms
+end
+_zero_terms(ns) = Any[(0.0, [(k, :num)]) for k in eachindex(ns)]          # a node needs a term on every mode
+_drv(nm, hd) = Pair[(nm[a], Port(k, 0)) => f for ((a, k), f) in hd]       # drives as [(axis, port) => f]
+_on_axis(dims, a, M) = foldl(kron, reverse([b == a ? Matrix{ComplexF64}(M) : Matrix{ComplexF64}(I, dims[b], dims[b]) for b in eachindex(dims)]))
+_steps(F) = [s for prog in (F.H0, F.drives...) if prog !== nothing for s in prog]
+# Three rates on a long axis. The oracle takes one dense operator per rate, and a full matrix of 128 levels is 16256 of them.
+_few_rates(n) = (R = zeros(n, n); R[1, n] = 0.04; R[n, 1] = 0.01; R[2, 3] = 0.03; R)
+
+# GAP 1, the sizes the suite does not otherwise reach. One child of 1, 2 and 64 levels (the whole node one product),
+# a 34-level axis in the middle of five, two children above 32. The other arrangements are in the slow tier.
+function _gap1(ns)
+    sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); n = length(ns); big = argmax(ns); rng = MersenneTwister(sum(ns))
+    dr = _drv(nm, Any[(1, :x) => F0, (n, :y) => _F2])
+    cl = Any[big => 0.05 * randn(rng, ComplexF64, ns[big], ns[big]), big => 0.05 * randn(rng, ns[big], ns[big]),
+             big => Matrix(Diagonal(0.2 .* randn(rng, ComplexF64, ns[big])))]
+    J = ns[1] <= 8 ? _randR(ns[1], 11) : _few_rates(ns[1])
+    kw = (; c_ops=prod(ns) > 600 ? cl[1:1] : cl, jumps=[1 => J], dephasing=[n => _randg(ns[n], 21)])
+    prod(ns) <= 100 && _check_fast(sys, dr, sys.root.node, (;); ts=(0.7,))
+    _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,))
+end
+@testset "bare kernels=:fast: child sizes and arrangements (GAP 1)" begin
+    for ns in ([1], [2], [64], [2, 2, 34, 2, 2], [33, 34])
+        _gap1(ns)
+    end
+end
+
+# GAP 2, terms of one to five factors, a drive on every child, two drives on one port and a diagonal port as a drive
+@testset "bare kernels=:fast: terms of one to five factors and many drives (GAP 2)" begin
+    ns = [4, 3, 2, 3, 2]; n = length(ns); rng = MersenneTwister(sum(ns))
+    terms = _adv_terms(ns)
+    push!(terms, (0.021, [(n, :y)]), (0.013, [(1, :num)]), (0.017, [(1, :y), (2, :x), (n, :y)]), (0.019, [(2, :y), (3, :y)]),
+          (0.011, [(1, :x), (2, :y), (3, :x), (4, :y)]), (0.009, [(2, :x), (3, :y), (5, :y)]), (0.007, [(1, :y), (2, :y), (3, :y), (4, :y), (5, :y)]))
+    sys, nm, ch = _gnode_terms(ns, terms)
+    hd = Any[(a, isodd(a) ? :x : :y) => (a == 1 ? F0 : a == 2 ? _F2 : (p, t) -> 0.02 * cos(0.3t + 1)) for a in 1:n]
+    push!(hd, (1, :x) => (p, t) -> 0.02 * cos(0.3t + 1), (n, :num) => _F2)
+    kw = (; c_ops=Any[a => 0.2 * randn(rng, ComplexF64, ns[a], ns[a]) for a in 1:n], jumps=[2 => _randR(ns[2], 12)], dephasing=[n => _randg(ns[n], 22)])
+    _check_fast(sys, _drv(nm, hd), sys.root.node, (;); ts=(0.7, 1e5))
+    _check_fast(sys, _drv(nm, hd), sys.root.node, kw; ts=(0.7,))
+end
+
+# GAP 3. A port of a child (in a coupling term with a real and a complex partner, alone, and as a drive) at 4 and at
+# 34 levels is stored real when its imaginary parts are at most eps² times its largest entry. Imaginary parts of 1e-33
+# beside entries of order one (the charge operators of the CZ packet) are dropped, 1e-20 are kept.
+@testset "bare kernels=:fast: real ports at the threshold, 4 and 34 levels (GAP 3)" begin
+    th = eps(Float64)^2
+    for n in (4, 34)
+        rng = MersenneTwister(900 + n); S = randn(rng, n, n); S = (S + S') / 2; S ./= maximum(abs, S)
+        K = randn(rng, n, n); K = (K - K') / 2; K ./= maximum(abs, K)
+        pair(δ) = (X = zeros(ComplexF64, n, n); X[1, n] = im * δ; X[n, 1] = -im * δ; X)
+        for (G, wantreal) in ((complex.(S), true), (complex.(S, -0.0), true), (S + pair(5e-324), true), (S + pair(th), true),
+                              (S + pair(4th), false), (S + 1e-33im * K, true), (S + 1e-20im * K, false), (im * K, false))
+            terms = Any[(0.07, [(1, :x), (2, :v)]), (0.05, [(1, :y), (2, :v)]), (0.03, [(2, :v)])]
+            sys, nm, ch = _gnode_terms([3, n], terms; extra=[Dict{Symbol,Any}(), Dict{Symbol,Any}(:v => G)])
+            dr = _drv(nm, Any[(2, :v) => F0, (1, :y) => _F2])
+            _check_fast(sys, dr, sys.root.node, (;); ts=(0.7,))
+            for on in _DEVICES
+                st = [s for s in _steps(first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast)).data.op) if s.kind == 1 && s.n == n]
+                @test !isempty(st) && all(s -> !isempty(s.Gr) == wantreal, st)
+                @test all(s -> isempty(s.Gr) || iszero(imag(Array(s.G))), st)
+            end
+        end
+    end
+end
+
+# The adversary's BREAK 1. A threshold of eps² on K = M†M dropped the imaginary parts of K for a collapse operator
+# M = c|1⟩⟨1| + B with c ≥ 3e15. K is now real only when exactly real. With H = 0 and a state with no weight on level 1
+# the exact answer is that of B alone, of size one, and so for a port c|1⟩⟨1| + iK'. 3 and 34 levels, c = 1e16 and
+# 1e25, both devices. From c ≈ 1e31 the imaginary parts fall under the threshold on M itself, as documented.
+@testset "bare kernels=:fast: imaginary parts beside a much larger entry are kept (BREAK 1)" begin
+    for n in (3, 34), c in (1e16, 1e25), on in _DEVICES
+        sys, nm, ch = _gnode_terms([2, n], _zero_terms([2, n]); energies=[zeros(2), zeros(n)])
+        dims = [2, n]; N = 2n; P = _on_axis(dims, 2, Diagonal([0.0; ones(n - 1)]))
+        ρ = P * _herm(N; seed=7) * P; ρ = (ρ + ρ') / 2
+        B = zeros(ComplexF64, n, n); B[2:end, 2:end] .= 0.3 .* randn(MersenneTwister(77), ComplexF64, n - 1, n - 1)
+        M = copy(B); M[1, 1] = c; LB = _on_axis(dims, 2, B)
+        exact = LB * ρ * LB' - (LB' * LB * ρ + ρ * LB' * LB) / 2
+        for kern in (:fast, :reference)
+            L = first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=kern, c_ops=Any[2 => M]))
+            @test norm(reshape(Array(_rhs(L, on(vec(ρ)), 0.3)), N, N) - exact) <= 1e-13 * norm(exact)
+        end
+        Kp = zeros(n, n); Kp[2:end, 2:end] .= randn(MersenneTwister(5), n - 1, n - 1); Kp = (Kp - Kp') / 2
+        F = Matrix{ComplexF64}(im * Kp); F[1, 1] = c
+        sysp, nmp, _ = _gnode_terms([2, n], _zero_terms([2, n]); energies=[zeros(2), zeros(n)], extra=[Dict{Symbol,Any}(), Dict{Symbol,Any}(:big => F)])
+        Hd = 2π * 0.05 * _on_axis(dims, 2, im * Kp); exactp = -im * (Hd * ρ - ρ * Hd)
+        for kern in (:fast, :reference)
+            L = first(drive_liouvillian(sysp, Pair[(nmp[2], Port(:big, 0)) => (p, t) -> 0.05]; basis=:bare, frame=:lab, on, kernels=kern))
+            @test norm(reshape(Array(_rhs(L, on(vec(ρ)), 0.3)), N, N) - exactp) <= 1e-13 * norm(exactp)
+        end
+    end
+end
+
+# GAP 4, energies at the extremes in the fused out pass. No dispersion, gaps of 200 GHz, an offset of 1e6 GHz, gaps of
+# 1e-9 GHz, a negative large time, and H = 0, which must give exactly zero in both kernels. With the offset both kernels
+# form H0 − E₀ from energies of 1e6 and differ from the dense oracle by a few eps of those (2e-11 of the size of H,
+# the same at every t), so the size of the terms counts the energies as given, as the adversary's oracle did.
+@testset "bare kernels=:fast: energies at the extremes (GAP 4)" begin
+    rng = MersenneTwister(404)
+    noise = (; c_ops=Any[1 => 0.3 * randn(rng, ComplexF64, 3, 3), 2 => _E(4, 1, 3, 0.4 - 0.2im), 2 => Matrix(Diagonal(randn(rng, ComplexF64, 4))),
+                         3 => _E(2, 1, 2, 0.35im)], jumps=[2 => _randR(4, 2)], dephasing=[1 => [0.01, 0.0, 0.02]])
+    for en in ([[1.0, 1.0, 1.0], [2.0, 2.0, 2.0, 2.0], [-3.0, -3.0]], [[-400.0, -200.0, 5.0], [-100.0, 100.5, 300.0, 499.0], [-50.0, 150.0]],
+               [[1e6, 1e6 + 1.0, 1e6 + 2.5], [1e6, 1e6 + 0.7, 1e6 + 1.9, 1e6 + 3.0], [1e6, 1e6 + 4.0]],
+               [[0.0, 1e-9, 2e-9], [5.0, 5.0 + 1e-9, 5.0 + 3e-9, 5.0 + 4e-9], [0.0, 1e-9]])
+        sys, nm, ch = _gnode_terms([3, 4, 2], _adv_terms([3, 4, 2]); energies=en)
+        e = 2π * sum(x -> maximum(abs, x), en)
+        _check_fast(sys, _drv(nm, Any[(1, :x) => F0, (2, :y) => _F2]), sys.root.node, noise; ts=(0.0, 0.7, 3.3e6, -4.4e5), e)
+        _check_fast(sys, Pair[], sys.root.node, (;); ts=(0.7, 3.3e6), e)
+    end
+    sys, nm, ch = _gnode_terms([3, 4], _zero_terms([3, 4]); energies=[zeros(3), zeros(4)])
+    for on in _DEVICES, frame in (:lab, :interaction), hd in (Any[], Any[(1, :x) => (p, t) -> 0.0]), kern in (:fast, :reference)
+        L = first(drive_liouvillian(sys, _drv(nm, hd); basis=:bare, frame, on, kernels=kern))
+        @test all(iszero, Array(_rhs(L, on(vec(_herm(12; seed=7))), 1e5)))
+    end
+end
+
+# GAP 7, one object across calls. Each drive on, off and on again, so the scratch of the terms is written or left from
+# call to call, with H0 coupled or not, beside nothing, a table, or a KronFreeOperator and a local operator. Then the
+# copies, the out-of-place update and two objects in turn on a node with a 34-level child. The node [3, 4] is slow.
+@testset "bare kernels=:fast: one object across calls (GAP 7)" begin
+    f1 = (p, t) -> t < 1 ? 0.05 : 0.0; f2 = (p, t) -> t > 2 ? 0.04 : 0.0
+    for ns in (_SLOW_FAST ? ([3, 4], [3, 34]) : ([3, 34],)), terms in (_adv_terms(ns), Any[(0.01, [(1, :num)]), (0.0, [(2, :num)])])
+        sys, nm, ch = _gnode_terms(ns, terms); node = sys.root.node; N = prod(ns); dr = _drv(nm, Any[(1, :x) => f1, (2, :y) => f2])
+        for kw in ((;), (; jumps=[2 => _randR(ns[2], 1)]), (; c_ops=Any[port_operator(sys, (nm[2], Port(:y, 0))), 1 => _seeded_cop(ns[1], 1; s=0.3)]))
+            Cs = _fast_cops(sys, node, kw)
+            for on in _DEVICES, frame in (:lab, :interaction)
+                Lf, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...)
+                Ω = frame === :lab ? Float64[] : fr.ω
+                for (k, t) in enumerate((0.5, 1.5, 2.5, 1.5, 0.5, 2.5, 1.5))
+                    ρ = _herm(N; seed=10 + k); H = _dense_bare_H(sys, dr, node, t)
+                    r = _fast_rhs(H, Cs, ρ, Ω, t); s = _fast_size(H, Cs, Ω, ρ)
+                    W = reshape(Array(_rhs(Lf, on(vec(ρ)), t)), N, N)
+                    @test norm(W - r) <= _fast_tol(s, Ω, t) && W == W'
+                end
+            end
+        end
+    end
+    SMO = QuantumToolbox.SciMLOperators
+    ns = [3, 34]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); node = sys.root.node; N = prod(ns)
+    dr = _drv(nm, Any[(1, :x) => (p, t) -> p[1] * cos(p[2] * t), (2, :y) => (p, t) -> p[1] * 0.4 * sin(t) + 0.01])
+    kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3), 1 => Matrix(Diagonal([0.1, 0.2im, 0.3 - 0.1im])), port_operator(sys, (nm[2], Port(:x, 0)))],
+          jumps=[1 => _randR(3, 1)], dephasing=[2 => _randg(34, 2)])
+    Cs = _fast_cops(sys, node, kw)
+    for on in _DEVICES, frame in (:lab, :interaction)
+        mk() = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...)
+        Lf, fr = mk(); Lg = first(mk()); Ω = frame === :lab ? Float64[] : fr.ω
+        function right(w, ρ, t, p)
+            H = _dense_H(sys, dr, node, t, p); s = _fast_size(H, Cs, Ω, ρ)
+            return norm(Array(w) - vec(_fast_rhs(H, Cs, ρ, Ω, t))) <= _fast_tol(s, Ω, t)
+        end
+        p = [0.05, 1.3]; q = [0.2, 0.4]; ρ = _herm(N; seed=7); ρ2 = _herm(N; seed=8); v = on(vec(ρ)); v2 = on(vec(ρ2)); w = similar(v)
+        wf = Array(_apply_once(Lf, v, 0.7; p)); @test right(wf, ρ, 0.7, p)
+        L2 = deepcopy(Lf); @test Array(_apply_once(L2, v, 0.7; p)) == wf
+        w2 = Array(_apply_once(L2, v2, 5.0; p=q)); @test right(w2, ρ2, 5.0, q)
+        @test Array(mul!(w, Lf.data, v)) == wf                               # the original kept its (p, t)
+        Lu = SMO.update_coefficients(Lf.data, v, q, 4.0); wu = Array(mul!(similar(v), Lu, v2)); @test right(wu, ρ2, 4.0, q)
+        @test Array(mul!(w, Lf.data, v)) == wf && Array(mul!(similar(v), Lu, v2)) == wu
+        aG = Array(_apply_once(Lg, v2, -2.1; p=q)); @test right(aG, ρ2, -2.1, q)
+        @test all(k -> (isodd(k) ? Array(_apply_once(Lf, v, 0.7; p)) == wf : Array(_apply_once(Lg, v2, -2.1; p=q)) == aG), 1:5)
+        X = randn(MersenneTwister(1), ComplexF64, N, N)
+        @test all(iszero, Array(_apply_once(Lf, on(vec((X - X') / 2)), 0.7; p)))   # an anti-Hermitian input gives zero
+    end
+end
+
+# GAP 8, what a drive coefficient may return. Real numbers of any type and complex ones with a zero imaginary part are
+# taken, anything else is refused with the message of :reference, a NaN poisons that call and not the next, and the
+# type may change from call to call.
+@testset "bare kernels=:fast: the values of a drive coefficient (GAP 8)" begin
+    ns = [3, 34]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); node = sys.root.node; N = prod(ns); ρ = _herm(N; seed=7)
+    kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)], jumps=[1 => _randR(3, 1)]); Cs = _fast_cops(sys, node, kw)
+    oracle(x, t) = (H = _dense_bare_H(sys, _drv(nm, Any[(1, :x) => (p, t) -> x, (2, :y) => _F2]), node, t);
+                    (vec(_fast_rhs(H, Cs, ρ, Float64[], t)), 1e-13 * _fast_size(H, Cs, Float64[], ρ)))
+    box = Ref{Any}(0.0); f = (p, t) -> box[]
+    build(on, kern) = first(drive_liouvillian(sys, _drv(nm, Any[(1, :x) => f, (2, :y) => _F2]); basis=:bare, frame=:lab, on, kernels=kern, kw...))
+    msg(g) = try g(); "ACCEPTED" catch e; String(first(split(sprint(showerror, e), '\n'))) end
+    for on in _DEVICES
+        v = on(vec(ρ)); Lf = build(on, :fast); Lr = build(on, :reference)
+        for x in (2, true, false, 0.25f0, big(0.3), 1 // 8, 0.3 + 0.0im, complex(0.3, -0.0), -0.0, 5e-324, 1e6, π)
+            box[] = x; r, tol = oracle(Float64(real(x)), 0.7)
+            @test norm(Array(_rhs(Lf, v, 0.7)) - r) <= tol
+        end
+        for x in (0.3 + 0.1im, "x", nothing, [0.1], missing)
+            box[] = x; mf = msg(() -> _rhs(Lf, v, 0.7)); mr = msg(() -> _rhs(Lr, v, 0.7))
+            @test mf == mr && startswith(mf, "ArgumentError: the coefficient of drive 1")
+        end
+        r, tol = oracle(0.05, 1.5)
+        for x in (NaN, Inf)
+            box[] = x
+            @test any(!isfinite, Array(_rhs(Lf, v, 0.7))) && any(!isfinite, Array(_rhs(Lr, v, 0.7)))
+            box[] = 0.05
+            @test norm(Array(_rhs(Lf, v, 1.5)) - r) <= tol                    # the next call is clean
+        end
+        for x in (1, 0.25f0, complex(0.125, 0.0), big(0.5), 1)
+            box[] = x; r2, tol2 = oracle(Float64(real(x)), 0.7)
+            @test norm(Array(_rhs(Lf, v, 0.7)) - r2) <= tol2
+        end
+    end
+end
+
+# GAP 9, views, other element types and wrong shapes. A view, a reshaped or a strided vector, a real or a
+# single-precision input give the bits of the plain call on the same values. A matrix, a block of two columns and a
+# wrong length are refused with the message of :reference, and the object still gives the bits it gave before.
+@testset "bare kernels=:fast: views, element types and wrong shapes (GAP 9)" begin
+    ns = [3, 34]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); N = prod(ns); ρ = _herm(N; seed=7); dr = _drv(nm, Any[(1, :x) => F0, (2, :y) => _F2])
+    kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)], jumps=[1 => _randR(3, 1)])
+    msg(g) = try g(); "ACCEPTED" catch e; String(first(split(sprint(showerror, e), '\n'))) end
+    for on in _DEVICES
+        Lf = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)); Lr = first(drive_liouvillian(sys, dr; basis=:bare, on, kw...))
+        v = on(vec(ρ)); wf = Array(_rhs(Lf, v, 0.7)); plain(x) = Array(_rhs(Lf, on(ComplexF64.(x)), 0.7))
+        call(L, x, w) = (L.data(w, x, x, P0, 0.7); Array(w))
+        big2 = on(vcat(zeros(ComplexF64, 5), vec(ρ), zeros(ComplexF64, 7)))
+        @test call(Lf, view(big2, 6:5+N^2), similar(v)) == wf
+        @test call(Lf, v, view(on(zeros(ComplexF64, N^2 + 9)), 3:2+N^2)) == wf
+        @test call(Lf, reshape(view(on(hcat(ρ, ρ)), :, 1:N), N^2), similar(v)) == wf
+        @test call(Lf, view(on(vec(permutedims(hcat(vec(ρ), vec(ρ))))), 1:2:2N^2), similar(v)) == wf
+        @test call(Lf, on(real(vec(ρ))), similar(v)) == plain(real(vec(ρ)))
+        @test call(Lf, on(ComplexF32.(vec(ρ))), similar(v)) == plain(ComplexF32.(vec(ρ)))
+        @test norm(call(Lf, v, on(zeros(ComplexF32, N^2))) - wf) <= 1e-6 * norm(wf)
+        bad = Any[(() -> on(Matrix(ρ)), () -> on(zeros(ComplexF64, N, N))), (() -> on(hcat(vec(ρ), vec(ρ))), () -> on(zeros(ComplexF64, N^2, 2))),
+                  (() -> on(vec(ρ)[1:end-1]), () -> similar(v)), (() -> v, () -> on(zeros(ComplexF64, N^2 - 1)))]
+        for (mkv, mkw) in bad
+            mf = msg(() -> call(Lf, mkv(), mkw())); mr = msg(() -> call(Lr, mkv(), mkw()))
+            @test startswith(mf, "DimensionMismatch") && mf == mr
+        end
+        @test Array(_rhs(Lf, v, 0.7)) == wf
+    end
+end
+
+# GAP 10, the `on` keyword. :fast refuses and accepts what :reference does, with the same message.
+@testset "bare kernels=:fast: the on keyword (GAP 10)" begin
+    sys, nm, ch = _gnode_terms([3, 34], _adv_terms([3, 34])); dr = _drv(nm, Any[(1, :x) => F0]); kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)])
+    ons = Any[Matrix, Vector, Array{ComplexF64}, Array{Float32}, :gpu, "CuArray", nothing, AbstractArray, SparseMatrixCSC]
+    CuArray in _DEVICES && push!(ons, CuMatrix)
+    for on in ons
+        mf = _fast_msg(() -> drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...))
+        mr = _fast_msg(() -> drive_liouvillian(sys, dr; basis=:bare, on, kw...))
+        @test mf == mr && occursin("on must be", mf)
+    end
+    if CuArray in _DEVICES
+        v = CuArray(vec(_herm(102; seed=7)))
+        w = Array(_rhs(first(drive_liouvillian(sys, dr; basis=:bare, on=CuArray, kernels=:fast, kw...)), v, 0.7))
+        @test Array(_rhs(first(drive_liouvillian(sys, dr; basis=:bare, on=CUDA.CuArray{T,N,CUDA.DeviceMemory} where {T,N}, kernels=:fast, kw...)), v, 0.7)) == w
+    end
+end
+
+# GAP 12, a child of 128 levels on the device, where cuBLAS takes the Gauss form in every product. One case here, the
+# rest in the slow tier.
+function _gap12(ns; noise=true)
+    sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); n = length(ns); a = argmax(ns); rng = MersenneTwister(128 + n)
+    dr = _drv(nm, Any[(a, :y) => F0, (n, :x) => _F2])
+    kw = (; c_ops=Any[a => 0.05 * randn(rng, ComplexF64, 128, 128), a => 0.05 * _lower(128)], jumps=[a => _few_rates(128)],
+          dephasing=[1 => _randg(ns[1], 2)])
+    _check_fast(sys, dr, sys.root.node, (;); ts=(0.7,), ons=(CuArray,))
+    noise && _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,), ons=(CuArray,), frames=(:interaction,))
+end
+@testset "bare kernels=:fast: a child of 128 levels on the device (GAP 12)" begin
+    CuArray in _DEVICES && _gap12([2, 128, 2])
 end
 
 # The diagonal route has no cancellation. For M = 1e4·1 + a small diagonal the dissipator is of size 1e-2 among terms
@@ -565,5 +850,110 @@ end
 end
 
 end # _SLOW_FAST
+
+# ---- the adversary's cases for items 2 and 3 that cost more, behind KRONFREE_SLOW_TESTS=1
+if _SLOW_FAST
+
+@testset "bare kernels=:fast: more child sizes and arrangements (GAP 1)" begin
+    for ns in ([3, 64], [64, 3], [2, 64, 2], [50, 2, 1, 3])
+        _gap1(ns)
+    end
+end
+
+@testset "bare kernels=:fast: more children of 128 levels on the device (GAP 12)" begin
+    if CuArray in _DEVICES
+        _gap12([128]; noise=true); _gap12([128, 2]; noise=false); _gap12([2, 128]; noise=false)
+    end
+end
+
+# GAP 5, the jump kernel and the damping tables axis by axis. Rates on the first, a middle and the last axis alone
+# among four, a single rate, dephasing alone, tables of zeros, complex damping with user tables on one child, rates on
+# axes 1, 3 and 5 of five, a full rate matrix on a 40-level axis first and in the middle, and one kind of noise alone
+# on an uncoupled node (nothing writes the scratch of the terms).
+@testset "bare kernels=:fast: the jump kernel and the damping tables axis by axis (GAP 5)" begin
+    ns = [3, 4, 2, 3]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); dr = _drv(nm, Any[(1, :x) => F0, (3, :y) => _F2])
+    Dph(n, s) = Matrix(Diagonal(randn(MersenneTwister(s), ComplexF64, n))); full(n, s) = _randR(n, s; s=0.2)
+    single(n, l, s, r) = (R = zeros(n, n); R[l, s] = r; R)
+    for kw in ((; jumps=[1 => full(3, 1)]), (; jumps=[2 => full(4, 2)]), (; jumps=[4 => full(3, 3)]), (; jumps=[1 => single(3, 3, 1, 0.7)]),
+               (; jumps=[3 => single(2, 1, 2, 0.7)]), (; jumps=[4 => single(3, 1, 3, 0.7)]), (; dephasing=[2 => _randg(4, 2)]),
+               (; jumps=[1 => zeros(3, 3), 3 => zeros(2, 2)], dephasing=[2 => zeros(4), 4 => zeros(3)]),
+               (; c_ops=Any[2 => Dph(4, 1)], jumps=[2 => full(4, 5)], dephasing=[2 => _randg(4, 6)]),
+               (; c_ops=Any[a => Dph(ns[a], a) for a in 1:4], jumps=[a => full(ns[a], a) for a in 1:4]))
+        _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,))
+    end
+    sys, nm, ch = _gnode_terms([2, 3, 2, 3, 2], _adv_terms([2, 3, 2, 3, 2]))
+    _check_fast(sys, _drv(nm, Any[(2, :x) => F0, (5, :y) => _F2]), sys.root.node,
+                (; jumps=[1 => _randR(2, 1), 3 => _randR(2, 3), 5 => _randR(2, 5)], dephasing=[2 => _randg(3, 2), 4 => _randg(3, 4)]))
+    for ns in ([40, 3], [2, 40, 2])
+        sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); a = findfirst(==(40), ns)
+        _check_fast(sys, _drv(nm, Any[(1, :x) => F0]), sys.root.node,
+                    (; jumps=[a => _randR(40, 4)], dephasing=[a => _randg(40, 4)], c_ops=Any[a => Matrix(Diagonal(cis.(0.1 .* (1:40))))]); ts=(0.7,))
+    end
+    sys, nm, ch = _gnode_terms([3, 4], _zero_terms([3, 4]))
+    for (kw, hd) in (((;), Any[]), ((;), Any[(1, :x) => (p, t) -> 0.0]), ((; jumps=[2 => _randR(4, 3)]), Any[]), ((; dephasing=[1 => _randg(3, 1)]), Any[]),
+                     ((; c_ops=Any[2 => Matrix(Diagonal(cis.([0.1, 0.7, 2.0, -1.0])))]), Any[]), ((; c_ops=Any[1 => _E(3, 1, 3, 0.4im)]), Any[]),
+                     ((; c_ops=Any[port_operator(sys, (nm[2], Port(:y, 0)))]), Any[]), ((; c_ops=Any[1 => 0.3 * randn(MersenneTwister(1), ComplexF64, 3, 3)]), Any[]))
+        _check_fast(sys, _drv(nm, hd), sys.root.node, kw; ts=(0.0, 0.7, 1e5))
+    end
+end
+
+# GAP 6, raw axes. Two raw periodic grids alone (H0 has too many offsets for bands, so it gets a fast program on raw
+# axes while its ports stay global bands), a raw axis of 34 and of 64 points beside node children, a raw axis in the
+# middle of two node children, and a 34-level node child beside a raw axis.
+@testset "bare kernels=:fast: raw axes of 34 to 64 points (GAP 6)" begin
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
+    sys = materialize(Node([:phi_1 => PeriodicGrid(34), :phi_2 => PeriodicGrid(9)]; solver=Dense(), keep=lowest(10)), spec2, θ2)
+    dr = Pair[_n(1) => F0, _n(2) => _F2]
+    F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast)).data.op
+    @test operator(sys, sys.root.node).bands === nothing && F.H0 !== nothing && all(isnothing, F.drives) && length(F.r) == 34 * 9
+    _check_fast(sys, dr, sys.root.node, (;); ts=(0.7, 1e5))
+    _check_fast(sys, dr, sys.root.node, (; c_ops=Any[port_operator(sys, _n(1)), (port_operator(sys, _n(2)), 0.3im)]); ts=(0.7,))
+    leaf(i, keep; b=ChargeBasis(8)) = Node([Symbol("phi_$i") => b]; solver=Dense(), keep, ports=[_n(i)])
+    lb = Node([:phi_1 => PeriodicGrid(16)]; solver=Dense(), keep=lowest(3), ports=[_n(1)])
+    for (root, spec, θ, nodeaxes) in (
+            (Node([lb, :phi_2 => PeriodicGrid(64)]; solver=Dense(), keep=lowest(10)), spec2, θ2, [1]),
+            (Node([leaf(1, lowest(3)), :phi_2 => PeriodicGrid(34), leaf(3, lowest(2))]; solver=Dense(), keep=lowest(20)), spec3, θ3, [1, 3]),
+            (Node([leaf(1, lowest(34); b=ChargeBasis(20)), :phi_2 => ChargeBasis(3)]; solver=Dense(), keep=lowest(12)), spec2, θ2, [1]))
+        sys = materialize(root, spec, θ); dims = collect(Int, materialized(sys, sys.root.node).dims); rng = MersenneTwister(2)
+        raw = first(setdiff(eachindex(dims), nodeaxes)); a = first(nodeaxes)
+        dr = Pair[_n(i) => (i == 1 ? F0 : i == 2 ? _F2 : (p, t) -> 0.02 * cos(0.3t + 1)) for i in eachindex(dims)]
+        F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast)).data.op
+        @test F.H0 !== nothing && F.drives[raw] === nothing && all(b -> F.drives[b] !== nothing, nodeaxes)
+        kw = (; c_ops=Any[a => 0.3 * randn(rng, ComplexF64, dims[a], dims[a]), a => 0.3 * randn(rng, dims[a], dims[a]), port_operator(sys, _n(raw)),
+                          (port_operator(sys, _n(a)), 0.2 - 0.1im)], jumps=[b => _randR(dims[b], b) for b in nodeaxes], dephasing=[a => _randg(dims[a], 3)])
+        _check_fast(sys, dr, sys.root.node, (;); ts=(0.7, 1e5))
+        _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,))
+    end
+end
+
+# GAP 11, a constant drive over a gate length of 20 ns against the exact propagator exp(L T) of a Liouvillian built
+# here, in both frames, the solve restarted from its middle state, and the same over 0.2 ns with one child of 34 levels
+# on the host and on the device.
+@testset "bare kernels=:fast: a gate-length solve against the exact propagator (GAP 11)" begin
+    solve(L, ρ0, tl) = mesolve(L, ρ0, tl; reltol=1e-12, abstol=1e-14, progress_bar=Val(false))
+    few(n) = (R = zeros(n, n); R[1, 2] = 0.05; R[2, 3] = 0.03; R[n, 1] = 0.01; R[n, n-1] = 0.02; R)
+    for (ns, T, ons, tol) in (([3, 4], 20.0, (Array,), 1e-9), ([34], 0.2, _DEVICES, 1e-8))
+        sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); node = sys.root.node; N = prod(ns); rng = MersenneTwister(71); a = argmax(ns); n = length(ns)
+        dr = _drv(nm, Any[(1, :x) => (p, t) -> 0.05, (n, :y) => (p, t) -> -0.02])
+        g = zeros(ns[1]); g[1] = 0.01; g[2] = 0.02; g[end] = 0.03
+        kw = (; c_ops=Any[a => 0.1 * randn(rng, ComplexF64, ns[a], ns[a]), a => 0.05 * _lower(ns[a])], jumps=[n => few(ns[n])], dephasing=[1 => g])
+        Ld = _superH(_dense_bare_H(sys, dr, node, 0.0)) + sum(_superD, _fast_cops(sys, node, kw))
+        ρ0 = _herm(N; seed=5); U = exp(Matrix(Ld) * (T / 2))
+        half = reshape(U * vec(ρ0), N, N); exact = reshape(U * vec(half), N, N)
+        @test norm(exact - ρ0) > 0.05
+        for on in ons, frame in (on === Array ? (:lab, :interaction) : (:interaction,))
+            L, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...)
+            sol = solve(L, Qobj(on(ρ0); dims=N), [0.0, T / 2, T])
+            @test norm(Array(to_lab(fr, sol.states[end], T).data) - exact) <= tol && norm(Array(to_lab(fr, sol.states[2], T / 2).data) - half) <= tol
+            S = Array(sol.states[end].data); @test S == S' && abs(tr(S) - 1) <= 1e-12
+            on === Array || continue
+            sol2 = solve(L, sol.states[2], [T / 2, T])
+            @test norm(Array(sol2.states[end].data) - Array(sol.states[end].data)) <= 1e-10
+        end
+    end
+end
+
+end
 
 println("kernels=:fast against the dense equation, the largest ‖fast − dense‖ / (size of the terms) seen: ", _FAST_WORST[])
