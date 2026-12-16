@@ -16,31 +16,103 @@
 #   either.
 
 """
-    Frame(ω, density=false)
+    Frame(ω, density=false, basis=nothing)
 
 The frame a [`drive_hamiltonian`](@ref) or [`drive_liouvillian`](@ref) is written in. `ω === nothing` is the lab
 frame, else `ω` holds the angular frequencies Ω (rad/ns, one per basis state) of the interaction picture,
 `ψ_I(t) = e^{iΩt} ψ_lab(t)`. With `density = true` the states are density matrices, `ρ_I(t) = e^{iΩt} ρ_lab(t) e^{−iΩt}`,
-and [`to_lab`](@ref) rotates both sides.
+and [`to_lab`](@ref) rotates both sides. `basis` is the basis of the object the frame came with, `:bare` or `:dressed`
+as `drive_hamiltonian` and `drive_liouvillian` fill it in, or `nothing` for a frame built by hand, and a bare frame
+shows a reminder that a state bound for the dressed basis goes through `to_lab` first and [`to_dressed`](@ref) after.
 """
 struct Frame
     ω::Union{Nothing,Vector{Float64}}
     density::Bool
+    basis::Union{Nothing,Symbol}
+    function Frame(ω, density::Bool, basis::Union{Nothing,Symbol})
+        basis === nothing || basis === :bare || basis === :dressed ||
+            throw(ArgumentError("a frame's basis is :bare, :dressed or nothing, got $(repr(basis))"))
+        return new(ω, density, basis)
+    end
 end
 Frame(ω) = Frame(ω, false)
+Frame(ω, density::Bool) = Frame(ω, density, nothing)
+
+Base.:(==)(a::Frame, b::Frame) = a.ω == b.ω && a.density == b.density && a.basis === b.basis
+Base.hash(f::Frame, h::UInt) = hash((f.ω, f.density, f.basis), hash(Frame, h))
+Base.copy(f::Frame) = Frame(f.ω === nothing ? nothing : copy(f.ω), f.density, f.basis)
+
+function Base.show(io::IO, f::Frame)
+    print(io, "Frame(", f.ω === nothing ? "lab" : "interaction, $(length(f.ω)) states", ", ",
+          f.density ? "density" : "ket", ", basis ", f.basis === nothing ? "unknown" : f.basis, ")")
+end
+function Base.show(io::IO, ::MIME"text/plain", f::Frame)
+    show(io, f)
+    f.basis === :bare && print(io, "\n  A state bound for the dressed basis goes through to_lab with this frame first ",
+                               "and to_dressed after.")
+end
+
+# The reminder of the conversion order, once per session, from every to_lab method with a bare interaction frame. The
+# flag is the package's own and not `maxlog`, which each logger counts for itself, so a test logger or a task with
+# another logger would print it again.
+const _REMINDED = Threads.Atomic{Bool}(false)
+function _bare_reminder(frame::Frame)
+    frame.basis === :bare && frame.ω !== nothing && !Threads.atomic_xchg!(_REMINDED, true) &&
+        @info "to_lab with a bare-basis frame returns the state in the bare basis in the lab frame. For the dressed basis call to_dressed on the result, not before."
+    return nothing
+end
 
 """
-    to_lab(frame, ψ, t)
+    to_lab(frame, ψ, t; density=nothing)
 
 The lab-frame state `e^{−iΩt} ψ` of an interaction-picture state `ψ` at time `t` (ns). `ψ` is a vector, an N×m block
-(each row rotated by its Ω) or, with the QuantumToolbox extension, a `Ket`/`Operator`, and the result has the same type
-and dims, on the host or the device, wherever `ψ` lives. A density frame (`frame.density`, from
+(each row rotated by its Ω) or, with the QuantumToolbox extension, a `Ket` or an `Operator`, and the result has the same
+type and dims, on the host or the device, wherever `ψ` lives. A density frame (`frame.density`, from
 [`drive_liouvillian`](@ref)) takes a density matrix `ρ` to `e^{−iΩt} ρ e^{iΩt}`. For the lab frame
 (`frame.ω === nothing`) this is the identity and returns `ψ` itself.
-"""
-to_lab(frame::Frame, ψ, t::Real) = frame.ω === nothing ? ψ : _rotate_back(frame.ω, ψ, t, frame.density)
 
-function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat, t::Real, density::Bool=false)
+`density` says what `ψ` is. Unset, it follows the frame, except that a ket frame given a square N×N matrix throws an
+`ArgumentError`, since that matrix may be a density or a block of N kets. `density = true` rotates both sides whatever
+the frame, so a density solved with the Hamiltonian of [`drive_hamiltonian`](@ref) comes back right.
+`density = false` rotates the rows only, for a block of N kets. A density frame given a ket throws.
+
+`to_lab` takes one state and one time. For the saved states of a solution broadcast it,
+`to_lab.(Ref(frame), sol.states, sol.times)`. A vector of states throws an `ArgumentError`. A frame belongs to the
+object it came with and to the basis of that object, so `to_lab` comes first, in that basis, and
+[`to_dressed`](@ref) after. With a bare interaction frame the first call of a session logs this order as `@info`, once.
+"""
+function to_lab(frame::Frame, ψ, t::Real; density=nothing)
+    _check_density_kw(density)
+    ψ isa AbstractArray && !(eltype(ψ) <: Number) && _states_vector(ψ)
+    frame.ω === nothing && return ψ
+    d = _lab_density(frame, density, size(ψ))
+    _bare_reminder(frame)
+    return _rotate_back(frame.ω, ψ, t, d)
+end
+
+function _check_density_kw(density)
+    density === nothing || density isa Bool ||
+        throw(ArgumentError("density must be nothing, true or false, got $(repr(density)) of type $(typeof(density))"))
+    return nothing
+end
+
+@noinline _states_vector(ψ) =
+    throw(ArgumentError("to_lab takes one state, got a $(typeof(ψ)) of $(length(ψ)) elements. For the saved states of " *
+                        "a solution broadcast it, to_lab.(Ref(frame), sol.states, sol.times)"))
+
+# Whether `to_lab` rotates both sides of a state of size `sz`. Unset, the frame's own flag, except that a ket frame
+# refuses a square N×N matrix, which may be a density or N kets.
+function _lab_density(frame::Frame, density, sz)
+    density === nothing || return density
+    N = length(frame.ω)
+    !frame.density && length(sz) == 2 && sz == (N, N) &&
+        throw(ArgumentError("to_lab: this is a ket frame and the state is a square $(N)×$(N) matrix, a density or a " *
+                            "block of $N kets. Pass density=true to rotate both sides of a density, or density=false " *
+                            "to rotate the rows of a block of kets"))
+    return frame.density
+end
+
+function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat{<:Number}, t::Real, density::Bool=false)
     size(ψ, 1) == length(ω) ||
         throw(DimensionMismatch("to_lab: the frame has $(length(ω)) frequencies, the state $(size(ψ, 1)) rows"))
     w = copyto!(similar(ψ, Float64, length(ω)), ω)                    # ω where ψ lives
@@ -102,17 +174,22 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function qt_ket end
 
 """
-    to_dressed(sys, ψ, node=root; n=nothing, density=false)
+    to_dressed(sys, ψ, node=root; n=nothing, density=nothing)
 
 The amplitudes `V† ψ` of a product-basis state `ψ` (a `Ket`, or an N×m `Operator` block) on the first `n` kept
 dressed states of `node`, on the host, as a `Ket` or `n × m` `Operator`. Row `i` is the `i`-th kept state. `V` holds
 the kept eigenvectors of `node` in kept order.
 
-With `density = true` the state is a density matrix `ρ`, an N×N `Operator` on `node`'s product basis such as a state
-of `mesolve` with `basis = :bare`, and the result is `V† ρ V` on the first `n` kept states, an `n × n` `Operator` on
-the host. Without it an N×N `Operator` throws an `ArgumentError`, since it reads as a density, and with it a `Ket`
-or a block that is not square throws one. Where `node` keeps every product state of its children, `to_dressed` after
-[`to_lab`](@ref) takes a bare solution to the dressed one of the same physics.
+`density` says what `ψ` is. Unset, a `Ket` and a block whose width is not N are read by their shape, and a square N×N
+`Operator` throws an `ArgumentError`, since it may be a density or a block of N kets. With `density = true` the state
+is a density matrix `ρ` on `node`'s product basis, such as a state of `mesolve` with `basis = :bare`, and the result is
+`V† ρ V` on the first `n` kept states, an `n × n` `Operator` on the host. A `Ket` or a block that is not square then
+throws. With `density = false` every `Operator` is a block of kets, so an N×N block (a full propagator) gives `V† X`.
+Types other than `Ket` and `Operator` throw.
+
+Where `node` keeps every product state of its children, `to_dressed` after [`to_lab`](@ref) takes a bare solution to
+the dressed one of the same physics. A frame belongs to the object it came with, so `to_lab` comes first with the frame
+of the bare object and `to_dressed` after, never the other way round.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.

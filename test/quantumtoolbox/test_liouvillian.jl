@@ -42,7 +42,7 @@ me(L, ρ0; c_ops=nothing) = mesolve(L, ρ0, TL_ME, c_ops; reltol=1e-10, abstol=1
     fr = Frame([0.0, 1.0], true)
     ρ = [1.0 2.0; 3.0 4.0]
     @test to_lab(fr, ρ, π / 2) ≈ cis.(-[0.0, 1.0] .* π / 2) .* ρ .* transpose(cis.([0.0, 1.0] .* π / 2))
-    @test to_lab(Frame([0.0, 1.0]), ρ, π) ≈ [1 2; -3 -4]                       # a ket block: rows only
+    @test to_lab(Frame([0.0, 1.0]), ρ, π; density=false) ≈ [1 2; -3 -4]        # a ket block: rows only
     @test Frame([0.0, 1.0]).density === false
     @test to_lab(Frame(nothing, true), ρ, 1.0) === ρ
 end

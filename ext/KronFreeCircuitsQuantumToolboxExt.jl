@@ -177,6 +177,38 @@ function Base.show(io::IO, L::KronFreeSciMLOperator)
 end
 Base.show(io::IO, ::MIME"text/plain", L::KronFreeSciMLOperator) = show(io, L)
 
+# ---- the static bare objects as observables. `mesolve` takes an e_op as `mat2vec` of its adjoint, one vector of N²
+# entries, the size of ρ, formed here once by applying the operator to the identity (nothing N²×N²). `expect` applies
+# the operator to the state, a ket or a density as an N×N block, matrix free.
+function _static(L::KronFreeSciMLOperator)
+    L.op isa KronFreeApply && L.constant ||
+        throw(ArgumentError("only a static operator of the bare basis (qt_operator, qt_hamiltonian) is an observable, " *
+                            "got $L, which depends on time"))
+    return L.op
+end
+function _dense(L::KronFreeSciMLOperator)
+    A = _static(L)
+    X = similar(A.H.diag, ComplexF64, L.N, L.N)
+    copyto!(X, Matrix{ComplexF64}(I, L.N, L.N))
+    return _apply!(A, similar(X), X, true, false)
+end
+QuantumToolbox.mat2vec(L::KronFreeSciMLOperator) = vec(_dense(L))
+QuantumToolbox.mat2vec(A::SMO.AdjointOperator{<:Any,<:KronFreeSciMLOperator}) = vec(copy(_dense(A.L)'))
+
+const _BareObservable = QuantumObjectEvolution{Operator,<:Any,<:KronFreeSciMLOperator}
+function _observe(O::_BareObservable, x::AbstractVecOrMat)
+    A = _static(O.data)
+    size(x, 1) == O.data.N ||
+        throw(DimensionMismatch("expect: the operator acts on $(O.data.N) states, the state has $(size(x, 1)) rows"))
+    return _apply!(A, similar(x, ComplexF64), x, true, false)
+end
+QuantumToolbox.expect(O::_BareObservable, ψ::QuantumObject{Ket}) = ComplexF64(dot(ψ.data, _observe(O, ψ.data)))
+function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})
+    size(ρ.data, 2) == size(ρ.data, 1) ||
+        throw(DimensionMismatch("expect: a density must be square, got $(size(ρ.data))"))
+    return ComplexF64(sum(diag(_observe(O, ρ.data))))
+end
+
 # The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed. `names`
 # (the drives' keys) is given where the coefficients must be real.
 _coefficients!(c, ::Tuple{}, p, t, k, names) = c
@@ -258,18 +290,29 @@ function qt_ket(sys::System, labels::AbstractVector, node::Node=sys.root.node; b
     return Qobj(adapt(on, M); type=Operator(), dims=((N,), (m,)))
 end
 
-# A ket, an N×m block of kets or (`density`) an N×N density, on the host whatever the input's storage. An N×N operator
-# reads as a density, so without `density` it is refused rather than taken as N kets.
-function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=nothing, density::Bool=false)
+# Only kets and operators are states. Every other Qobj type is refused by both conversions.
+function _check_state_type(ψ::QuantumObject, fname)
+    isket(ψ) || isoper(ψ) ||
+        throw(ArgumentError("$fname takes a Ket or an Operator (a block of kets or a density), got a " *
+                            "$(nameof(typeof(ψ.type)))"))
+    return nothing
+end
+
+# A ket, an N×m block of kets or a density, on the host whatever the input's storage. `density` unset reads a Ket and a
+# block whose width is not N by shape and refuses a square N×N operator, which may be either. `density = true` gives
+# V† ρ V, `density = false` gives V† X for any block, N kets included.
+function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=nothing, density=nothing)
     _check_node(sys, node)
+    KronFreeCircuits._check_density_kw(density)
+    _check_state_type(ψ, "to_dressed")
     n = _check_request(sys, node, :dressed, n, Array)
     V = eigenvectors(sys, node)
     N = size(V, 1)
     data = Array(ψ.data)
     W = view(V, :, 1:n)
-    if density
+    if density === true
         isoper(ψ) || throw(ArgumentError("to_dressed: density=true takes a density matrix, an Operator of size " *
-                                         "$(N)×$(N), got a $(nameof(typeof(ψ.type))). Pass density=false for kets"))
+                                         "$(N)×$(N), got a Ket. Leave density unset for kets"))
         size(data) == (N, N) ||
             throw(ArgumentError("to_dressed: density=true takes a density on the node's product basis, of size " *
                                 "$(N)×$(N), got $(join(size(data), "×"))"))
@@ -277,10 +320,9 @@ function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=
     end
     size(data, 1) == N ||
         throw(ArgumentError("to_dressed: the state has $(size(data, 1)) rows, the node's product basis $N"))
-    isoper(ψ) && size(data) == (N, N) &&
-        throw(ArgumentError("to_dressed: a square Operator of size $(N)×$(N) reads as a density matrix ρ. Pass " *
-                            "density=true for V† ρ V. A block of $N kets is refused for the same reason, so convert it " *
-                            "in narrower blocks"))
+    density === nothing && isoper(ψ) && size(data) == (N, N) &&
+        throw(ArgumentError("to_dressed: a square Operator of size $(N)×$(N) may be a density matrix ρ or a block of " *
+                            "$N kets. Pass density=true for V† ρ V, or density=false for V† X of a block of kets"))
     A = W' * data
     isket(ψ) && return Qobj(A; type=Ket(), dims=n)
     return Qobj(A; type=Operator(), dims=((n,), (size(A, 2),)))
@@ -296,6 +338,25 @@ function _check_drives(drives)
     return drives
 end
 
+# The coefficient of a real dressed port in the lab frame, whose term QuantumToolbox keeps real. A real value passes as
+# it is, a complex one with zero imaginary part as its real part, and any other throws naming the drive, where it would
+# otherwise fail inside the solver.
+struct RealCoefficient{F} <: Function
+    f::F
+    k::Int
+    name::String
+end
+@inline function (g::RealCoefficient)(p, t)
+    x = g.f(p, t)
+    x isa Real && return x
+    iszero(imag(x)) || _complex_on_real(g, x)
+    return real(x)
+end
+@noinline _complex_on_real(g, x) =
+    throw(ArgumentError("the coefficient of drive $(g.k), $(g.name), returned $(repr(x)). Its port is real in the " *
+                        "dressed basis and the lab frame keeps such a term real. frame=:interaction or basis=:bare takes " *
+                        "a complex coefficient"))
+
 # The coefficient of a bare-basis drive term: a ScalarOperator that QuantumToolbox's solver updates at each t.
 _coefficient(f) = SMO.ScalarOperator(zero(ComplexF64); update_func=(a, u, p, t) -> ComplexF64(f(p, t)))
 
@@ -308,9 +369,11 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     frame === :interaction && return _interaction_hamiltonian(sys, drives, node, basis, n, on, batch)
     if basis === :dressed
         H0 = qt_hamiltonian(sys, node; n)
-        isempty(drives) && return QobjEvo(H0), Frame(nothing)
-        terms = [(Qobj(2π * _dressed_port(sys, k, node, n); type=Operator(), dims=n), f) for (k, f) in drives]
-        return QobjEvo((H0, terms...)), Frame(nothing)
+        isempty(drives) && return QobjEvo(H0), Frame(nothing, false, :dressed)
+        terms = [(P = 2π * _dressed_port(sys, k, node, n);
+                  (Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k)) : f))
+                 for (i, (k, f)) in enumerate(drives)]
+        return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
@@ -319,7 +382,7 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         Ok = port_operator(sys, k, node; on)
         L = L + _coefficient(f) * _scimlop(KronFreeApply(Ok, 2π, 0.0), N, batch; hermitian=ishermitian(Ok))
     end
-    return _bare_qobjevo(L, N), Frame(nothing)
+    return _bare_qobjevo(L, N), Frame(nothing, false, :bare)
 end
 
 include("quantumtoolbox/bare_frame.jl")
@@ -502,7 +565,7 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
         Ω = 2π .* (E[1:n] .- E₀)
         ops = Tuple(2π * _dressed_port(sys, k, node, n) for (k, _) in drives)
         L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
-        return QobjEvo(L; type=Operator(), dims=n), Frame(Ω)
+        return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
     end
     H0 = operator(sys, node)
     H = _on_storage(H0, on)
@@ -514,11 +577,17 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
     A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E₀), ops, Tuple(f for (_, f) in drives),
                          X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
     F = _scimlop(A, N, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
-    return _bare_qobjevo(F, N), Frame(Ω)
+    return _bare_qobjevo(F, N), Frame(Ω, false, :bare)
 end
 
-to_lab(frame::Frame, ψ::QuantumObject, t::Real) =
-    frame.ω === nothing ? ψ : Qobj(_rotate_back(frame.ω, ψ.data, t, frame.density); type=ψ.type, dims=ψ.dimensions)
+function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
+    KronFreeCircuits._check_density_kw(density)
+    _check_state_type(ψ, "to_lab")
+    frame.ω === nothing && return ψ
+    d = KronFreeCircuits._lab_density(frame, density, size(ψ.data))
+    KronFreeCircuits._bare_reminder(frame)
+    return Qobj(_rotate_back(frame.ω, ψ.data, t, d); type=ψ.type, dims=ψ.dimensions)
+end
 
 # ---- master equation in the dressed basis (secular model), on vec(ρ):
 #      dρ/dt = −i [H, ρ] + Σ_ij R_ij (|i⟩⟨j| ρ |j⟩⟨i| − ½{|j⟩⟨j|, ρ}) + Σ_l 2g_l (|l⟩⟨l| ρ |l⟩⟨l| − ½{|l⟩⟨l|, ρ}),
@@ -677,7 +746,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
                            String[string(k) for (k, _) in drives], 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
     F = _scimlop(B, n^2, false; hermitian=false, constant=false)
-    return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true)
+    return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
 end
 
 include("quantumtoolbox/bare_liouvillian.jl")

@@ -10,6 +10,24 @@ const SYSTEMS = [(:real, materialize(top(ChargeBasis(15)), spec, two_transmons_p
                  (:complex, materialize(top(PeriodicGrid(32)), spec, two_transmons_params(g=0.3)))]
 @test arithmetic(SYSTEMS[1][2]) === :real && arithmetic(SYSTEMS[2][2]) === :complex
 
+# The first to_lab with a bare interaction frame in the process logs the conversion order (`@info`) and no later call
+# does, whatever the logger. So that call happens here, before any other test calls to_lab, inside @test_logs, and no
+# later test prints it. Dressed frames, lab frames and frames built by hand never log, a broadcast over saved states
+# logs once.
+const _REMINDER = "to_lab with a bare-basis frame returns the state in the bare basis in the lab frame. For the " *
+                  "dressed basis call to_dressed on the result, not before."
+@testset "to_lab reminds of the conversion order once" begin
+    ω = [0.0, 1.0, 2.5]; ψ = ComplexF64[1, 0, 0]; ρ = ψ * ψ'
+    @test_logs to_lab(Frame(ω, false, :dressed), ψ, 0.3)
+    @test_logs to_lab(Frame(ω, true, :dressed), Qobj(ρ; dims=3), 0.3)
+    @test_logs to_lab(Frame(nothing, false, :bare), ψ, 0.3)
+    @test_logs to_lab(Frame(nothing, true, :bare), Qobj(ρ; dims=3), 0.3)
+    @test_logs to_lab(Frame(ω, true), ρ, 0.3)
+    @test_throws ArgumentError to_lab(Frame(ω, false, :bare), ρ, 0.3)                   # refused before any log
+    @test_logs (:info, _REMINDER) to_lab.(Ref(Frame(ω, false, :bare)), [ψ, ψ, ψ], [0.1, 0.2, 0.3])
+    @test_logs to_lab(Frame(ω, true, :bare), Qobj(ρ; dims=3), 0.3)                       # once per session
+end
+
 dense_operator(O) = O * Matrix{ComplexF64}(I, size(O)...)
 errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
 
@@ -143,7 +161,8 @@ end
     ψ = [1.0, 2.0]
     @test to_lab(Frame(nothing), ψ, 3.0) === ψ
     @test to_lab(Frame([0.0, 1.0]), [1.0, 1.0], π) ≈ [1, -1]
-    @test to_lab(Frame([0.0, 1.0]), [1.0 2.0; 1.0 2.0], π) ≈ [1 2; -1 -2]
+    @test to_lab(Frame([0.0, 1.0]), [1.0 2.0; 1.0 2.0], π; density=false) ≈ [1 2; -1 -2]     # a square block needs the keyword
+    @test_throws ArgumentError to_lab(Frame([0.0, 1.0]), [1.0 2.0; 1.0 2.0], π)
 end
 
 @testset "interaction picture ($kind)" for (kind, sys) in SYSTEMS

@@ -384,5 +384,5 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
                         xr, similar(xr), similar(ρr, cc ? N : 0, cc ? N : 0), similar(xr, cr ? N : 0, cr ? 2N : 0),
                         zeros(length(drives)), String[string(k) for (k, _) in drives], 0.0)
     F = _scimlop(A, N^2, false; hermitian=false, constant=false)
-    return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true)
+    return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end
