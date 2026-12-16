@@ -366,8 +366,10 @@ Keywords
   rounding and take the same inputs. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a
   single nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
   products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
-  `M` after its conversion to double precision. What it has no faster form for it applies as `:reference` does. The
-  dressed basis refuses `:fast`.
+  `M` after its conversion to double precision. It applies `H(t)` and the local operators factor by factor along
+  their axes, with BLAS or cuBLAS, or off the host with a kernel of its own for an axis of at most 32 levels. The
+  tables and the separable diagonal of `H₀` go into the pass that forms the output. An operator stored as global
+  bands, and a `KronFreeOperator` in `c_ops`, it applies as `:reference` does. The dressed basis refuses `:fast`.
 
 The coefficients `f_k(p, t)` must return a real value. A complex value with an imaginary part of exactly zero passes as
 its real part. Any other value throws an `ArgumentError` during the solve, naming the drive. Each drive port must be
@@ -394,8 +396,9 @@ Each element of `c_ops` takes one of three forms.
 - `(O, c)` with a number `c` stands for `c O`.
 
 A local operator costs three products along its axis per call with `kernels=:reference`. With `kernels=:fast` a
-diagonal or single-entry one rides on the table pass and any other costs two. The `M†M` of those others is summed
-per axis at build and applied once per call, one term per axis that has one. An operator `O` costs two block applies
+diagonal or single-entry one rides on the output pass and any other costs two. The `M†M` of those others is summed
+per axis at build. A diagonal sum joins the tables and any other is applied once per call, one product per axis that
+has one. An operator `O` costs two block applies
 when it is flagged Hermitian and three otherwise, one of them with its adjoint. The `hermitian` flag of an operator
 built by hand is a claim that is spot-checked on a few fixed vectors at build, not proven. Only an operator
 Hermitian to the rounding of double precision takes the two applies. One flagged Hermitian that is Hermitian only to
