@@ -46,10 +46,17 @@ function _check_fast(sys, drives, node, kw; ts=(0.0, -2.1, 1e5), ons=_DEVICES, w
             r = _fast_rhs(H, Cs, ρ, Ω, t); s = _fast_size(H, Cs, Ω, ρ) + e * norm(ρ); tol = _fast_tol(s, Ω, t)
             v = on(vec(ρ)); W = reshape(Array(_rhs(Lf, v, t)), N, N)
             _FAST_WORST[] = max(_FAST_WORST[], norm(W - r) / s)
-            @test norm(W - r) <= tol && W == W' && abs(tr(W)) <= 1e-13 * s
-            ref && @test norm(W - reshape(Array(_rhs(Lr, v, t)), N, N)) <= 1e-12 * s
             w0 = _herm(N; seed=8); w7 = on(vec(w0)); Lf.data(w7, v, v, P0, t, 0.3, -0.7); W7 = reshape(Array(w7), N, N)
-            @test W7 == W7' && norm(W7 - (0.3 * r - 0.7 * w0)) <= tol + 1e-13 * norm(w0)
+            Wr = ref ? reshape(Array(_rhs(Lr, v, t)), N, N) : W
+            oks = (norm(W - r) <= tol, W == W', abs(tr(W)) <= 1e-13 * s, norm(W - Wr) <= 1e-12 * s, W7 == W7',
+                   norm(W7 - (0.3 * r - 0.7 * w0)) <= tol + 1e-13 * norm(w0))
+            @test oks[1]                                    # each condition its own test, named on failure below
+            @test oks[2]
+            @test oks[3]
+            ref && @test oks[4]
+            @test oks[5]
+            @test oks[6]
+            all(oks) || @info "_check_fast failed" dims = materialized(sys, node).dims on frame t kernels = :fast kw = keys(kw) oks norm_W_minus_Wt = norm(W - W') dense_over_s = norm(W - r) / s tol_over_s = tol / s ref_over_s = norm(W - Wr) / s norm_W7_minus_W7t = norm(W7 - W7') seven_over_s = norm(W7 - (0.3 * r - 0.7 * w0)) / s
             X = ρ + _antiherm(N, 0.3; seed=32)
             @test Array(_rhs(Lf, on(vec(X)), t)) == Array(_rhs(Lf, on(vec((X + X') / 2)), t))
         end
