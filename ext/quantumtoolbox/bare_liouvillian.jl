@@ -318,26 +318,35 @@ end
 
 # s O on the node's product basis, on `on`. A Hermitian O takes the two-apply path and any other the three-apply path
 # with its adjoint. An operator in single (or any other) precision is rebuilt in double precision first, since ρr and
-# the output are in double precision. A flag `ishermitian(O)` that is false takes the general path whatever O is (a flag
-# decided factor by factor can be false for a Hermitian product). A flag that is true is spot-checked by a probe, and an
-# operator it finds not Hermitian is an error, since the fast path would give a wrong dissipator.
+# the output are in double precision. Every operator is probed on a few fixed columns, and one with an entry that is
+# not finite is refused. A flag `ishermitian(O)` that is false takes the general path whatever O is (a flag decided
+# factor by factor can be false for a Hermitian product). A flag that is true is checked by the probe. An operator
+# Hermitian to 1000 eps of its precision takes the fast path. One Hermitian only to the tolerance `port_operator` flags
+# a factor with (rtol 1e-10) takes the general path, which is right for any operator. One further from Hermitian is an
+# error, since its flag is wrong.
 function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::MaterializedNode, on)
     O.dims == mn.dims ||
         throw(ArgumentError("c_ops[$k] acts on dims $(O.dims), the node's product basis has dims $(mn.dims)"))
     Od = _on_storage(KronFreeCircuits._in_double_precision(O), on)
     Oa = Od'
-    ishermitian(O) || return GeneralCollapse(Od, Oa, s)
     r = _probe_hermitian(Od, Oa, real(eltype(O)))
     r === :nonfinite &&
         throw(ArgumentError("c_ops[$k] is a KronFreeOperator with entries that are not finite"))
-    r || throw(ArgumentError("c_ops[$k] is a KronFreeOperator built with hermitian=true that is not Hermitian. Build it " *
-                             "with hermitian=false"))
-    return OperatorCollapse(Od, s)
+    ishermitian(O) || return GeneralCollapse(Od, Oa, s)
+    r === :hermitian && return OperatorCollapse(Od, s)
+    r === :close && return GeneralCollapse(Od, Oa, s)
+    throw(ArgumentError("c_ops[$k] is a KronFreeOperator flagged hermitian=true that is not Hermitian, " *
+                        "O and its adjoint differ by more than 1e-10 relative to O on fixed test columns. Its flag " *
+                        "is wrong. An operator built with KronFreeOperator takes hermitian=false for this, and the " *
+                        "general path then serves it. For a port_operator, check that the matrices of its ports are " *
+                        "Hermitian"))
 end
 
-# Whether O X = O† X for a fixed block X of pseudo-random columns (4 complex or 8 real), to 1000 eps(R) of the size of
-# O X, R the real type O was built in, or `:nonfinite`. O applies through a copy with scratch of its own, so the
-# caller's operator is never applied here. A spot check, not a proof (an operator built against these columns passes).
+# How close O X is to O† X for a fixed block X of pseudo-random columns (4 complex or 8 real), relative to the size of
+# O X. `:hermitian` within 1000 eps(R), R the real type O was built in, `:close` within the 1e-10 of `port_operator`,
+# `:far` beyond, and `:nonfinite` when either product has an entry that is not finite. O applies through a copy with
+# scratch of its own, so the caller's operator is never applied here. A spot check, not a proof (an operator built
+# against these columns passes).
 function _probe_hermitian(O::KronFreeOperator, Oa::KronFreeOperator, ::Type{R}) where {R<:Real}
     T = eltype(O)
     m = T <: Real ? 8 : 4
@@ -345,7 +354,10 @@ function _probe_hermitian(O::KronFreeOperator, Oa::KronFreeOperator, ::Type{R}) 
     Y = Array(KronFreeCircuits.with_block_capacity(O, m) * X)
     Ya = Array(Oa * X)
     all(isfinite, Y) && all(isfinite, Ya) || return :nonfinite
-    return norm(Y - Ya) <= 1000 * eps(R) * norm(Y) + floatmin(Float64) * norm(X)
+    d = norm(Y - Ya); y = norm(Y); floor = floatmin(Float64) * norm(X)
+    d <= 1000 * eps(R) * y + floor && return :hermitian
+    d <= 1e-10 * y + floor && return :close
+    return :far
 end
 
 # `O` with scratch of its own for a block of m columns. An operator stored as global bands applies without scratch and

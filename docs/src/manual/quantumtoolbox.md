@@ -10,7 +10,7 @@ Both work in either of two bases of a node of the tree.
 
 ## Bases and nodes
 
-Every function here takes the keyword `basis`, and `basis=:dressed` is the default.
+Every function here but `to_dressed` and `to_lab` takes the keyword `basis`, and `basis=:dressed` is the default.
 
 - `basis=:dressed` uses the kept eigenstates of a node, as dense `Qobj`s.
   The keyword `n` takes the first `n` of them in kept order (all of them by default).
@@ -22,6 +22,8 @@ Every function here takes the keyword `basis`, and `basis=:dressed` is the defau
 
 The dressed Hamiltonians live on the host.
 With `on=CuArray` (and `using CUDA, cuTENSOR`) the bare objects and both kinds of Liouvillian live on the GPU, and the state must be given there too.
+The dressed states and observables are built on the host, so for a dressed Liouvillian on the GPU move them there by hand, as `Qobj(CuArray(ρ0.data); dims=n)`.
+Any other value of `on` than `Array` or a device array type such as `CuArray` throws an `ArgumentError`.
 
 The node is the root (the default) or one of the root's direct children, passed after the other arguments.
 A deeper node throws an `ArgumentError`, and the bare basis of a node is never deeper than its direct children.
@@ -144,7 +146,7 @@ The other order of conversions gives the amplitudes under `other_order` wrong by
 `drives` is a `Vector` of pairs `key => f`.
 Each `key` is a port or a joint port, and each `f(p, t)` is a function of the parameters and the time that returns the coefficient in GHz, as QuantumToolbox's coefficients do.
 A constant or a function of `t` alone builds and then fails inside the solve with a `MethodError`.
-A single pair, a tuple or a `Dict` of drives has no method.
+A single pair, a tuple or a `Dict` of drives throws an `ArgumentError`, so wrap a single pair in `[ ]`.
 An empty vector gives the static problem.
 A bare-basis drive needs its port formed by the child that owns the mode.
 A dressed drive uses the node's own port if it has one, and otherwise projects the children's ports onto the kept states.
@@ -202,9 +204,10 @@ A stronger drive reaches them and moves the two solves apart.
 `1 − tr(to_dressed(sys, ρ, node; density=true))` measures the weight a bare state has outside the kept states.
 
 On such a node a label of `qt_ket` is meaningful only if its product state lies in the kept space.
-Every other label is accepted with a warning from `dressed_index` that names the overlap, and returns the kept state of largest overlap, which may have almost none.
+Every other label returns the kept state of largest overlap, which may have almost none.
+`dressed_index` warns and names the overlap when it is below 0.5, so heed the warning.
+A label with no weight on the kept states throws an `ArgumentError`.
 On this `pair` the label `(6, 6)` gives an overlap of the order of 1e-8, and several labels return the same state.
-Heed the warning.
 The `k`-th kept state of any node is `basis(n, k - 1)` in QuantumToolbox's terms.
 
 ## Noisy evolution
@@ -224,8 +227,11 @@ The collapse operators come in two forms, which may be given together and whose 
 
 `c_ops` is sized for a handful to a few tens of operators.
 The tables are for thousands of rank-one terms.
-In two measurements on the host at N = 576, two transmons of 24 states each, the tables added 10 to 21 % to the cost of the commutator.
-The same noise given as 138 local `c_ops` took about 100 times as long as the tables.
+The script `bench/master_equation/rhs_timing.jl` times one call of a bare Liouvillian at N = 576, two subsystems of 24 states each and one drive.
+These figures are of one machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500.
+On the host the tables (case `bare_tables`) added 5.7 % to the call without noise (`bare_none`), 7.2 ms against 6.8 ms.
+On the GPU the difference, 1.44 ms against 1.33 ms, was within the scatter of the measurement.
+The same noise given as 96 local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long per call as the tables on the host and 78.5 times on the GPU.
 
 ### General collapse operators in the dressed basis
 
@@ -264,7 +270,7 @@ The charge from the lab-frame `e_ops` and from the converted state agree, and th
 Give the collapse operators to `drive_liouvillian` and not to `mesolve`.
 `mesolve(L, ρ0, tlist, c_ops)` with this `L` runs and adds QuantumToolbox's own `N²×N²` dissipator.
 So does `mesolve(H, ρ0, tlist, c_ops)` with the interaction-frame `H` of `drive_hamiltonian`.
-Both are wrong in the interaction frame with no error, since QuantumToolbox does not rotate the operators.
+Both are in general wrong in the interaction frame with no error, since QuantumToolbox does not rotate the operators.
 Use `drive_liouvillian` with `c_ops`, or QuantumToolbox's own route with a lab-frame dressed `H` as above.
 
 ### The bare basis
@@ -276,6 +282,8 @@ In the bare basis each element of `c_ops` takes one of three forms.
   A child that is a raw basis has no kept eigenbasis and takes one of the next two forms.
 - A `KronFreeOperator` on the node's product basis, such as one from [`port_operator`](@ref), Hermitian or not.
   The `hermitian` flag of an operator built by hand is spot-checked at build, not proven.
+  An operator flagged Hermitian that is Hermitian only to about 1e-10, the tolerance with which `port_operator` flags its factors, takes the general path, which is right for any operator.
+  One further from Hermitian is refused, and so is an operator with an entry that is not finite.
 - `(O, c)` with a number `c` stands for `c O`.
 
 Collapse operators in single precision are promoted to double precision at build.
@@ -308,6 +316,27 @@ maximum(abs, ρb_dressed.data - to_lab(fd, ρd, 20.0).data)
 ```
 
 The bare and the dressed solves agree to the solver's tolerance.
+
+A collapse operator that is neither local nor a product of ports, such as the collective charge `n₁ + n₂`, is a `KronFreeOperator` built from its terms.
+Each [`KronFreeCircuits.AxisTerm`](@ref) is a coefficient and the factors it puts on some axes, in the children's kept eigenbases, with the identity on the other axes.
+The `KronFreeOperator` is their sum.
+This gives the two transmons a collective dephasing through their summed charge and compares it with its dressed equivalent.
+
+```@example qt
+using KronFreeCircuits: KronFreeOperator, AxisTerm, DenseOp
+n_1 = Matrix(port(sys, :phi_1, nport(), t1))                         # charge of transmon 1 on its kept states
+n_2 = Matrix(port(sys, :phi_2, nport(), t2))
+Nsum = KronFreeOperator([6, 6], [AxisTerm(1.0, [(1, DenseOp(n_1))]), AxisTerm(1.0, [(2, DenseOp(n_2))])])
+Ls, fsum = drive_liouvillian(sys, drive; basis=:bare, c_ops=[(Nsum, 0.05)])
+ρsum = to_dressed(sys, to_lab(fsum, mesolve(Ls, ρ0, [0.0, 20.0]; tol..., progress_bar=Val(false)).states[end], 20.0); density=true)
+
+Nsum_dense = kron(I6, n_1) + kron(n_2, I6)                           # axis 1 last in kron
+Lsd, fsd = drive_liouvillian(sys, drive; c_ops=[V' * (0.05 * Nsum_dense) * V])
+ρsd = mesolve(Lsd, to_dressed(sys, ρ0; density=true), [0.0, 20.0]; tol..., progress_bar=Val(false)).states[end]
+maximum(abs, ρsum.data - to_lab(fsd, ρsd, 20.0).data)
+```
+
+The two agree to the solver's tolerance.
 
 ### Per-subsystem tables
 
@@ -374,7 +403,7 @@ To get a channel or a process matrix, evolve Hermitian inputs (four for a qubit)
   A freshly built object has its drives off until its first update.
 - These operators have no inverse. `\` and `ldiv!` on them throw an error.
 - One operator object keeps its scratch inside and is not safe to apply from several threads at once.
-  `sesolve_map` and `mesolve_map` copy the whole operator per trajectory, which costs memory, and they are not tested on the GPU.
+  `sesolve_map` and `mesolve_map` copy the whole operator per trajectory, which costs memory, and `sesolve_map` is not tested on the GPU.
 - A driven Hamiltonian as an observable. Only the static `qt_operator` and `qt_hamiltonian` are.
 - Two-time correlation functions and spectra with `drive_liouvillian` objects, as above.
 - Tables in one basis applied in the other. The dressed basis refuses per-child tables, and the bare basis takes only per-child ones.

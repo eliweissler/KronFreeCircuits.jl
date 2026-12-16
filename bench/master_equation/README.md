@@ -8,6 +8,7 @@ The floor of 15 calls sets the cost of the slowest case, the 96 local operators 
 
 `hermiticity.jl` measures how far a solution drifts from a Hermitian density at `mesolve`'s default tolerances, in the dressed and the bare basis.
 It is a measurement for the project owner and has no target.
+It raises `maxiters` to 10⁸ and otherwise solves as `mesolve` does.
 It prints two counts of right-hand-side calls per solve.
 `calls` is the solver's own count of function evaluations, `stats.nf` of the ODE solution, from the problem that QuantumToolbox's `mesolveProblem` builds and `SciMLBase.solve` solves as `mesolve` does.
 `coefficient` counts the calls of the first drive's coefficient function, which the operator evaluates once per call.
@@ -41,10 +42,10 @@ On the GPU the call with the tables is checked against 5.1 ms, three times the 1
 
 ## Inputs
 
+The input files are not in the repository, and neither is the study that makes them.
 The models are read from two files of plain Julia arrays, `xgate_inputs.jls` and `cz_inputs.jls`.
 They are made once from the zero-pi study's `drive_liouvillian_gate/gate_inputs.jls`, `paper_dephasing_theta.csv`, `cz_error_budget/bare/bare_noise_T30.npz` and `bare_inputs.npz` by `convert_inputs.jl` of the study's `library_checks/` folder, which needs NPZ.
 `--inputs DIR` (or the environment variable `ME_BENCH_INPUTS`) names the folder that holds them.
-On ewdesktop that is `/home/eweissler/src/zp-coherent-spike-20261020/library_checks/inputs`.
 
 ## Running
 
@@ -74,12 +75,13 @@ The dressed table path must stay within 5 % of the `master-equation` branch.
 That branch has the dressed tables but neither `c_ops` nor `basis=:bare`, so only `dressed_tables` runs there, and the same script runs it without edits.
 Run the script from this checkout in the older checkout's own QuantumToolbox test environment, whose `[sources]` entry loads the package from that checkout.
 The older checkout is only read.
+Below `OLD_CHECKOUT` is the path of the older checkout and `THIS_CHECKOUT` that of this one.
 
 ```bash
-cd /home/eweissler/src/KronFreeCircuits.jl-mesolve
-julia --project=test/quantumtoolbox -t 8 /home/eweissler/src/KronFreeCircuits.jl-bothbases/bench/master_equation/rhs_timing.jl \
+cd OLD_CHECKOUT
+julia --project=test/quantumtoolbox -t 8 THIS_CHECKOUT/bench/master_equation/rhs_timing.jl \
     --inputs DIR --cases dressed_tables --budget 10 --out baseline.json
 ```
 
-The header of the run prints the package path and commit it loaded, d43e7d5 for that worktree.
+The header of the run prints the package path and commit it loaded, d43e7d5 for the `master-equation` branch.
 Compare it with the same command in this checkout, from fresh processes, several of each.

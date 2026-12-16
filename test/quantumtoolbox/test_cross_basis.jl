@@ -565,6 +565,7 @@ function _xc_check_obs(sys, node, hand; on=Array, tol=1e-12)
         @test maximum(abs, ev - vec(Matrix(P'))) <= s
         ψ = _xb_vec(N; seed=3); ρ = _xb_herm(N; seed=4); A = _xc_mat(N; seed=9)
         @test abs(dot(ev, vec(ρ)) - tr(P * ρ)) <= s
+        @test maximum(abs, Array(O.data' * on(ψ)) - P' * ψ) <= s                     # the adjoint applies, Hermitian or not
         @test abs(expect(O, Qobj(on(ψ); type=Ket(), dims=N)) - ψ' * P * ψ) <= s
         @test abs(expect(O, Qobj(on(ρ); dims=N)) - tr(P * ρ)) <= s
         @test abs(expect(O, Qobj(on(A); dims=N)) - tr(P * A)) <= s * norm(A)

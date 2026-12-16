@@ -185,21 +185,43 @@ end
         s = sprint(io -> show(IOContext(io, :limit => true, :displaysize => (24, 100)), MIME"text/plain"(), Q))
         @test length(s) < 600
         x = zeros(ComplexF64, size(Q, 1))
-        # SciMLOperators' sum of operators (the bare lab Hamiltonian) has no division method of its own
-        E = Q.data isa _SMO.AddedOperator ? MethodError : ArgumentError
-        @test_throws E Q.data \ x
-        @test_throws E ldiv!(Q.data, copy(x))
-        @test_throws E ldiv!(similar(x), Q.data, x)
+        @test_throws ArgumentError Q.data \ x
+        @test_throws ArgumentError ldiv!(Q.data, copy(x))
+        @test_throws ArgumentError ldiv!(similar(x), Q.data, x)
         C = copy(Q.data)
         @test C !== Q.data
         _SMO.update_coefficients!(C, x, P0, 0.3)
         y = x .+ 1; @test C * y == (Q.data(similar(y), y, y, P0, 0.3); Q.data * y)
     end
     ψ = qt_ket(sys, (2, 1); basis=:bare)
-    for H in (qt_hamiltonian(sys; basis=:bare), first(drive_hamiltonian(sys, [k1 => F0]; basis=:bare, frame=:interaction)))
+    for H in (qt_hamiltonian(sys; basis=:bare), first(drive_hamiltonian(sys, Pair[]; basis=:bare)),
+              first(drive_hamiltonian(sys, Pair[]; basis=:bare, frame=:interaction)))
         H.data(similar(ψ.data), ψ.data, ψ.data, P0, 0.4)
-        @test H.data' === H.data && H.data' * ψ.data == H.data * ψ.data
+        @test ishermitian(H.data) && H.data' === H.data && H.data' * ψ.data == H.data * ψ.data
     end
+    # an object with drives is not flagged Hermitian, since a coefficient may be complex, as the dressed one. A bare one
+    # has no adjoint, which mesolve asks for only of an e_op, and the refusal names H(ψ, p, t)
+    @test !ishermitian(first(drive_hamiltonian(sys, [k1 => F0]; n=36, frame=:interaction)).data)
+    Lb = first(drive_liouvillian(sys, [k1 => F0]; basis=:bare)); ρ = test_density(36)
+    for frame in (:lab, :interaction)
+        H = first(drive_hamiltonian(sys, [k1 => F0]; basis=:bare, frame))
+        @test !ishermitian(H.data)
+        m = errmsg(() -> H.data')
+        @test m isa String && occursin("depends on time", m) && occursin("H(ψ, p, t)", m)
+        m = errmsg(() -> mesolve(Lb, ρ, _TL_P; e_ops=[H], progress_bar=Val(false)))
+        @test m isa String && occursin("depends on time", m) && occursin("mesolve's e_ops", m)
+        # the normal use, H as the Hamiltonian of sesolve, takes no adjoint
+        @test sesolve(H, ψ, _TL_P; progress_bar=Val(false)).states[end] isa QuantumObject
+    end
+    # the adjoint of a static object that is not Hermitian is the static object of the adjoint operator
+    k2 = (:phi_1, exp2pin(0.1)); O = qt_operator(sys, k2; basis=:bare); P = dense_operator(port_operator(sys, k2))
+    @test !ishermitian(O.data) && !ishermitian(P)
+    Oa = O.data'
+    @test Oa isa QTExt.KronFreeSciMLOperator && !ishermitian(Oa) && size(Oa) == size(O.data)
+    @test Oa * ψ.data ≈ P' * ψ.data rtol = 1e-13
+    @test Oa' * ψ.data ≈ P * ψ.data rtol = 1e-13
+    B = [cis(0.3i + j) for i in 1:36, j in 1:2]
+    @test qt_operator(sys, k2; basis=:bare, batch=true).data' * B ≈ P' * B rtol = 1e-13
 end
 
 # No calling form keeps a stale coefficient. Times and params (values and types) change from call to call

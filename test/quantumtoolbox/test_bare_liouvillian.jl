@@ -1317,6 +1317,50 @@ end
     end
 end
 
+# The three outcomes of a flag hermitian=true besides the fast path. An operator Hermitian only to the tolerance with
+# which port_operator flags a factor (rtol 1e-10) takes the general path with no error, and its right-hand side is that
+# of the same operator flagged false. One further from Hermitian is refused, with advice. The general path refuses an
+# entry that is not finite as the fast path does.
+@testset "bare c_ops: a flag true within port_operator's tolerance and beyond it, and the general path's entries" begin
+    sys = SYSTEMS[1][2]; dims = [6, 6]; N = 36; dr = _BARE_DRIVES(sys)
+    rng = MersenneTwister(31)
+    S6 = Matrix(Symmetric(randn(rng, 6, 6))); A6 = (X = randn(rng, 6, 6); X - X'); A6 .*= norm(S6) / norm(A6)
+    v = vec(_herm(N; seed=8))
+    near(h) = _handop(dims, (1.0, (1, S6 + 5e-12 * A6)); hermitian=h)               # about 1e-11 from Hermitian
+    far = _handop(dims, (1.0, (1, S6 + 1e-8 * A6)); hermitian=true)
+    for on in _DEVICES, frame in (:lab, :interaction)
+        L = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=[(near(true), 0.4)], frame, on))
+        @test only(L.data.op.cops) isa QTExt.GeneralCollapse
+        Lf = first(drive_liouvillian(sys, dr; basis=:bare, c_ops=[(near(false), 0.4)], frame, on))
+        @test isapprox(Array(_rhs(L, on(v), 0.7)), Array(_rhs(Lf, on(v), 0.7)); rtol=1e-14)
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[(far, 0.4)], frame, on))
+        @test m isa String && occursin("c_ops[1]", m) && occursin("1e-10", m) && occursin("hermitian=false", m)
+    end
+    for bad in (NaN, Inf), h in (false, true)
+        O = _handop(dims, (1.0, (2, [Matrix(_lower(6))[1:5, :]; fill(bad, 1, 6)])); hermitian=h)
+        m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[port_operator(sys, (:phi_1, nport())), O]))
+        @test m isa String && occursin("c_ops[2]", m) && occursin("not finite", m)
+    end
+end
+
+# The manual's sum operator. The collective charge n₁ + n₂, built from AxisTerms in the children's kept eigenbases as a
+# KronFreeOperator, is a collapse operator, against the dense Lindblad equation of kron by hand (axis 1 last).
+@testset "bare c_ops: a sum operator built from AxisTerms ($kind)" for (kind, sys) in SYSTEMS
+    node = sys.root.node; c1, c2 = node.children; dr = _BARE_DRIVES(sys); t = 0.7
+    n1 = Matrix(port(sys, :phi_1, nport(), c1)); n2 = Matrix(port(sys, :phi_2, nport(), c2))
+    dims = materialized(sys, node).dims; d1, d2 = dims
+    O = _KF.KronFreeOperator(dims, [_KF.AxisTerm(1.0, [(1, _KF.DenseOp(n1))]), _KF.AxisTerm(1.0, [(2, _KF.DenseOp(n2))])])
+    C = 0.05 * (kron(Matrix(I, d2, d2), n1) + kron(n2, Matrix(I, d1, d1)))
+    ρ = test_density(prod(dims); seed=6).data
+    H = _dense_bare_H(sys, dr, node, t)
+    for on in _DEVICES, frame in (:lab, :interaction)
+        L, fr = drive_liouvillian(sys, dr; basis=:bare, c_ops=[(O, 0.05)], frame, on)
+        Ω = frame === :lab ? Float64[] : fr.ω
+        r = frame === :lab ? _lindblad(H, [C], ρ) : _lindblad(H, [C], ρ, Ω, t)
+        @test _cop_close(_rhs(L, on(vec(ρ)), t), vec(r), norm(H) + norm(C)^2, ρ, Ω)
+    end
+end
+
 # Building a Liouvillian, applying it and solving with it leave the caller's operators untouched, their scratch
 # included, with every form and both flags.
 @testset "bare c_ops: the caller's operators are not applied" begin

@@ -18,6 +18,7 @@ KronFreeCircuits.dense
 KronFreeCircuits.diagonal
 KronFreeCircuits.realpart
 KronFreeCircuits.imagpart
+KronFreeCircuits.AxisTerm
 KronFreeCircuits.KronFreeOperator
 KronFreeCircuits.infnorm
 KronFreeCircuits.Solver

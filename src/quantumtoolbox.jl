@@ -90,7 +90,7 @@ Keywords
 
 A density solved by `mesolve` with the interaction-frame `H` of [`drive_hamiltonian`](@ref) and no collapse
 operators comes back right with `density = true`. With collapse operators given to `mesolve` that solve is itself
-wrong, since QuantumToolbox does not rotate them. Give them to [`drive_liouvillian`](@ref) instead.
+wrong in general, since QuantumToolbox does not rotate them. Give them to [`drive_liouvillian`](@ref) instead.
 
 `to_lab` takes one state and one time. For the saved states of a solution broadcast it,
 `to_lab.(Ref(frame), sol.states, sol.times_states)`. A vector of states throws an `ArgumentError`. Pair the states
@@ -214,10 +214,10 @@ must be among the `n` retained. With `basis = :bare` it is the product state its
 of `node.children` has the right length and is the wrong state.
 
 When `node` keeps fewer states than its children's product, a label is meaningful only if its product state lies in
-the kept space. Every other label is accepted with a warning from `dressed_index` that names the overlap, and returns
-the kept state of largest overlap, which may have almost none. Several labels may then return the same state. Heed
-the warning. On a leaf the labels index the leaf's own basis, such as its charge states, and a basis state may have no
-kept state or only a poor one. The `k`-th kept state of any node is `basis(n, k - 1)` in QuantumToolbox's terms.
+the kept space. Every other label returns the kept state of largest overlap, which may have almost none, and several
+labels may then return the same state. `dressed_index` warns and names the overlap when it is below 0.5, so heed the
+warning. A label with no weight on the kept states throws an `ArgumentError`. On a leaf the labels index the leaf's
+own basis, such as its charge states, and a basis state may have no kept state or only a poor one. The `k`-th kept state of any node is `basis(n, k - 1)` in QuantumToolbox's terms.
 
 With a vector of labels the result is the N×m `Operator` whose columns are those states. It is the initial state of a
 partial propagator, which `sesolve` evolves as one block. In the bare basis evolve it with `batch = true`.
@@ -253,7 +253,8 @@ of the bare object and `to_dressed` after. The other order is accepted and gives
 
 Where `node` keeps fewer states than its children's product, the two bases are different models. The dressed solve
 is the truncated one and the bare solve runs in the full product space, so they part as the drive reaches the states
-left out, more so the stronger the drive. `1 − tr(to_dressed(sys, ρ, node; density=true))` measures the weight a bare state has outside the kept states.
+left out, more so the stronger the drive. `1 − tr(to_dressed(sys, ρ, node; density=true))` measures the weight a
+bare state has outside the kept states.
 
 No function goes the other way. With every product state kept, `V * ρd * V'` with `V = eigenvectors(sys, node)` takes
 a dressed density back to the product basis, and `V * ψd` a dressed ket.
@@ -271,8 +272,8 @@ The Hamiltonian `H(t)/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns for `s
 `drives = [key_k => f_k, ...]` is a `Vector` of pairs. Each pairs a port `(mode, p)` or a joint port
 `[(mode, p), ...]` of `node`, the product of the ports it lists, with its coefficient. A coefficient is a function
 `f_k(p, t)` in GHz, in QuantumToolbox's coefficient signature. A constant or a function of `t` alone builds and then
-fails inside the solve with a `MethodError`, and a single pair, a tuple or a `Dict` has no method. An empty vector
-gives the static problem. Use `drive_liouvillian` for densities and `mesolve`.
+fails inside the solve with a `MethodError`. A single pair, a tuple or a `Dict` throws an `ArgumentError`, so wrap a
+single pair in `[ ]`. An empty vector gives the static problem. Use `drive_liouvillian` for densities and `mesolve`.
 
 Keywords
 - `basis` is `:dressed` (dense, on the host) or `:bare` (matrix free, on `on`). A bare drive needs its port formed by
@@ -313,7 +314,8 @@ apply it at a given time call `H(ψ, p, t)`. A dressed `H(p, t)` forms the matri
 `H(p, t)` throws a `MethodError`. These operators have no inverse, and `\\` and `ldiv!` throw an error.
 `mesolve(H, ρ0, tlist)` with a bare `H` is not supported and throws. With a dressed interaction-frame `H` it runs,
 and the result comes back with `to_lab(frame, ρ, t; density=true)`. `mesolve(H, ρ0, tlist, c_ops)` with an
-interaction-frame `H` runs and is wrong with no error, since QuantumToolbox does not rotate the collapse operators.
+interaction-frame `H` runs and is in general wrong with no error, since QuantumToolbox does not rotate the collapse
+operators.
 Give densities with noise to [`drive_liouvillian`](@ref).
 
 One object keeps its scratch inside, so it is not safe to apply from several threads at once. `sesolve_map` copies the
@@ -334,9 +336,9 @@ The Lindblad master equation of `node` for `mesolve(L, ρ0, tlist)`,
     dρ/dt = −i [H(t), ρ] + Σ_k ( L_k ρ L_k† − ½ {L_k† L_k, ρ} ),
 
 with time in ns and rates in 1/ns. `H(t)` is the Hamiltonian of [`drive_hamiltonian`](@ref) for the same `drives`,
-`2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns, with `drives` in the same forms. `L` is a `SuperOperator` that acts on `vec(ρ)` and is applied without
-forming the Liouvillian, which would be n²×n² or N²×N². The collapse operators come from `c_ops`, `jumps` and
-`dephasing`, which may be given together. Their dissipators add.
+`2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns, with `drives` in the same forms. `L` is a `SuperOperator` that acts on
+`vec(ρ)` and is applied without forming the Liouvillian, which would be n²×n² or N²×N². The collapse operators come
+from `c_ops`, `jumps` and `dephasing`, which may be given together. Their dissipators add.
 
 $_QT_NODE
 
@@ -382,8 +384,10 @@ Each element of `c_ops` takes one of three forms.
 
 A local operator costs three products along its axis per call. An operator `O` costs two block applies when it is
 flagged Hermitian and three otherwise, one of them with its adjoint. The `hermitian` flag of an operator built by hand
-is a claim that is spot-checked on a few fixed vectors at build, not proven. An operator that fails the check is
-refused with an `ArgumentError`. An operator in single precision is promoted to double precision at build.
+is a claim that is spot-checked on a few fixed vectors at build, not proven. An operator flagged Hermitian that is
+Hermitian only to about 1e-10, the tolerance with which [`port_operator`](@ref) flags its factors, takes the three
+applies, which are right for any operator. One further from Hermitian is refused with an `ArgumentError`, and so is an
+operator with an entry that is not finite. An operator in single precision is promoted to double precision at build.
 
 In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
 tuple or a `Dict`, with `R` and `g` that child's tables in its kept order and `child` as for `c_ops`. Each table stands
@@ -402,9 +406,13 @@ drive port, plus O(N²).
 
 **How many collapse operators**
 
-`c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of rank-one terms. In two
-measurements on the host at N = 576, two transmons of 24 states, the tables added 10 to 21 % to the cost of the
-commutator, and the same noise given as 138 local `c_ops` took about 100 times as long as the tables.
+`c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of rank-one terms. The script
+`bench/master_equation/rhs_timing.jl` times one call of the bare `L` at N = 576, two subsystems of 24 states each and
+one drive. These figures are of one machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500. On the
+host the tables (case `bare_tables`) added 5.7 % to the call without noise (`bare_none`), 7.2 ms against 6.8 ms. On the
+GPU the difference, 1.44 ms against 1.33 ms, was within the scatter of the measurement. The same noise given as 96
+local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long per call as the tables
+on the host and 78.5 times on the GPU.
 
 **Frames**
 
@@ -443,16 +451,16 @@ process matrix, evolve Hermitian inputs, four for a qubit, and combine the resul
     as dense collapse operators.
 
 Give the collapse operators to `drive_liouvillian`. `mesolve(L, ρ0, tlist, c_ops)` with this `L` runs, adds
-QuantumToolbox's own N²×N² dissipator, and is wrong in the interaction frame, where QuantumToolbox does not rotate the
-operators. The same holds for `mesolve(H, ρ0, tlist, c_ops)` with the interaction-frame `H` of `drive_hamiltonian`.
-Use `drive_liouvillian` with `c_ops`, or QuantumToolbox's route with a lab-frame dressed `H`.
+QuantumToolbox's own N²×N² dissipator, and is in general wrong in the interaction frame, where QuantumToolbox does not
+rotate the operators. The same holds for `mesolve(H, ρ0, tlist, c_ops)` with the interaction-frame `H` of
+`drive_hamiltonian`. Use `drive_liouvillian` with `c_ops`, or QuantumToolbox's route with a lab-frame dressed `H`.
 
 The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 
 A freshly built `L` has its drives off until the solver first updates it. To apply it at a given time call
 `L(operator_to_vector(ρ), p, t)`. `L(p, t)` throws a `MethodError`, since the Liouvillian is never formed.
-These objects have no inverse, and `\\` and `ldiv!` throw an error. One object keeps its scratch inside, so it is not safe to apply from several threads at
-once. `mesolve_map` copies the whole object per trajectory, which costs memory, and is not tested on the GPU.
+These objects have no inverse, and `\\` and `ldiv!` throw an error. One object keeps its scratch inside, so it is not
+safe to apply from several threads at once. `mesolve_map` copies the whole object per trajectory, which costs memory.
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """

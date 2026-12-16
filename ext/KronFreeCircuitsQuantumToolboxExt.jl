@@ -31,10 +31,20 @@ end
 # E₀, the lowest kept energy of `node`, wherever it sits in the kept order. Every Hamiltonian is 2π (H0 − E₀ + …).
 _ground_energy(sys::System, node::Node) = minimum(energies(sys, node))
 
+# `on` is `Array` (the host) or a device array type such as `CuArray`. Anything else, a symbol, a host array type such
+# as `Vector`, would run on the host with no word.
+function _check_on(on)
+    on === Array || on isa Type && on <: AbstractArray && !(on <: Array) ||
+        throw(ArgumentError("on must be Array for the host or a device array type such as CuArray (with using CUDA, " *
+                            "cuTENSOR), got $(repr(on))"))
+    return nothing
+end
+
 # The validated retained count `n` of a request as an `Int` (all kept when `nothing`), after checking `basis` and `on`.
 # `n` belongs to the dressed basis. The bare basis keeps every product state and refuses any `n`.
 function _check_request(sys::System, node::Node, basis::Symbol, n, on)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
+    _check_on(on)
     basis === :bare && n !== nothing &&
         throw(ArgumentError("n = $n applies to the dressed basis, the bare basis keeps every product state of the node"))
     nk = length(energies(sys, node))
@@ -44,7 +54,9 @@ function _check_request(sys::System, node::Node, basis::Symbol, n, on)
     1 <= n <= nk || throw(ArgumentError("n = $n is outside 1:$nk, the kept states of the node"))
     n = Int(n)
     basis === :dressed && on !== Array &&
-        throw(ArgumentError("the dressed basis lives on the host; on=$on applies to basis=:bare only"))
+        throw(ArgumentError("the dressed basis builds its states, operators and Hamiltonians on the host, and on=$on " *
+                            "applies to basis=:bare. The dressed drive_liouvillian takes on=$on, and its start state " *
+                            "and observables are built here and moved by hand, as Qobj($on(ρ.data); dims=n)"))
     return n
 end
 
@@ -130,9 +142,15 @@ SMO.getops(::KronFreeSciMLOperator) = ()
 SMO.isconstant(L::KronFreeSciMLOperator) = L.constant
 SMO.islinear(::KronFreeSciMLOperator) = true
 SMO.isconvertible(::KronFreeSciMLOperator) = false
-SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian
+SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian || L.op isa KronFreeApply
 LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
-Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : SMO.AdjointOperator(L)
+# The adjoint of a static object is the static object of the adjoint operator, scale (H† − shift) with scale and shift
+# real, so it applies and forms its matrix like any other. A driven bare Hamiltonian is refused, since the one caller
+# that asks for it is `mesolve` taking it as an observable in `e_ops`. The Liouvillians get SciMLOperators' lazy wrapper.
+Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : _adjoint(L.op, L)
+_adjoint(A::KronFreeApply, L) =
+    KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch, false, L.constant)
+_adjoint(A, L) = SMO.AdjointOperator(L)
 
 function SMO.update_coefficients!(L::KronFreeSciMLOperator, u, p, t; kwargs...)
     _update!(L.op, p, t)
@@ -187,7 +205,8 @@ function _static(L::KronFreeSciMLOperator)
                         "$L, a Liouvillian or a collapse operator"))
 end
 @noinline _time_dependent(L) =
-    throw(ArgumentError("expect takes a static observable, and $L depends on time (a driven Hamiltonian or one in an " *
+    throw(ArgumentError("an observable of expect or of mesolve's e_ops is static, and $L depends on time (a driven " *
+                        "Hamiltonian or one in an " *
                         "interaction frame). For its value at a time t apply it as H(ψ, p, t), or take a static object " *
                         "of qt_operator or qt_hamiltonian"))
 function _dense(L::KronFreeSciMLOperator)
@@ -197,7 +216,6 @@ function _dense(L::KronFreeSciMLOperator)
     return _apply!(A, similar(X), X, true, false)
 end
 QuantumToolbox.mat2vec(L::KronFreeSciMLOperator) = vec(_dense(L))
-QuantumToolbox.mat2vec(A::SMO.AdjointOperator{<:Any,<:KronFreeSciMLOperator}) = vec(copy(_dense(A.L)'))
 
 const _BareObservable = QuantumObjectEvolution{Operator,<:Any,<:KronFreeSciMLOperator}
 function _observe(O::_BareObservable, x::AbstractVecOrMat)
@@ -340,6 +358,14 @@ end
 
 # ---- driven Hamiltonians
 
+# `drives` given as one pair, a tuple or a Dict, which neither builder has a method for, named in an ArgumentError.
+const _Drives = Union{Pair,Tuple,AbstractDict}
+@noinline _drives_form(drives) =
+    throw(ArgumentError("drives must be a Vector of pairs key => f, as [(:phi_1, nport()) => f], got a " *
+                        "$(typeof(drives)). Wrap a single pair in [ ], and give a Dict as collect(d)"))
+drive_hamiltonian(sys::System, drives::_Drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
+drive_liouvillian(sys::System, drives::_Drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
+
 function _check_drives(drives)
     for d in drives
         d isa Pair && d.first isa _Key ||
@@ -367,9 +393,6 @@ end
                         "dressed basis and the lab frame keeps such a term real. frame=:interaction or basis=:bare takes " *
                         "a complex coefficient"))
 
-# The coefficient of a bare-basis drive term: a ScalarOperator that QuantumToolbox's solver updates at each t.
-_coefficient(f) = SMO.ScalarOperator(zero(ComplexF64); update_func=(a, u, p, t) -> ComplexF64(f(p, t)))
-
 function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            frame::Symbol=:lab, n=nothing, on=Array, batch::Bool=false)
     _check_node(sys, node)
@@ -385,14 +408,10 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
                  for (i, (k, f)) in enumerate(drives)]
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
-    H = _on_storage(operator(sys, node), on)
-    N = size(H, 1)
-    L = _scimlop(KronFreeApply(H, 2π, _ground_energy(sys, node)), N, batch; hermitian=true)
-    for (k, f) in drives
-        Ok = port_operator(sys, k, node; on)
-        L = L + _coefficient(f) * _scimlop(KronFreeApply(Ok, 2π, 0.0), N, batch; hermitian=ishermitian(Ok))
-    end
-    return _bare_qobjevo(L, N), Frame(nothing, false, :bare)
+    # without drives the static object, an observable as qt_hamiltonian's is
+    isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
+    F = _bare_driven(sys, drives, node, on, batch, nothing)
+    return _bare_qobjevo(F, F.N), Frame(nothing, false, :bare)
 end
 
 include("quantumtoolbox/bare_frame.jl")
@@ -404,8 +423,11 @@ include("quantumtoolbox/bare_frame.jl")
 # ket or a block). Bare: a KronFreeSciMLOperator; the phase vector is formed once per call, buffers follow the block
 # width. The drives are tuples (operators of different element types, one closure type per coefficient), applied by
 # recursion so the loop is unrolled and every call is concretely typed.
+# The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
+# applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
-    Ω::V                 # rad/ns, where the states live
+    Ω::V                 # rad/ns, where the states live (empty in the lab frame)
+    interaction::Bool    # false for the lab frame
     ph::C                # e^{−iΩt}
     H0::A                # 2π(H0 − E₀)
     ops::O               # 2π O_k
@@ -422,13 +444,27 @@ function _update!(A::InteractionApply, p, t)
     return A
 end
 
+# A driven bare Hamiltonian has no adjoint here (see Base.adjoint above). mesolve asks for one only of an e_op.
+_adjoint(A::InteractionApply, L) = _time_dependent(L)
+
 _add_drives!(acc, X, ::Tuple{}, c, k) = acc
 function _add_drives!(acc, X, ops::Tuple, c, k)
     _apply!(first(ops), acc, X, c[k], true)
     return _add_drives!(acc, X, Base.tail(ops), c, k + 1)
 end
 
+# w = α Σ_k f_k 2π O_k v + w for the lab frame. A drive whose coefficient is zero adds nothing and is not applied.
+_lab_drives!(w, v, ::Tuple{}, c, α, k) = w
+function _lab_drives!(w, v, ops::Tuple, c, α, k)
+    iszero(c[k]) || _apply!(first(ops), w, v, α * c[k], true)
+    return _lab_drives!(w, v, Base.tail(ops), c, α, k + 1)
+end
+
 function _apply!(A::InteractionApply, w, v, α, β)
+    if !A.interaction
+        _apply!(A.H0, w, v, α, β)
+        return _lab_drives!(w, v, A.ops, A.c, α, 1)
+    end
     t = A.t
     N = length(A.Ω)
     V = reshape(v, N, :); W = reshape(w, N, :)
@@ -577,24 +613,28 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
         L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
         return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
     end
-    H0 = operator(sys, node)
-    H = _on_storage(H0, on)
-    N = size(H, 1)
-    Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
-    ops = Tuple(KronFreeApply(port_operator(sys, k, node; on), 2π, 0.0) for (k, _) in drives)
-    Ωd = adapt(on, Ω)
-    X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply
-    A = InteractionApply(Ωd, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, E₀), ops, Tuple(f for (_, f) in drives),
-                         X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
-    F = _scimlop(A, N, batch; hermitian=all(O -> ishermitian(O.H), ops), constant=false)
-    return _bare_qobjevo(F, N), Frame(Ω, false, :bare)
+    Ω = _bare_frequencies(_axis_frequencies(sys, node, operator(sys, node)))
+    F = _bare_driven(sys, drives, node, on, batch, Ω)
+    return _bare_qobjevo(F, F.N), Frame(Ω, false, :bare)
 end
 
-# A driven Hamiltonian of the bare basis in the lab frame is a sum whose first term is H0, and the dressed one in the
-# interaction frame is a DressedInteraction. QuantumToolbox's generic `expect` of a ket reads such a sum at whatever
-# coefficients it last held, the drives off for a fresh object, and has no method for a density. Both are refused here.
-const _TimeDependent = Union{QuantumObjectEvolution{Operator,<:Any,<:SMO.AddedOperator{<:Any,<:Tuple{KronFreeSciMLOperator,Vararg}}},
-                             QuantumObjectEvolution{Operator,<:Any,<:DressedInteraction}}
+# The driven bare Hamiltonian in the subsystem frame Ω, or in the lab frame for `Ω === nothing`, as one operator. With
+# drives it is not flagged Hermitian, since a coefficient may be complex.
+function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
+    H = _on_storage(operator(sys, node), on)
+    N = size(H, 1)
+    ops = Tuple(KronFreeApply(port_operator(sys, k, node; on), 2π, 0.0) for (k, _) in drives)
+    Ωd = Ω === nothing ? similar(H.diag, Float64, 0) : adapt(on, Ω)
+    X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply in a frame
+    A = InteractionApply(Ωd, Ω !== nothing, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, _ground_energy(sys, node)),
+                         ops, Tuple(f for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
+    return _scimlop(A, N, batch; hermitian=isempty(drives), constant=false)
+end
+
+# The dressed Hamiltonian of the interaction frame is a DressedInteraction. QuantumToolbox's generic `expect` of a ket
+# reads it at whatever coefficients it last held, the drives off for a fresh object, and has no method for a density.
+# Both are refused here. The driven bare objects are KronFreeSciMLOperators, refused by `_static`.
+const _TimeDependent = QuantumObjectEvolution{Operator,<:Any,<:DressedInteraction}
 QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Ket}) = _time_dependent(O.data)
 QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Operator}) = _time_dependent(O.data)
 
@@ -741,6 +781,7 @@ function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.r
 end
 
 function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
+    _check_on(on)
     n = _check_request(sys, node, :dressed, n, Array)            # the dressed basis, here also on the device
     _check_drives(drives)
     _check_dressed_table(jumps, :jumps); _check_dressed_table(dephasing, :dephasing)
