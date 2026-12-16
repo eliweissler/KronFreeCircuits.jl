@@ -82,11 +82,15 @@ from [`drive_liouvillian`](@ref)) takes a density matrix `ρ` to `e^{−iΩt} ρ
 (`frame.ω === nothing`) `to_lab` returns `ψ` itself.
 
 Keywords
-- `density` says what `ψ` is. Unset, it follows the frame. A ket frame given a square N×N matrix then throws an
-  `ArgumentError`, since that matrix may be a density or a block of N kets. `density = true` rotates both sides
-  whatever the frame, so a density solved with the Hamiltonian of [`drive_hamiltonian`](@ref) comes back right.
-  `density = false` rotates the rows only, for a block of N kets. A density frame given a ket throws a
-  `DimensionMismatch`.
+- `density` says what `ψ` is. Unset, it follows the frame. A density frame then rotates both sides, and a ket
+  frame rotates the rows but throws an `ArgumentError` for a square N×N matrix, since that matrix may be a density
+  or a block of N kets. In an interaction frame `density = true` rotates both sides and `density = false` rotates
+  the rows only, whatever kind the frame is. A lab frame returns `ψ` whatever the keyword. Rotating both sides of a
+  state that is not a square N×N matrix throws a `DimensionMismatch`.
+
+A density solved by `mesolve` with the interaction-frame `H` of [`drive_hamiltonian`](@ref) and no collapse
+operators comes back right with `density = true`. With collapse operators given to `mesolve` that solve is itself
+wrong, since QuantumToolbox does not rotate them. Give them to [`drive_liouvillian`](@ref) instead.
 
 `to_lab` takes one state and one time. For the saved states of a solution broadcast it,
 `to_lab.(Ref(frame), sol.states, sol.times_states)`. A vector of states throws an `ArgumentError`. Pair the states
@@ -95,8 +99,8 @@ unless `saveat = tlist` is passed, and a broadcast of that one state against all
 
 A frame belongs to the object it came with and to the basis of that object. So `to_lab` comes first, in that basis,
 and [`to_dressed`](@ref) after. The other order is accepted and gives wrong amplitudes, since the bare frequencies are
-not those of the dressed states. With a bare interaction frame the first call of a session logs this order once as
-`@info`.
+not those of the dressed states. With a bare interaction frame the first call of a session that succeeds logs this
+order once as `@info`. A refused call logs nothing.
 
 To go into an interaction frame at time `t0`, rotate the other way, `to_lab(frame, ψ, -t0)`. A solve that starts at
 `t0 ≠ 0` needs its start state given so.
@@ -148,7 +152,8 @@ const _QT_HINT = "load QuantumToolbox to use the time-evolution interface (`usin
 
 const _QT_NODE = "`node` is the root of `sys` (the default) or one of the root's direct children. A deeper node " *
     "throws an `ArgumentError`. With `basis = :dressed` the states are the kept eigenstates of `node` in kept order, " *
-    "the order of [`energies`](@ref)`(sys, node)`, which the selection rule sets and which need not ascend. `n` takes " *
+    "the order of [`energies`](@ref)`(sys, node)`. The selection rule sets it, and a rule other than `lowest` can keep " *
+    "states out of energy order. `n` takes " *
     "the first `n` of them in that order, not the `n` lowest. With `basis = :bare` the basis is the product of the " *
     "kept states of the direct children of `node`, each child's in its own kept order, and never anything deeper. A " *
     "leaf's bare basis is its own basis. Axis 1 runs fastest, so in QuantumToolbox's terms the product state `(i, j)` " *
@@ -164,7 +169,7 @@ const _QT_NODE = "`node` is the root of `sys` (the default) or one of the root's
 `node`'s static Hamiltonian `2π (H0 − E₀)` in rad/ns as a QuantumToolbox object. With `basis = :dressed` it is a
 diagonal `Qobj` of the first `n` kept energies. With `basis = :bare` it is a `QobjEvo` around the matrix-free
 `KronFreeOperator` on `node`'s product basis, on `on`, with `batch` as for [`drive_hamiltonian`](@ref). The bare
-object serves as an observable in `e_ops` and `expect` like the bare [`qt_operator`](@ref).
+object is an observable in `e_ops` and `expect`, as the bare [`qt_operator`](@ref) is.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -174,16 +179,19 @@ function qt_hamiltonian end
 """
     qt_operator(sys, key, node=root; basis=:dressed, n=nothing, on=Array, batch=false)
 
-The port `key = (mode, p)` or joint port `key = [(mode, p), ...]` of `node`, with no 2π, for expectation values. With
+The port `key = (mode, p)` or joint port `key = [(mode, p), ...]` of `node`, with no 2π, for expectation values. A
+joint port is the product of the ports it lists. With
 `basis = :dressed` it is a `Qobj` of `port(sys, key, node)` on the first `n` kept states. A dressed port that `node`
 did not form, such as a joint port at the root or a port missing from `node`'s `ports`, is `port_operator` projected
 onto the kept states, `V† O V`, which needs the children's ports. With `basis = :bare` it is a `QobjEvo` around
 [`port_operator`](@ref), on `on`.
 
 The bare object is an observable. It goes into `e_ops` of `sesolve` and `mesolve` and into `expect` of a `Ket` or a
-density. `expect` applies it matrix free. `mesolve` asks for it as one dense N×N array, which is formed once per
-solve, on the device for a device operator. Only the static bare objects, this one and [`qt_hamiltonian`](@ref), are
-observables. Do not pass the `H` of `drive_hamiltonian` as one.
+density, stored dense or as a `Diagonal`, `Hermitian`, `Symmetric`, sparse or adjoint matrix. `expect` applies it
+matrix free. `mesolve` asks for it as one dense N×N array, which is formed once per solve, on the device for a device
+operator. Only the static objects, this one and [`qt_hamiltonian`](@ref), are observables. `expect` of a driven `H`
+of `drive_hamiltonian` in the bare basis or in the dressed interaction frame throws an `ArgumentError` that names
+`H(ψ, p, t)`. A driven dressed lab-frame `H` is QuantumToolbox's own `QobjEvo` and follows its rules.
 
 !!! warning
     `e_ops` are evaluated on the states the solver holds. In an interaction frame those are the rotated states, so
@@ -204,6 +212,12 @@ gives them. With `basis = :dressed` it is the dressed state that [`dressed_index
 must be among the `n` retained. With `basis = :bare` it is the product state itself, on `on`. In the bare basis
 `(i, j)` is `tensor(child 2 state j, child 1 state i)`, so a state written with QuantumToolbox's `tensor` in the order
 of `node.children` has the right length and is the wrong state.
+
+When `node` keeps fewer states than its children's product, a label is meaningful only if its product state lies in
+the kept space. Every other label is accepted with a warning from `dressed_index` that names the overlap, and returns
+the kept state of largest overlap, which may have almost none. Several labels may then return the same state. Heed
+the warning. On a leaf the labels index the leaf's own basis, such as its charge states, and a basis state may have no
+kept state or only a poor one. The `k`-th kept state of any node is `basis(n, k - 1)` in QuantumToolbox's terms.
 
 With a vector of labels the result is the N×m `Operator` whose columns are those states. It is the initial state of a
 partial propagator, which `sesolve` evolves as one block. In the bare basis evolve it with `batch = true`.
@@ -235,13 +249,11 @@ Types other than `Ket` and `Operator` throw. The result of `density = true` is H
 
 Where `node` keeps every product state of its children, `to_dressed` after [`to_lab`](@ref) takes a bare solution to
 the dressed one of the same physics. A frame belongs to the object it came with, so `to_lab` comes first with the frame
-of the bare object and `to_dressed` after. The other order is accepted and wrong. In the tests it was off by 0.21 and
-0.30.
+of the bare object and `to_dressed` after. The other order is accepted and gives wrong amplitudes.
 
 Where `node` keeps fewer states than its children's product, the two bases are different models. The dressed solve
 is the truncated one and the bare solve runs in the full product space, so they part as the drive reaches the states
-left out. In a test that kept 6 of 12 states a 0.4 GHz drive moved them apart by 8e-2 in 20 ns.
-`1 − tr(to_dressed(sys, ρ, node; density=true))` measures the weight a bare state has outside the kept states.
+left out, more so the stronger the drive. `1 − tr(to_dressed(sys, ρ, node; density=true))` measures the weight a bare state has outside the kept states.
 
 No function goes the other way. With every product state kept, `V * ρd * V'` with `V = eigenvectors(sys, node)` takes
 a dressed density back to the product basis, and `V * ψd` a dressed ket.
@@ -256,8 +268,11 @@ function to_dressed end
         -> (H::QobjEvo, frame::Frame)
 
 The Hamiltonian `H(t)/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns for `sesolve`, with time in ns.
-`drives = [key_k => f_k, ...]` pairs a port or joint-port key of `node` with its coefficient `f_k(p, t)` in GHz, in
-QuantumToolbox's coefficient signature. Use `drive_liouvillian` for densities and `mesolve`.
+`drives = [key_k => f_k, ...]` is a `Vector` of pairs. Each pairs a port `(mode, p)` or a joint port
+`[(mode, p), ...]` of `node`, the product of the ports it lists, with its coefficient. A coefficient is a function
+`f_k(p, t)` in GHz, in QuantumToolbox's coefficient signature. A constant or a function of `t` alone builds and then
+fails inside the solve with a `MethodError`, and a single pair, a tuple or a `Dict` has no method. An empty vector
+gives the static problem. Use `drive_liouvillian` for densities and `mesolve`.
 
 Keywords
 - `basis` is `:dressed` (dense, on the host) or `:bare` (matrix free, on `on`). A bare drive needs its port formed by
@@ -272,7 +287,7 @@ Keywords
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `on = CuArray` (with `using CUDA, cuTENSOR`) puts the bare operator on the device. The dressed basis refuses it.
 - `batch = true` (bare basis only) builds an `H` that evolves an N×m block of initial states at once, any m, such as
-  `qt_ket(sys, labels; basis=:bare)`. It then rejects a single ket, and `batch = false` rejects a block. Dressed
+  `qt_ket(sys, labels; basis=:bare)`. It takes a single ket as well. `batch = false` rejects a block. Dressed
   objects take either.
 
 The returned [`Frame`](@ref) takes a solution back to the lab frame with [`to_lab`](@ref). It is a ket frame that
@@ -280,20 +295,26 @@ knows its basis.
 
 !!! warning "Expectation values in the interaction frame"
     The solver holds the rotated state `ψ_I`. `e_ops` given to `sesolve` with `frame = :interaction` are evaluated on
-    `ψ_I`, so an observable that does not commute with Ω, a port for instance, comes out wrong with no error. In the
-    tests the error was 0.2 to 0.8. Either solve with `frame = :lab`, or save the states (`saveat = tlist` when
+    `ψ_I`, so an observable that does not commute with Ω, a port for instance, comes out wrong with no error.
+    Either solve with `frame = :lab`, or save the states (`saveat = tlist` when
     `e_ops` are given) and evaluate `expect` on `to_lab.(Ref(frame), sol.states, sol.times_states)`. Populations in
     the frame's own basis are the same in both frames.
 
 Coefficients. In the dressed basis with `frame = :lab` a real port keeps its term real. A coefficient that returns a
 complex value with a nonzero imaginary part then throws an `ArgumentError` during the solve, naming the drive. A
-complex value with zero imaginary part passes as its real part. `frame = :interaction` and `basis = :bare` take
-complex coefficients. A complex coefficient on a Hermitian port makes `H` non-Hermitian.
+complex value with zero imaginary part passes as its real part. A complex dressed port, `frame = :interaction` and
+`basis = :bare` take complex coefficients. A complex coefficient on a Hermitian port makes `H` non-Hermitian.
+
+The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy, since the solver
+then follows the fast phases of H0.
 
 A freshly built `H` has its drives off until the solver first updates it, as QuantumToolbox's own `QobjEvo` does. To
-apply it at a given time call `H(ψ, p, t)`. The bare objects cannot be formed as matrices, so `H(p, t)` throws a
-`MethodError`, and `\\` and `ldiv!` throw an `ArgumentError`. `mesolve(H, ρ0, tlist)` with a bare `H` is not supported
-and throws. Give densities to [`drive_liouvillian`](@ref).
+apply it at a given time call `H(ψ, p, t)`. A dressed `H(p, t)` forms the matrix. A bare `H` cannot be formed, so
+`H(p, t)` throws a `MethodError`. These operators have no inverse, and `\\` and `ldiv!` throw an error.
+`mesolve(H, ρ0, tlist)` with a bare `H` is not supported and throws. With a dressed interaction-frame `H` it runs,
+and the result comes back with `to_lab(frame, ρ, t; density=true)`. `mesolve(H, ρ0, tlist, c_ops)` with an
+interaction-frame `H` runs and is wrong with no error, since QuantumToolbox does not rotate the collapse operators.
+Give densities with noise to [`drive_liouvillian`](@ref).
 
 One object keeps its scratch inside, so it is not safe to apply from several threads at once. `sesolve_map` copies the
 whole object per trajectory, which costs memory, and is not tested on the GPU.
@@ -313,7 +334,7 @@ The Lindblad master equation of `node` for `mesolve(L, ρ0, tlist)`,
     dρ/dt = −i [H(t), ρ] + Σ_k ( L_k ρ L_k† − ½ {L_k† L_k, ρ} ),
 
 with time in ns and rates in 1/ns. `H(t)` is the Hamiltonian of [`drive_hamiltonian`](@ref) for the same `drives`,
-`2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns. `L` is a `SuperOperator` that acts on `vec(ρ)` and is applied without
+`2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns, with `drives` in the same forms. `L` is a `SuperOperator` that acts on `vec(ρ)` and is applied without
 forming the Liouvillian, which would be n²×n² or N²×N². The collapse operators come from `c_ops`, `jumps` and
 `dephasing`, which may be given together. Their dissipators add.
 
@@ -339,7 +360,7 @@ The coefficients `f_k(p, t)` must return a real value. A complex value with an i
 its real part. Any other value throws an `ArgumentError` during the solve, naming the drive. Each drive port must be
 Hermitian on the basis of the solve.
 
-# Collapse operators in the dressed basis
+**Collapse operators in the dressed basis**
 
 Each element of `c_ops` is an n×n matrix or an `Operator` `Qobj` on the `n` kept dressed states, dense, complex and
 not necessarily Hermitian. A call costs two products of n×n matrices per operator, plus one for the whole set. The
@@ -348,7 +369,7 @@ per drive and O(n²) besides. In the dressed basis row and column `i` of `jumps`
 `i`-th kept state of `node`. This is the secular model, in which every eigenstate of the node decays and dephases on
 its own.
 
-# Collapse operators in the bare basis
+**Collapse operators in the bare basis**
 
 Each element of `c_ops` takes one of three forms.
 - `child => M` is a local operator. `M` is an `n_c × n_c` matrix, complex and of any structure, in the kept eigenbasis
@@ -371,23 +392,21 @@ per call, with work per entry that grows with the node's number of axes, and no 
 basis axis takes no table.
 
 !!! note "Per-child tables are not the dressed tables"
-    Per-child tables describe noise local to each subsystem. A local jump carries the coherences of the other
-    subsystems along, and local dephasing damps a coherence only through the axes on which its two states differ.
-    The dressed tables treat every eigenstate of the node on its own. The two models differ even without coupling.
-    They then agree on populations only, and in a test with a coherence of a spectator subsystem ρ differed by
-    0.22. The dressed equivalent of a per-child table is a set of dressed `c_ops` `V' * kron(…, M, …) * V`, one per
-    rank-one operator of the table, with `V = eigenvectors(sys, node)` and axis 1 last in `kron`.
+    Per-child tables are local noise, a different model from the dressed tables even without coupling. Their dressed
+    equivalent is a set of dressed `c_ops` `V' * kron(…, M, …) * V`, one per rank-one operator of the table, with
+    `V = eigenvectors(sys, node)` and axis 1 last in `kron`. The manual section
+    [Per-subsystem tables](@ref) says how the two models differ and shows it.
 
 In the bare basis the commutator costs one block apply of the node's operator on the N columns of `ρ` and one per
 drive port, plus O(N²).
 
-# How many collapse operators
+**How many collapse operators**
 
-`c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of rank-one terms. At
-N = 576 the tables added about 21 % (host) and 14 % (GPU) to the cost of the commutator, while the same noise given
-as 138 local `c_ops` was 94 and 160 times slower.
+`c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of rank-one terms. In two
+measurements on the host at N = 576, two transmons of 24 states, the tables added 10 to 21 % to the cost of the
+commutator, and the same noise given as 138 local `c_ops` took about 100 times as long as the tables.
 
-# Frames
+**Frames**
 
 `frame = :interaction` evolves `ρ_I = e^{iΩt} ρ e^{−iΩt}` and `frame = :lab` evolves `ρ`. In the dressed basis Ω is
 the diagonal of `2π (H0 − E₀)`. In the bare basis Ω is the subsystem frame of [`drive_hamiltonian`](@ref), the frame
@@ -402,32 +421,37 @@ The returned density [`Frame`](@ref) takes a solution back with [`to_lab`](@ref)
 
 !!! warning "Expectation values in the interaction frame"
     `e_ops` are evaluated on the states the solver holds, which in the default interaction frame are `ρ_I`. An
-    observable that does not commute with Ω, a port for instance, comes out wrong with no error. In the tests it was
-    off by 0.2 to 0.8. Either solve with `frame = :lab`, or save the states (`saveat = tlist` when `e_ops` are given)
+    observable that does not commute with Ω, a port for instance, comes out wrong with no error. Either solve with
+    `frame = :lab`, or save the states (`saveat = tlist` when `e_ops` are given)
     and evaluate `expect` on `to_lab.(Ref(frame), sol.states, sol.times_states)`. Populations in the frame's own
     basis are the same in both frames.
 
-# Hermitian densities only
+**Hermitian densities only**
 
-Every object built here reads only the Hermitian part of its input and returns an exactly Hermitian output. An input
-that is not Hermitian is projected without an error. The commutator is formed from one product `Y = H ρ` as `Y − Y†`.
-A channel is therefore reconstructed from Hermitian inputs, four for a qubit, and not from the operator basis
-`|i⟩⟨j|`.
+The input `ρ` must be Hermitian, in both bases, and nothing warns when it is not. Every object is right for a
+Hermitian input. A bare object reads only the Hermitian part of its input and returns an exactly Hermitian output, so
+it projects an input that is not Hermitian. A dressed object does not project. It uses such an input as given and the
+result is not specified. In the lab frame and with tables its output is not Hermitian either. To get a channel or a
+process matrix, evolve Hermitian inputs, four for a qubit, and combine the results. Do not evolve `|i⟩⟨j|`.
 
 !!! warning "Two-time correlation functions"
     QuantumToolbox's two-time correlation functions and spectra evolve `A ρ`, which is not Hermitian. With these
-    objects they run and return wrong numbers without an error, off by 0.4 to 33 in relative terms in the tests. For
-    two-time correlations use the dense dressed route,
+    objects they run and return wrong numbers without an error, in both bases. For two-time correlations use the
+    dense dressed route,
     `drive_hamiltonian(sys, drives, node; basis=:dressed, frame=:lab)` with dense collapse operators, and let
     QuantumToolbox build the full Liouvillian. That is fine to a few tens of levels. Tables must first be written out
     as dense collapse operators.
 
 Give the collapse operators to `drive_liouvillian`. `mesolve(L, ρ0, tlist, c_ops)` with this `L` runs, adds
 QuantumToolbox's own N²×N² dissipator, and is wrong in the interaction frame, where QuantumToolbox does not rotate the
-operators.
+operators. The same holds for `mesolve(H, ρ0, tlist, c_ops)` with the interaction-frame `H` of `drive_hamiltonian`.
+Use `drive_liouvillian` with `c_ops`, or QuantumToolbox's route with a lab-frame dressed `H`.
+
+The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 
 A freshly built `L` has its drives off until the solver first updates it. To apply it at a given time call
-`L(operator_to_vector(ρ), p, t)`. One object keeps its scratch inside, so it is not safe to apply from several threads at
+`L(operator_to_vector(ρ), p, t)`. `L(p, t)` throws a `MethodError`, since the Liouvillian is never formed.
+These objects have no inverse, and `\\` and `ldiv!` throw an error. One object keeps its scratch inside, so it is not safe to apply from several threads at
 once. `mesolve_map` copies the whole object per trajectory, which costs memory, and is not tested on the GPU.
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
