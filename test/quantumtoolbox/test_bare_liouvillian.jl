@@ -2191,7 +2191,7 @@ end
 # alike. It agrees with the earlier association to 1e-15, the ket path is unchanged, and a solve in the interaction
 # frame started from to_lab(frame, ρ, −t0) stays Hermitian to the bit. On the device the broadcast's complex products
 # are contracted to fused multiply-adds, so the phases of (i, j) and (j, i) are not exact conjugates and the result is
-# Hermitian only to 2e-17 (marked broken, not symmetrised).
+# Hermitian to rounding (about 2e-17), which is accepted as documented and not symmetrised.
 @testset "to_lab keeps a density Hermitian to the bit" begin
     sys, nm, ch = _gnode([3, 4]); dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
     ρ = _herm(12; seed=7); ψ = randn(MersenneTwister(3), ComplexF64, 12); B = randn(MersenneTwister(4), ComplexF64, 12, 3)
@@ -2202,7 +2202,7 @@ end
             R = Array(to_lab(fr, Qobj(on(ρ); dims=12), t).data)
             old = cis.(-fr.ω .* t) .* ρ .* transpose(cis.(fr.ω .* t))
             @test norm(R - old) <= 1e-15 * norm(old)
-            on === Array ? (@test R == R') : (@test_broken R == R')
+            on === Array && @test R == R'                   # the device is Hermitian to rounding by decision (Eli, 2026-12-16)
             @test norm(R - R') <= 1e-15 * norm(R)
             w = on(frk.ω)                                   # the ket path, as before
             @test Array(to_lab(frk, on(ψ), t)) == Array(cis.(-w .* t) .* on(ψ))
@@ -2215,6 +2215,10 @@ end
         ρ0 = to_lab(fr, Qobj(on(ρ); dims=12), -t0)
         sol = mesolve(L, ρ0, [t0, t0 + 1.0]; params=p, reltol=1e-10, abstol=1e-12, progress_bar=Val(false))
         X0 = Array(ρ0.data); X = Array(sol.states[end].data)
-        on === Array ? (@test X0 == X0' && X == X') : (@test_broken X0 == X0' && X == X')
+        if on === Array
+            @test X0 == X0' && X == X'
+        else                                                # Hermitian to rounding on the device, by decision
+            @test norm(X0 - X0') <= 1e-15 * norm(X0) && norm(X - X') <= 1e-15 * norm(X)
+        end
     end
 end
