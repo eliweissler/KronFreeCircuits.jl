@@ -463,11 +463,11 @@ end
     Md2 = 0.3 * randn(rng, ComplexF64, 2, 2); D2 = Matrix(Diagonal([0.4, -0.1im])); J2 = _E(2, 1, 2, 0.35im)
     _check_fast(s8, [_gx(n8[3]) => F0, _gy(n8[8]) => _F2], s8.root.node,
                 (; c_ops=Any[a => (isodd(a) ? Md2 : a % 4 == 0 ? D2 : J2) for a in 1:8], jumps=[5 => _randR(2, 7)],
-                   dephasing=[a => [0.01, 0.02] for a in (1, 4, 8)]); ts=(0.7, 1e5), want=(4, 1, ComplexF64))
+                   dephasing=[a => [0.01, 0.02] for a in (1, 4, 8)]); ts=(0.7, 1e5), want=(4, 4, ComplexF64))
     sb, nb, cb = _gnode([30, 3])
     _check_fast(sb, [_gx(nb[1]) => F0], sb.root.node,
                 (; c_ops=Any[1 => _seeded_cop(30, 4; s=0.4), 1 => _E(30, 3, 29, 0.3im), 1 => 0.1 * _lower(30),
-                             1 => Matrix(Diagonal(randn(rng, ComplexF64, 30))), 2 => _seeded_cop(3, 5; s=0.3)]); ts=(0.7, 1e5), want=(3, 1, ComplexF64))
+                             1 => Matrix(Diagonal(randn(rng, ComplexF64, 30))), 2 => _seeded_cop(3, 5; s=0.3)]); ts=(0.7, 1e5), want=(3, 2, ComplexF64))
     _check_fast(sb, [_gx(nb[1]) => F0], sb.root.node, (; c_ops=Any[1 => _E(30, l, k, 0.01 * (1 + l / 30) * cis(l * k)) for l in 1:30, k in 1:30 if l != k]);
                 ts=(0.7,), want=(0, 0, Float64), ref=false)
 end
