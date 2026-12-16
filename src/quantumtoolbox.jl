@@ -106,8 +106,9 @@ function to_lab(frame::Frame, ψ, t::Real; density=nothing)
     ψ isa AbstractArray && !(eltype(ψ) <: Number) && _states_vector(ψ)
     frame.ω === nothing && return ψ
     d = _lab_density(frame, density, size(ψ))
-    _bare_reminder(frame)
-    return _rotate_back(frame.ω, ψ, t, d)
+    r = _rotate_back(frame.ω, ψ, t, d)
+    _bare_reminder(frame)                                              # only once the call has succeeded
+    return r
 end
 
 function _check_density_kw(density)
@@ -118,7 +119,7 @@ end
 
 @noinline _states_vector(ψ) =
     throw(ArgumentError("to_lab takes one state, got a $(typeof(ψ)) of $(length(ψ)) elements. For the saved states of " *
-                        "a solution broadcast it, to_lab.(Ref(frame), sol.states, sol.times)"))
+                        "a solution broadcast it, to_lab.(Ref(frame), sol.states, sol.times_states)"))
 
 # Whether `to_lab` rotates both sides of a state of size `sz`. Unset, the frame's own flag, except that a ket frame
 # refuses a square N×N matrix, which may be a density or N kets.
@@ -138,7 +139,8 @@ function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat{<:Number}, t::Re
     w = copyto!(similar(ψ, Float64, length(ω)), ω)                    # ω where ψ lives
     density || return cis.(-w .* t) .* ψ
     size(ψ) == (length(ω), length(ω)) ||
-        throw(DimensionMismatch("to_lab: a density frame of $(length(ω)) states needs a square density, got $(size(ψ))"))
+        throw(DimensionMismatch("to_lab: rotating both sides (a density frame or density=true) needs a square density " *
+                                "of $(length(ω))×$(length(ω)), got $(size(ψ)). Pass density=false for a ket or a block of kets"))
     return cis.(-w .* t) .* ψ .* transpose(cis.(w .* t))
 end
 
@@ -333,8 +335,9 @@ Keywords
 - `frame` is `:interaction` (the default) or `:lab`, see below.
 - `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too.
 
-The coefficients `f_k(p, t)` must return a `Real`. Any other value throws an `ArgumentError` during the solve, a
-complex one with zero imaginary part included. Each drive port must be Hermitian on the basis of the solve.
+The coefficients `f_k(p, t)` must return a real value. A complex value with an imaginary part of exactly zero passes as
+its real part. Any other value throws an `ArgumentError` during the solve, naming the drive. Each drive port must be
+Hermitian on the basis of the solve.
 
 # Collapse operators in the dressed basis
 

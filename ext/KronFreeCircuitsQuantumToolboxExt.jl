@@ -181,11 +181,15 @@ Base.show(io::IO, ::MIME"text/plain", L::KronFreeSciMLOperator) = show(io, L)
 # entries, the size of ρ, formed here once by applying the operator to the identity (nothing N²×N²). `expect` applies
 # the operator to the state, a ket or a density as an N×N block, matrix free.
 function _static(L::KronFreeSciMLOperator)
-    L.op isa KronFreeApply && L.constant ||
-        throw(ArgumentError("only a static operator of the bare basis (qt_operator, qt_hamiltonian) is an observable, " *
-                            "got $L, which depends on time"))
-    return L.op
+    L.op isa KronFreeApply && L.constant && return L.op
+    L.op isa Union{KronFreeApply,InteractionApply} && _time_dependent(L)
+    throw(ArgumentError("only a static operator of the bare basis (qt_operator, qt_hamiltonian) is an observable, got " *
+                        "$L, a Liouvillian or a collapse operator"))
 end
+@noinline _time_dependent(L) =
+    throw(ArgumentError("expect takes a static observable, and $L depends on time (a driven Hamiltonian or one in an " *
+                        "interaction frame). For its value at a time t apply it as H(ψ, p, t), or take a static object " *
+                        "of qt_operator or qt_hamiltonian"))
 function _dense(L::KronFreeSciMLOperator)
     A = _static(L)
     X = similar(A.H.diag, ComplexF64, L.N, L.N)
@@ -200,7 +204,9 @@ function _observe(O::_BareObservable, x::AbstractVecOrMat)
     A = _static(O.data)
     size(x, 1) == O.data.N ||
         throw(DimensionMismatch("expect: the operator acts on $(O.data.N) states, the state has $(size(x, 1)) rows"))
-    return _apply!(A, similar(x, ComplexF64), x, true, false)
+    # A structured density (Diagonal, Hermitian, sparse, a lazy adjoint) is copied into the storage of the operator
+    y = x isa DenseArray ? x : copyto!(similar(A.H.diag, eltype(x), size(x)), x)
+    return _apply!(A, similar(A.H.diag, ComplexF64, size(y)), y, true, false)
 end
 QuantumToolbox.expect(O::_BareObservable, ψ::QuantumObject{Ket}) = ComplexF64(dot(ψ.data, _observe(O, ψ.data)))
 function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})
@@ -214,13 +220,17 @@ end
 _coefficients!(c, ::Tuple{}, p, t, k, names) = c
 function _coefficients!(c, fs::Tuple, p, t, k, names)
     x = first(fs)(p, t)
-    names === nothing || x isa Real || _not_real(k, names[k], x)
-    c[k] = x
+    c[k] = names === nothing ? x : _real_coefficient(x, k, names)
     return _coefficients!(c, Base.tail(fs), p, t, k + 1, names)
 end
+# A real value, or a complex one whose imaginary part is exactly zero, at its real part. Anything else is refused.
+@inline _real_coefficient(x::Real, k, names) = x
+@inline _real_coefficient(x::Complex, k, names) = iszero(imag(x)) ? real(x) : _not_real(k, names[k], x)
+_real_coefficient(x, k, names) = _not_real(k, names[k], x)
 @noinline _not_real(k, name, x) =
     throw(ArgumentError("the coefficient of drive $k, $name, returned $(repr(x)) of type $(typeof(x)). The coefficients " *
-                        "of drive_liouvillian must be real"))
+                        "of drive_liouvillian must be real. A complex value is taken only when its imaginary part is " *
+                        "exactly zero"))
 
 # The operator over the callable `f` on a basis of dimension N: on an N-vector (`batch = false`) or on N×m blocks of
 # any m (`batch = true`).
@@ -580,13 +590,22 @@ function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol
     return _bare_qobjevo(F, N), Frame(Ω, false, :bare)
 end
 
+# A driven Hamiltonian of the bare basis in the lab frame is a sum whose first term is H0, and the dressed one in the
+# interaction frame is a DressedInteraction. QuantumToolbox's generic `expect` of a ket reads such a sum at whatever
+# coefficients it last held, the drives off for a fresh object, and has no method for a density. Both are refused here.
+const _TimeDependent = Union{QuantumObjectEvolution{Operator,<:Any,<:SMO.AddedOperator{<:Any,<:Tuple{KronFreeSciMLOperator,Vararg}}},
+                             QuantumObjectEvolution{Operator,<:Any,<:DressedInteraction}}
+QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Ket}) = _time_dependent(O.data)
+QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Operator}) = _time_dependent(O.data)
+
 function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
     KronFreeCircuits._check_density_kw(density)
     _check_state_type(ψ, "to_lab")
     frame.ω === nothing && return ψ
     d = KronFreeCircuits._lab_density(frame, density, size(ψ.data))
-    KronFreeCircuits._bare_reminder(frame)
-    return Qobj(_rotate_back(frame.ω, ψ.data, t, d); type=ψ.type, dims=ψ.dimensions)
+    r = Qobj(_rotate_back(frame.ω, ψ.data, t, d); type=ψ.type, dims=ψ.dimensions)
+    KronFreeCircuits._bare_reminder(frame)                             # only once the call has succeeded
+    return r
 end
 
 # ---- master equation in the dressed basis (secular model), on vec(ρ):

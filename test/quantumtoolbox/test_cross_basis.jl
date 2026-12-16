@@ -259,10 +259,26 @@ const _XB_FR = (p, t) -> 0.2 * sin(25.0t + 0.3)
         on === CuArray && @test abs(expect(qt_operator(sys, keys[2]; basis=:bare, on), sol.states[end]) -
                                     tr(Ps[2] * Array(sol.states[end].data))) <= 1e-12
     end
-    # a time-dependent operator is no observable
-    H, _ = drive_hamiltonian(sys, dr; basis=:bare, frame=:interaction)
-    m = errmsg(() -> expect(H, _xb_q(ρ0)))
-    @test m isa String && occursin("depends on time", m)
+    # a density stored as a structured matrix, against the dense trace
+    O, P = Os[2], Ps[2]; d = Diagonal(ComplexF64.(real.(diag(ρ0))))
+    for x in (d, Hermitian(ρ0), Symmetric(real.(ρ0)), sparse(ρ0), copy(ρ0)')
+        @test abs(expect(O, Qobj(x; dims=12)) - tr(P * Matrix(x))) <= 1e-13
+    end
+    # a time-dependent operator is no observable. Unrefused, QuantumToolbox's generic expect of a ket reads a driven
+    # sum at the coefficients it last held, the drives off. Static objects with no drives stay observables.
+    Hs = (first(drive_hamiltonian(sys, dr; basis=:bare, frame=:interaction)), first(drive_hamiltonian(sys, dr; basis=:bare)),
+          first(drive_hamiltonian(sys, dr; frame=:interaction)))
+    for H in Hs, x in (_xb_q(ρ0), _xb_k(ψ0), _xb_k(ψ0)')
+        m = errmsg(() -> expect(H, x))
+        @test m isa String && occursin("depends on time", m) && occursin("H(ψ, p, t)", m)
+    end
+    H0 = _xb_host(operator(sys)); E0 = minimum(energies(sys))
+    for H in (first(drive_hamiltonian(sys, Pair[]; basis=:bare)), qt_hamiltonian(sys; basis=:bare))
+        @test abs(expect(H, _xb_q(ρ0)) - 2π * tr((H0 - E0 * I) * ρ0)) <= 1e-9
+    end
+    L = first(drive_liouvillian(sys, Pair[]; basis=:bare))
+    m = errmsg(() -> QuantumToolbox.mat2vec(L.data))
+    @test m isa String && occursin("a Liouvillian or a collapse operator", m)
 end
 
 # The density keyword of to_lab. A ket frame refuses a square N×N state unless told what it is, density=true rotates
@@ -290,11 +306,35 @@ end
     # the saved states of a solve
     H2, f2 = drive_hamiltonian(sys, dr; frame=:interaction, n=2)
     sol = sesolve(H2, _xb_k([1.0, 0.0]), [0.0, 0.25]; _XB_KW...)
-    for f in (f2, fd, fl), x in (sol.states, [s.data for s in sol.states])
+    for f in (f2, fd, fl, fb), x in (sol.states, [s.data for s in sol.states])
         m = errmsg(() -> to_lab(f, x, 0.25))
-        @test m isa String && occursin("to_lab.(Ref(frame), sol.states, sol.times)", m)
+        @test m isa String && occursin("to_lab.(Ref(frame), sol.states, sol.times_states)", m)
     end
-    @test all(a.data == to_lab(f2, s, t).data for (a, s, t) in zip(to_lab.(Ref(f2), sol.states, sol.times), sol.states, sol.times))
+    @test sol.times_states == sol.times
+    @test all(a.data == to_lab(f2, s, t).data for (a, s, t) in zip(to_lab.(Ref(f2), sol.states, sol.times_states), sol.states, sol.times_states))
+    # with e_ops and no saveat QuantumToolbox keeps the final state only, and sol.times is still the whole tlist
+    tl = [0.0, 0.1, 0.25]
+    full = sesolve(H2, _xb_k([1.0, 0.0]), tl; _XB_KW...)
+    sole = sesolve(H2, _xb_k([1.0, 0.0]), tl; e_ops=[qt_operator(sys, _n(1); n=2)], _XB_KW...)
+    @test length(sole.states) == 1 && sole.times == tl && sole.times_states == [0.25]
+    r = to_lab.(Ref(f2), sole.states, sole.times_states)
+    @test length(r) == 1 && _xb_d(r[1].data, to_lab(f2, full.states[end], 0.25).data) <= 1e-12
+    # the other cells of the keyword table. density=false on a density frame takes a block's rows, the lab frame
+    # returns any state as it is whatever the keyword and still checks it, a SuperOperator is no state
+    B = Qobj(ρ[:, 1:3]; type=Operator(), dims=((12,), (3,)))
+    @test _xb_d(to_lab(fd, B, t; density=false).data, cis.(-fd.ω .* t) .* ρ[:, 1:3]) <= 1e-15
+    @test_throws DimensionMismatch to_lab(fd, B, t)
+    for x in (_xb_q(ρ), B, _xb_k(ρ[:, 1]), ρ), d in (nothing, true, false)
+        @test to_lab(fl, x, t; density=d) === x
+    end
+    @test_throws ArgumentError to_lab(fl, _xb_q(ρ), t; density=1)
+    S = spre(_xb_q(ρ))
+    for f in (fk, fb, fd, fl)
+        m = errmsg(() -> to_lab(f, S, t))
+        @test m isa String && occursin("takes a Ket or an Operator", m)
+    end
+    m = errmsg(() -> to_lab(fk, _xb_k(ρ[:, 1]), t; density=true))
+    @test m isa DimensionMismatch && occursin("density=true", m.msg) && occursin("density=false", m.msg)
 end
 
 # Both conversions take a Ket or an Operator only.
@@ -470,4 +510,204 @@ end
     s = sprint(show, MIME("text/plain"), last(drive_hamiltonian(sys, dr; frame=:interaction)))
     @test occursin("basis dressed", s) && occursin("ket", s) && !occursin("to_lab", s)
     @test occursin("basis unknown", sprint(show, Frame(nothing))) && occursin("lab", sprint(show, Frame(nothing)))
+end
+
+# A density solved by mesolve with the dressed interaction Hamiltonian of drive_hamiltonian, a ket frame, comes back
+# with density=true and equals the dressed lab solve. QuantumToolbox warns on the lazy Liouvillian it builds from that
+# Hamiltonian, so its solve runs under a logger that drops the warning.
+@testset "to_lab density=true after mesolve with the dressed interaction Hamiltonian" begin
+    sys = _XB_S12; V = eigenvectors(sys); dr = [_n(1) => _XB_FS, _n(2) => _XB_FR]; T = 0.5; tl = [0.0, T]
+    ρ0 = _xb_q(V' * _xb_herm(12; seed=5) * V)
+    ρlab = mesolve(first(drive_hamiltonian(sys, dr)), ρ0, tl; _XB_KW...).states[end].data
+    H, fk = drive_hamiltonian(sys, dr; frame=:interaction)
+    ρI = Base.CoreLogging.with_logger(Base.CoreLogging.NullLogger()) do
+        mesolve(H, ρ0, tl; _XB_KW...).states[end]
+    end
+    @test !fk.density && fk.basis === :dressed
+    @test_throws ArgumentError to_lab(fk, ρI, T)
+    d = _xb_d(to_lab(fk, ρI, T; density=true).data, ρlab)
+    _XB_VERBOSE && println("  dressed interaction mesolve, density=true against the lab solve: ", d)
+    @test d <= 1e-8
+    @test _xb_d(to_lab(fk, ρI, T; density=false).data, ρlab) > 1e-2               # rows only is not the density
+end
+
+# ---- From the second adversary of the conversions. Operators written by hand with kron. The charge basis of 2·8+1
+#      states holds n = −8, …, 8, and a product basis has axis 1 fastest, so an operator on child 1 of two is
+#      kron(I, P) and one on child 2 is kron(P, I).
+const _XC_ND = Diagonal(ComplexF64.(-8:8)); const _XC_XD = Diagonal(cis.(2π * 0.1 .* (-8:8)))   # n and exp(2πi 0.1 n)
+_xc_x(i) = (Symbol("phi_$i"), exp2pin(0.1))
+_xc_eye(n) = Matrix{ComplexF64}(I, n, n)
+_xc_lp(sys, leaf, D) = (V = Matrix{ComplexF64}(eigenvectors(sys, leaf)); V' * D * V)       # on a leaf's kept states
+_xc_mat(N, m=N; seed=1) = randn(MersenneTwister(seed), ComplexF64, N, m)
+_xc_blk(M) = Qobj(Matrix{ComplexF64}(M); type=Operator(), dims=((size(M, 1),), (size(M, 2),)))
+# (name, key, matrix) of a node over two charge-basis leaves, :H for qt_hamiltonian
+function _xc_hand2(sys, node)
+    c = node.children; n1 = _xc_lp(sys, c[1], _XC_ND); n2 = _xc_lp(sys, c[2], _XC_ND)
+    x1 = _xc_lp(sys, c[1], _XC_XD); x2 = _xc_lp(sys, c[2], _XC_XD); d1 = size(n1, 1); d2 = size(n2, 1)
+    return Any[("n1", _n(1), kron(_xc_eye(d2), n1)), ("n2", _n(2), kron(n2, _xc_eye(d1))), ("x1", _xc_x(1), kron(_xc_eye(d2), x1)),
+               ("x2", _xc_x(2), kron(x2, _xc_eye(d1))), ("[n1,n2]", [_n(1), _n(2)], kron(n2, n1)),
+               ("[x1,n2]", [_xc_x(1), _n(2)], kron(n2, x1)), ("[n2,x1]", [_n(2), _xc_x(1)], kron(n2, x1)),
+               ("[x1,x2]", [_xc_x(1), _xc_x(2)], kron(x2, x1))]
+end
+# 2π (H0 − E₀) of a node that keeps every product state, from its spectrum
+_xc_handH(sys, node=sys.root.node) =
+    (V = Matrix{ComplexF64}(eigenvectors(sys, node)); E = energies(sys, node); 2π * (V * Diagonal(E .- minimum(E)) * V'))
+_xc_obs(sys, key, node; kw...) =
+    key === :H ? qt_hamiltonian(sys, node; basis=:bare, kw...) : qt_operator(sys, key, node; basis=:bare, kw...)
+
+# Every bare observable against its matrix by hand. What mesolve takes (mat2vec of the adjoint of the data) and expect
+# of a ket, a Hermitian density and a matrix that is not Hermitian.
+function _xc_check_obs(sys, node, hand; on=Array, tol=1e-12)
+    for (name, key, P) in hand
+        N = size(P, 1); O = _xc_obs(sys, key, node; on); s = tol * max(1, norm(P))
+        @test ishermitian(O.data) == (norm(P - P') <= 1e-12 * norm(P))
+        ev = Array(QuantumToolbox.mat2vec(adjoint(QuantumToolbox.get_data(O))))
+        @test maximum(abs, ev - vec(Matrix(P'))) <= s
+        ψ = _xb_vec(N; seed=3); ρ = _xb_herm(N; seed=4); A = _xc_mat(N; seed=9)
+        @test abs(dot(ev, vec(ρ)) - tr(P * ρ)) <= s
+        @test abs(expect(O, Qobj(on(ψ); type=Ket(), dims=N)) - ψ' * P * ψ) <= s
+        @test abs(expect(O, Qobj(on(ρ); dims=N)) - tr(P * ρ)) <= s
+        @test abs(expect(O, Qobj(on(A); dims=N)) - tr(P * A)) <= s * norm(A)
+    end
+end
+@testset "bare observables against kron by hand" begin
+    r12 = _XB_S12.root.node; h12 = [_xc_hand2(_XB_S12, r12)..., ("H", :H, _xc_handH(_XB_S12))]
+    _xc_check_obs(_XB_S12, r12, h12)
+    so = _xb_two(indices([5, 12, 1, 9, 3, 7, 11, 2, 8, 4, 10, 6]); k1=indices([3, 1, 2]), k2=indices([2, 4, 1, 3]))
+    _xc_check_obs(so, so.root.node, [_xc_hand2(so, so.root.node)..., ("H", :H, _xc_handH(so))])
+    s15, mid, l3 = _nl_three(indices([4, 2, 6, 3, 9]))
+    _xc_check_obs(s15, mid, _xc_hand2(s15, mid))                                   # a child of the root, 3 × 4
+    _xc_check_obs(s15, l3, Any[("n3", _n(3), Matrix(_XC_ND)), ("x3", _xc_x(3), Matrix(_XC_XD))])   # a leaf, its raw basis
+    CUDA.functional() && _xc_check_obs(_XB_S12, r12, h12; on=CuArray)
+end
+
+# The density keyword of to_lab, the whole table. Frame (ket, density, lab) × input (a ket, a block narrower and one
+# wider than N, a square N×N) × density (unset, true, false, anything else), as a Qobj and as a plain array, against
+# phases in BigFloat. :rows is e^{−iΩt} X, :both is e^{−iΩt} X e^{iΩt}, :same the input itself, a type a refusal.
+const _XC_LAB_TABLE = Dict(
+    (:ket, :ket) => (:rows, DimensionMismatch, :rows), (:ket, :block) => (:rows, DimensionMismatch, :rows),
+    (:ket, :square) => (ArgumentError, :both, :rows), (:density, :ket) => (DimensionMismatch, DimensionMismatch, :rows),
+    (:density, :block) => (DimensionMismatch, DimensionMismatch, :rows), (:density, :square) => (:both, :both, :rows),
+    (:lab, :ket) => (:same, :same, :same), (:lab, :block) => (:same, :same, :same), (:lab, :square) => (:same, :same, :same))
+_xc_rows(ω, x, t) = [cis(-big(w) * big(t)) for w in ω] .* Complex{BigFloat}.(Array(x))
+_xc_both(ω, x, t) = (ph = [cis(-big(w) * big(t)) for w in ω]; ph .* Complex{BigFloat}.(Array(x)) .* transpose(conj.(ph)))
+_xc_bd(r, want) = Float64(maximum(abs, Complex{BigFloat}.(Array(r)) - want))
+function _xc_lab_table(ω; on=Array, qobj=true, t=0.7)
+    N = length(ω)
+    inputs = (:ket => _xb_vec(N; seed=1), :block => _xc_mat(N, N == 1 ? 2 : N - 1; seed=2),
+              :block => _xc_mat(N, N + 2; seed=3), :square => _xc_mat(N; seed=4))
+    for (fname, fr) in (:ket => Frame(ω, false), :density => Frame(ω, true), :lab => Frame(nothing, false)), (iname, x0) in inputs
+        x = qobj ? (ndims(x0) == 1 ? Qobj(on(x0); type=Ket(), dims=N) : Qobj(on(x0); type=Operator(), dims=((N,), (size(x0, 2),)))) : on(x0)
+        for (want, kw) in zip(_XC_LAB_TABLE[(fname, iname)], ((;), (; density=true), (; density=false)))
+            if want isa Type
+                @test_throws want to_lab(fr, x, t; kw...)
+            elseif want === :same
+                @test to_lab(fr, x, t; kw...) === x
+            else
+                r = to_lab(fr, x, t; kw...); d = qobj ? r.data : r
+                @test d isa (on === Array ? Array : CuArray)
+                qobj && @test r.type == x.type && r.dimensions == x.dimensions
+                @test _xc_bd(d, want === :rows ? _xc_rows(ω, x0, t) : _xc_both(ω, x0, t)) <= 1e-13
+            end
+        end
+        for bad in (1, :yes, missing, "true")
+            m = errmsg(() -> to_lab(fr, x, t; density=bad))
+            @test m isa String && occursin("density must be nothing, true or false", m)
+        end
+    end
+end
+# The density keyword of to_dressed, the whole table, at n = all kept, fewer and 1. A square N×N input gives n×n with
+# density=true and n×N with density=false.
+function _xc_dressed_table(sys, node; on=Array)
+    V = Matrix{ComplexF64}(eigenvectors(sys, node)); N, nk = size(V)
+    inputs = (:ket => _xb_vec(N; seed=1), :block => _xc_mat(N, N == 1 ? 2 : N - 1; seed=2),
+              :block => _xc_mat(N, N + 2; seed=3), :square => _xc_mat(N; seed=4))
+    for (iname, x0) in inputs, n in unique((nk, max(1, nk - 2), 1))
+        W = V[:, 1:n]
+        x = ndims(x0) == 1 ? Qobj(on(x0); type=Ket(), dims=N) : Qobj(on(x0); type=Operator(), dims=((N,), (size(x0, 2),)))
+        function rows(r)
+            @test r.data isa Array && _xb_d(r.data, W' * x0) <= 1e-13
+            @test iname === :ket ? (isket(r) && size(r) == (n,)) : (isoper(r) && r.dimensions == _xc_blk(zeros(n, size(x0, 2))).dimensions)
+        end
+        if iname === :square
+            @test_throws ArgumentError to_dressed(sys, x, node; n)
+            r = to_dressed(sys, x, node; n, density=true)
+            @test r.data isa Array && isoper(r) && size(r) == (n, n) && _xb_d(r.data, W' * x0 * W) <= 1e-13
+            rows(to_dressed(sys, x, node; n, density=false))
+        else
+            rows(to_dressed(sys, x, node; n)); rows(to_dressed(sys, x, node; n, density=false))
+            @test_throws ArgumentError to_dressed(sys, x, node; n, density=true)
+        end
+        for bad in (1, :yes, missing)
+            m = errmsg(() -> to_dressed(sys, x, node; n, density=bad))
+            @test m isa String && occursin("density must be nothing, true or false", m)
+        end
+    end
+end
+@testset "the density keyword tables" begin
+    ω = last(drive_hamiltonian(_XB_S12, [_n(1) => _XB_FS]; basis=:bare, frame=:interaction)).ω
+    @test length(ω) == 12 && maximum(ω) > 10
+    _xc_lab_table(ω); _xc_lab_table(ω; qobj=false)
+    CUDA.functional() && (_xc_lab_table(ω; on=CuArray); _xc_lab_table(ω; on=CuArray, qobj=false))
+    _xc_lab_table([3.3]); _xc_lab_table([3.3]; qobj=false)                         # one state, a ket and a 1×1 operator meet
+    _xc_dressed_table(_XB_S12, _XB_S12.root.node)
+    s15, mid, l3 = _nl_three(indices([4, 2, 6, 3, 9]))
+    _xc_dressed_table(s15, mid); _xc_dressed_table(s15, l3)
+    s1 = _xb_two(lowest(1); k1=lowest(1), k2=lowest(1)); _xc_dressed_table(s1, s1.root.node)                 # one state
+    CUDA.functional() && _xc_dressed_table(_XB_S12, _XB_S12.root.node; on=CuArray)
+end
+
+# Frame with its basis. Equality, hashing, copies, what the constructors convert and refuse, every show form.
+@testset "Frame equality, hash, copy and show" begin
+    fa = Frame([1.0, 2.0], false, :bare); fd = Frame([1.0, 2.0], false, :dressed); fn = Frame([1.0, 2.0])
+    @test fa != fd && fa != fn && fd != fn && !isequal(fa, fd) && hash(fa) != hash(fd) && hash(fa) != hash(fn)
+    @test fn == Frame([1.0, 2.0], false) == Frame([1.0, 2.0], false, nothing) && hash(fn) == hash(Frame([1.0, 2.0], false, nothing))
+    same = Frame([1.0, 2.0], false, :bare)
+    @test same == fa && hash(same) == hash(fa) && same in Set([fa]) && haskey(Dict(fa => 1), same) && length(unique([fa, same, fd, fn])) == 3
+    @test Frame([1.0], true, :bare) != Frame([1.0], false, :bare) && Frame(nothing, false, :bare) != fa && Frame(nothing) == Frame(nothing, false, nothing)
+    for f in (fa, Frame(nothing, true, :dressed)), c in (copy(f), deepcopy(f))
+        @test c == f && c.basis === f.basis && c.density == f.density && (f.ω === nothing ? c.ω === nothing : c.ω !== f.ω)
+    end
+    @test Frame(0:2, true, :bare).ω == [0.0, 1.0, 2.0] && Frame([1, 2]).ω isa Vector{Float64}
+    @test_throws ArgumentError Frame([1.0], false, :foo)
+    @test_throws MethodError Frame([1.0], false, "bare")
+    @test_throws MethodError Frame([1.0], 1)
+    @test_throws InexactError Frame([1.0 + 1im])
+    @test length(to_lab.(Ref(fn), [rand(2), rand(2), rand(2)], [0.1, 0.2, 0.3])) == 3
+    line = "A state bound for the dressed basis goes through to_lab with this frame first and to_dressed after."
+    for (f, s) in ((fa, "Frame(interaction, 2 states, ket, basis bare)"), (fd, "Frame(interaction, 2 states, ket, basis dressed)"),
+                   (fn, "Frame(interaction, 2 states, ket, basis unknown)"), (Frame(nothing, true, :dressed), "Frame(lab, density, basis dressed)"),
+                   (Frame(nothing), "Frame(lab, ket, basis unknown)"), (Frame([1.0, 2.0], true, :bare), "Frame(interaction, 2 states, density, basis bare)"),
+                   (Frame(nothing, false, :bare), "Frame(lab, ket, basis bare)"))
+        @test repr(f) == s && sprint(print, f) == s && string(f) == s && repr((1, f)) == "(1, $s)"
+        @test repr(MIME"text/plain"(), (1, f)) == "(1, $s)" && !occursin(line, repr(MIME"text/plain"(), [f]))
+        @test repr(MIME"text/plain"(), f) == (f.basis === :bare ? s * "\n  " * line : s)
+    end
+end
+
+# Bare observables as e_ops of sesolve, both frames, against the trace with the hand-built operator on the saved state
+# and in the lab frame against a dense sesolve. In mcsolve a bare e_op equals the dense one, trajectory by trajectory.
+@testset "bare observables as e_ops in sesolve and mcsolve" begin
+    sys = _XB_S12; node = sys.root.node; h = _xc_hand2(sys, node); PH = _xc_handH(sys)
+    Pn1 = h[1][3]; Pn2 = h[2][3]; Px1 = h[3][3]; Pj = h[6][3]
+    dr = [_n(1) => _XB_FS, _n(2) => _XB_FR]; tl = collect(range(0, 0.2; length=5)); ψ0 = _xb_vec(12; seed=2)
+    Hd = QobjEvo((_xb_q(PH), (_xb_q(2π * Pn1), _XB_FS), (_xb_q(2π * Pn2), _XB_FR)))
+    hands = [Pn1, Px1, Pn2, PH, Pj]
+    eops = Any[qt_operator(sys, _n(1); basis=:bare), qt_operator(sys, _xc_x(1); basis=:bare), _xb_q(Pn2),
+               qt_hamiltonian(sys; basis=:bare), qt_operator(sys, [_xc_x(1), _n(2)]; basis=:bare)]
+    ref = sesolve(Hd, _xb_k(ψ0), tl; e_ops=[_xb_q(P) for P in hands], saveat=tl, _XB_KW...)
+    @test maximum(abs, imag.(ref.expect[2, :])) > 1e-2                              # a conjugation would show
+    for frame in (:lab, :interaction)
+        H, _ = drive_hamiltonian(sys, dr; basis=:bare, frame)
+        sol = sesolve(H, _xb_k(ψ0), tl; e_ops=eops, saveat=tl, _XB_KW...)
+        for i in eachindex(hands), j in eachindex(tl)
+            ψ = sol.states[j].data
+            @test abs(sol.expect[i, j] - ψ' * hands[i] * ψ) <= 1e-11
+            frame === :lab && @test abs(sol.expect[i, j] - ref.expect[i, j]) <= 1e-8
+        end
+    end
+    C = _xb_q(0.3 * Px1); t3 = [0.0, 0.05, 0.1]; mkw = (; ntraj=20, progress_bar=Val(false), ensemblealg=QuantumToolbox.EnsembleSerial())
+    m1 = mcsolve(_xb_q(PH), _xb_k(ψ0), t3, [C]; e_ops=[qt_operator(sys, _xc_x(1); basis=:bare)], rng=MersenneTwister(1), mkw...)
+    m2 = mcsolve(_xb_q(PH), _xb_k(ψ0), t3, [C]; e_ops=[_xb_q(Px1)], rng=MersenneTwister(1), mkw...)   # serial, so the draws match
+    @test maximum(abs, m1.expect - m2.expect) <= 1e-12
 end

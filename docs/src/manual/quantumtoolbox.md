@@ -182,6 +182,7 @@ round.([pd pb]; digits=3)
 `dρ/dt = −i [H(t), ρ] + Σ_k (L_k ρ L_k† − ½ {L_k† L_k, ρ})` for `mesolve(L, ρ0, tlist)`.
 `H(t)` is that of `drive_hamiltonian` for the same drives.
 The drive coefficients must return real numbers, and each drive port must be Hermitian.
+A complex value with an imaginary part of exactly zero passes as its real part.
 The Liouvillian, `n²×n²` or `N²×N²`, is never formed.
 
 The collapse operators come in two forms, which may be given together and whose dissipators add.

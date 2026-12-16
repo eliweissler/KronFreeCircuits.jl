@@ -328,20 +328,22 @@ end
     end
 end
 
-# What a coefficient of drive_liouvillian may return. Every Real that converts to Float64 is taken at its value.
-# Anything else is the ArgumentError that names the drive, also a complex number with zero imaginary part, missing,
-# nothing and an array. A coefficient that throws is not caught
+# What a coefficient of drive_liouvillian may return. Every Real that converts to Float64 is taken at its value, and so
+# is a complex number whose imaginary part is exactly zero. Anything else is the ArgumentError that names the drive, a
+# complex number with any other imaginary part however small, missing, nothing and an array. A coefficient that throws
+# is not caught
 @testset "coefficient values of drive_liouvillian ($basis, $frame)" for basis in (:bare, :dressed), frame in (:lab, :interaction)
     sys = SYSTEMS[1][2]; k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
     ρ = vec(test_density(36).data)
     apply(v) = (w = similar(ρ); first(drive_liouvillian(sys, [k1 => F0, k2 => (p, t) -> v]; basis, frame)).data(w, ρ, ρ, P0, 0.7); w)
-    for (v, same) in ((0.5f0, 0.5), (1, 1.0), (true, 1.0), (big"0.04", 0.04), (π, Float64(π)), (1 // 25, 0.04))
+    for (v, same) in ((0.5f0, 0.5), (1, 1.0), (true, 1.0), (big"0.04", 0.04), (π, Float64(π)), (1 // 25, 0.04),
+                      (0.04 + 0.0im, 0.04), (complex(0.04, -0.0), 0.04), (complex(0.5f0), 0.5), (1 + 0im, 1.0))
         @test apply(v) == apply(same)
     end
-    for v in (0.04 + 0.0im, missing, nothing, [0.04])
+    for v in (0.04 + 1e-300im, complex(0.04, NaN), 0.04im, missing, nothing, [0.04])
         msg = errmsg(() -> apply(v))
         @test msg isa String && occursin("the coefficient of drive 2, (:phi_2", msg) && occursin("of type $(typeof(v))", msg) &&
-              endswith(msg, "The coefficients of drive_liouvillian must be real")
+              occursin("The coefficients of drive_liouvillian must be real", msg) && endswith(msg, "exactly zero")
     end
     L = first(drive_liouvillian(sys, [k1 => F0, k2 => (p, t) -> error("boom")]; basis, frame))
     @test_throws ErrorException("boom") mesolve(L, test_density(36), _TL_P; progress_bar=Val(false))
@@ -351,7 +353,7 @@ end
 @testset "update_coefficients! is inferred and does not allocate ($kind)" for (kind, sys) in SYSTEMS
     k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
     more = [k2 => (p, t) -> 0.01, k1 => (p, t) -> 0.01 * t, k2 => (p, t) -> _aw(p)[1] * sin(t), k1 => (p, t) -> 0.02 * cos(3t),
-            k2 => (p, t) -> 0.001, k1 => (p, t) -> 0.002, k2 => _FP]
+            k2 => (p, t) -> 0.001, k1 => (p, t) -> 0.002, k2 => _FP, k1 => (p, t) -> complex(0.01 * t)]   # the last complex, real valued
     ψ = qt_ket(sys, (2, 1); basis=:bare).data; ρ = vec(test_density(36).data)
     allocs(F, x, p) = (_SMO.update_coefficients!(F, x, p, 0.7); @allocated _SMO.update_coefficients!(F, x, p, 0.7))
     for extra in ([], more), (make, x) in ((d -> drive_hamiltonian(sys, d; basis=:bare), ψ),
