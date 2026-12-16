@@ -1,10 +1,24 @@
 module KronFreeCircuitsCUDAExt
 
 using KronFreeCircuits, CUDA, cuTENSOR
+using LinearAlgebra: mul!
 import KronFreeCircuits: _diagonal_expectation!, _contraction_operand, _gram, _release!
 
 # Z'Z by `gemm`. `Z' * Z` calls cuBLAS `syrk` or `herk`, which are much slower (see `_gram` in the package).
 _gram(Z::CUDA.StridedCuMatrix{T}) where {T<:CUDA.CUBLAS.CublasFloat} = CUDA.CUBLAS.gemm('C', 'N', Z, Z)
+
+# The BLAS path of the bare master equation's mode products (kernels=:fast). A complex product of device matrices
+# with unit stride in the first dimension goes to cublasZgemm3m, the Gauss form, which at the shapes of these products
+# (an n×n factor, n > 32, on N²/n columns) is about a quarter faster than ZGEMM. Anything else goes to `mul!`.
+function KronFreeCircuits._bare_gemm!(C::CUDA.StridedCuMatrix{ComplexF64}, A::CUDA.StridedCuMatrix{ComplexF64},
+                                      B::CUDA.StridedCuMatrix{ComplexF64}, α, β)
+    m, k = size(A); n = size(B, 2)
+    (size(B, 1) == k && size(C) == (m, n)) || throw(DimensionMismatch("_bare_gemm!: $(size(C)) = $(size(A)) × $(size(B))"))
+    (stride(A, 1) == stride(B, 1) == stride(C, 1) == 1) || return mul!(C, A, B, α, β)
+    CUDA.CUBLAS.cublasZgemm3m(CUDA.CUBLAS.handle(), 'N', 'N', m, n, k, ComplexF64(α), A, max(1, stride(A, 2)), B,
+                              max(1, stride(B, 2)), ComplexF64(β), C, max(1, stride(C, 2)))
+    return C
+end
 
 # A device block goes back to the memory pool at once, with no wait for the garbage collector.
 _release!(X::CUDA.CuArray) = (CUDA.unsafe_free!(X); nothing)

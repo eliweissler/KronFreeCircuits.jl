@@ -24,6 +24,10 @@
     @inbounds Y[t+1] = iszero(β) ? α * acc : α * acc + β * Y[t+1]
 end
 
+# C = α A B + β C for the BLAS path of the mode products. The CUDA extension takes complex device matrices to
+# cuBLAS's Gauss form (cublasZgemm3m), about a quarter faster than ZGEMM at these shapes.
+_bare_gemm!(C, A, B, α, β) = mul!(C, A, B, α, β)
+
 const _BARE_FIBER_MAX = 32          # the largest n of the fiber kernel, BLAS above (n FMAs per entry beyond pays less than a gemm)
 
 # Y = α X ×mid G + β Y on (P, n, Q). The fiber kernel off the host for n ≤ 32, else BLAS: one gemm when P == 1 (a left
@@ -36,11 +40,11 @@ function _bare_mode!(Y::AbstractMatrix, X::AbstractMatrix, G::AbstractMatrix, P:
     elseif P == 1
         mul!(reshape(Y, n, Q), transpose(G), reshape(X, n, Q), α, β)
     elseif Q == 1
-        mul!(reshape(Y, P, n), reshape(X, P, n), G, α, β)
+        _bare_gemm!(reshape(Y, P, n), reshape(X, P, n), G, α, β)
     else
         X3 = reshape(X, P, n, Q); Y3 = reshape(Y, P, n, Q)
         for q in 1:Q
-            mul!(view(Y3, :, :, q), view(X3, :, :, q), G, α, β)
+            _bare_gemm!(view(Y3, :, :, q), view(X3, :, :, q), G, α, β)
         end
     end
     return Y

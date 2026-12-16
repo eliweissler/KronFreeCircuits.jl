@@ -25,7 +25,8 @@ struct _Step{MC,MR}
     kind::Int
     src::Int
     dst::Int
-    G::MC           # complex, for every path
+    G::MC           # complex, for every path (its transpose when `left`)
+    left::Bool      # a gemm from the left on (1, n, Q), G stored as its transpose so that BLAS takes it untransposed
     Gr::MR          # real (0×0 when the factor is complex), for the fiber kernel
     P::Int
     n::Int
@@ -58,7 +59,9 @@ function _fast_run!(F::BareFast, prog, f, fresh::Bool)
         toz = s.dst == 1
         α = toz ? s.α * f : s.α
         β = toz && !fresh ? 1.0 : 0.0
-        if s.kind == 1
+        if s.kind == 1 && s.left
+            KronFreeCircuits._bare_gemm!(reshape(Y, s.n, s.Q), s.G, reshape(X, s.n, s.Q), α, β)
+        elseif s.kind == 1
             usereal = !isempty(s.Gr) && s.n <= KronFreeCircuits._BARE_FIBER_MAX &&
                       !(get_backend(Y) isa KernelAbstractions.CPU)
             KronFreeCircuits._bare_mode!(Y, X, usereal ? s.Gr : s.G, s.P, s.n, s.Q, α, β)
@@ -130,10 +133,11 @@ function _prod(p::_Plan, src, dst, G, geom, α)
     P, n, Q = geom
     real = _isrealish(G)
     Gc = real ? Matrix{ComplexF64}(Base.real.(G)) : Matrix{ComplexF64}(G)
-    return _Step(1, src, dst, adapt(p.on, Gc), adapt(p.on, real ? Matrix{Float64}(Base.real.(G)) : zeros(0, 0)), P, n, Q,
-                 ComplexF64(α))
+    left = P == 1 && !(p.fiber && n <= KronFreeCircuits._BARE_FIBER_MAX)
+    return _Step(1, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
+                 adapt(p.on, real ? Matrix{Float64}(Base.real.(G)) : zeros(0, 0)), P, n, Q, ComplexF64(α))
 end
-_adj(p::_Plan, src, dst) = _Step(2, src, dst, adapt(p.on, zeros(ComplexF64, 0, 0)), adapt(p.on, zeros(0, 0)), 0, 0, 0,
+_adj(p::_Plan, src, dst) = _Step(2, src, dst, adapt(p.on, zeros(ComplexF64, 0, 0)), false, adapt(p.on, zeros(0, 0)), 0, 0, 0,
                                  ComplexF64(1))
 _other(k) = k == 2 ? 3 : 2
 
