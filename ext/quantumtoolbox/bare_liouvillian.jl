@@ -353,9 +353,7 @@ end
 _own_scratch(O::KronFreeOperator, m::Int) = O.bands === nothing ? KronFreeCircuits.with_block_capacity(O, m) : O
 
 function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
-    n === nothing ||
-        throw(ArgumentError("n = $n applies to the dressed basis, the bare basis keeps every product state of the node"))
-    _check_request(sys, node, :bare, nothing, on)
+    _check_request(sys, node, :bare, n, on)
     _check_drives(drives)
     H0 = operator(sys, node)
     N = size(H0, 1)

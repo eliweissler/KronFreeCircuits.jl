@@ -31,12 +31,18 @@ end
 # E₀, the lowest kept energy of `node`, wherever it sits in the kept order. Every Hamiltonian is 2π (H0 − E₀ + …).
 _ground_energy(sys::System, node::Node) = minimum(energies(sys, node))
 
-# The validated retained count `n` of a request (all kept when `nothing`), after checking `basis` and `on`.
+# The validated retained count `n` of a request as an `Int` (all kept when `nothing`), after checking `basis` and `on`.
+# `n` belongs to the dressed basis. The bare basis keeps every product state and refuses any `n`.
 function _check_request(sys::System, node::Node, basis::Symbol, n, on)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
+    basis === :bare && n !== nothing &&
+        throw(ArgumentError("n = $n applies to the dressed basis, the bare basis keeps every product state of the node"))
     nk = length(energies(sys, node))
+    n === nothing || n isa Integer && !(n isa Bool) ||
+        throw(ArgumentError("n must be an integer count of kept states, got $(repr(n)) of type $(typeof(n))"))
     n = n === nothing ? nk : n
     1 <= n <= nk || throw(ArgumentError("n = $n is outside 1:$nk, the kept states of the node"))
+    n = Int(n)
     basis === :dressed && on !== Array &&
         throw(ArgumentError("the dressed basis lives on the host; on=$on applies to basis=:bare only"))
     return n

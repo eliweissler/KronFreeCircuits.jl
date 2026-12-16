@@ -45,10 +45,13 @@ function _nl_entry_points(sys, node, key, labels; t=0.7, dressed=true)
     @test _nl_close(apply_at(qt_operator(sys, key, node; basis=:bare), x, t), P * x, s)
     dims = Tuple(materialized(sys, node).dims)
     for l in labels
+        p = LinearIndices(dims)[l...]
         kb = qt_ket(sys, l, node; basis=:bare)
-        @test kb.data == Float64.(1:N .== LinearIndices(dims)[l...])
+        @test kb.data == Float64.(1:N .== p)
         @test to_dressed(sys, kb, node).data ≈ V' * kb.data
-        dressed && @test qt_ket(sys, l, node).data == Float64.(1:n .== dressed_index(sys, node, l))
+        dressed || continue
+        w = abs2.(V[p, :])                                         # the kept state of largest weight, in kept order
+        @test maximum(w) > 0.5 && qt_ket(sys, l, node).data == Float64.(1:n .== argmax(w))
     end
     B = qt_ket(sys, labels, node; basis=:bare)
     @test size(B) == (N, length(labels)) && to_dressed(sys, B, node).data ≈ V' * B.data
@@ -230,6 +233,11 @@ end
     @test minimum(frm.ω) == 0 && all(>=(0), frm.ω)
     H0m = _nl_host(operator(s3, mid)); x = _nl_vec(12)
     @test apply_at(qt_hamiltonian(s3, mid; basis=:bare), x, 0.0) ≈ 2π * (H0m - E₀m * I) * x
+    # n = 1 leaves out the lowest kept state of the child, and the zero stays where it is
+    @test qt_hamiltonian(s3, mid; n=1).data ≈ 2π * Diagonal([Em[1] - E₀m]) && Em[1] > E₀m
+    @test last(drive_hamiltonian(s3, [_n(1) => F0], mid; n=1, frame=:interaction)).ω ≈ [2π * (Em[1] - E₀m)]
+    @test last(drive_liouvillian(s3, [_n(1) => F0], mid; n=1)).ω ≈ [2π * (Em[1] - E₀m)]
+    @test last(drive_liouvillian(s3, [_n(1) => F0], mid; n=3)).ω ≈ 2π .* (Em[1:3] .- E₀m)
     _nl_entry_points(s3, mid, _n(1), [(1, 1), (2, 1)])
     if CUDA.functional()
         @test Array(apply_at(qt_hamiltonian(s3, mid; basis=:bare, on=CuArray), CuArray(x), 0.0)) ≈ 2π * (H0m - E₀m * I) * x
@@ -267,5 +275,36 @@ end
                 @test norm(Array(_rhs(Lg, CuArray(vec(ρa)), 0.7)) - vec(Wb[p, p])) <= 1e-11 * norm(Wb)
             end
         end
+    end
+end
+
+# `n` belongs to the dressed basis. Every entry point refuses it in the bare basis with one message, and refuses an `n`
+# that is not an integer in the dressed basis with an ArgumentError naming `n`. An integer of another type is taken.
+@testset "n in the bare basis and n that is not an integer" begin
+    sys, mid = _nl_three(indices([4, 1, 3, 6]))
+    dr = [_n(1) => F0]; ψ = qt_ket(sys, (1, 1); basis=:bare)
+    for node in (sys.root.node, mid), n in (2, 1, 100)
+        for c in (() -> qt_hamiltonian(sys, node; basis=:bare, n), () -> qt_operator(sys, _n(1), node; basis=:bare, n),
+                  () -> qt_ket(sys, (1, 1), node; basis=:bare, n), () -> qt_ket(sys, [(1, 1)], node; basis=:bare, n),
+                  () -> drive_hamiltonian(sys, dr, node; basis=:bare, n), () -> drive_hamiltonian(sys, dr, node; basis=:bare, frame=:interaction, n),
+                  () -> drive_hamiltonian(sys, dr, node; basis=:bare, batch=true, n), () -> drive_liouvillian(sys, dr, node; basis=:bare, n))
+            @test errmsg(c) == "n = $n applies to the dressed basis, the bare basis keeps every product state of the node"
+        end
+    end
+    for n in (2.0, 2.5, true, 1:2, "2")
+        for c in (() -> qt_hamiltonian(sys; n), () -> qt_operator(sys, _n(1); n), () -> qt_ket(sys, (1, 1); n),
+                  () -> qt_ket(sys, [(1, 1)]; n), () -> to_dressed(sys, ψ; n), () -> drive_hamiltonian(sys, dr; n),
+                  () -> drive_hamiltonian(sys, dr; n, frame=:interaction), () -> drive_liouvillian(sys, dr; n),
+                  () -> drive_liouvillian(sys, dr, mid; n, frame=:lab))
+            m = errmsg(c)
+            @test m isa String && startswith(m, "n must be an integer")
+        end
+    end
+    E = energies(sys); E₀ = minimum(E)
+    for n in (Int8(3), UInt(3), big(3), Int32(3))
+        @test qt_hamiltonian(sys; n).data == qt_hamiltonian(sys; n=3).data == 2π * Diagonal(E[1:3] .- E₀)
+        @test qt_operator(sys, _n(1); n).data == qt_operator(sys, _n(1); n=3).data
+        @test to_dressed(sys, ψ; n).data == to_dressed(sys, ψ; n=3).data
+        @test last(drive_hamiltonian(sys, dr; n, frame=:interaction)).ω == last(drive_liouvillian(sys, dr; n)).ω == 2π .* (E[1:3] .- E₀)
     end
 end

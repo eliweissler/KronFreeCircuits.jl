@@ -5,9 +5,12 @@
 # - `node` is the root (the default) or one of the root's direct children. A deeper node is refused.
 # - `basis = :dressed`: the first `n` kept eigenstates of `node` in kept order (default: all kept), dense, on the host.
 #   `basis = :bare`: `node`'s product basis of its direct children's kept states, each in its kept order, applied
-#   matrix-free by the `KronFreeOperator` (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed.
-# - Units: time in ns, Hamiltonians in rad/ns: `H/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]`, `f_k` in GHz, `E₀` the node's
-#   lowest kept energy (so the ground state carries no phase in either basis). Operators from `qt_operator` carry no 2π.
+#   matrix-free by the `KronFreeOperator` (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed. It
+#   refuses `n`.
+# - Units: time in ns, Hamiltonians in rad/ns: `H/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]`, `f_k` in GHz, `E₀` the lowest
+#   energy among all kept states of the node whatever `n` is, so both bases and every `n` share one energy zero. The
+#   lowest kept state carries no phase. A state the keep left out may lie below it. Operators from `qt_operator` carry
+#   no 2π.
 # - `batch = true` (bare basis only) builds operators that act on an N×m block, for several initial states evolved at
 #   once from the `Operator` of `qt_ket(sys, labels)`; `batch = false` ones act on a single ket. Dressed objects take
 #   either.
@@ -53,8 +56,11 @@ const _QT_NODE = "`node` is the root of `sys` (the default) or one of the root's
     "throws an `ArgumentError`. With `basis = :dressed` the states are the kept eigenstates of `node` in kept order, " *
     "the order of [`energies`](@ref)`(sys, node)`, which the selection rule sets and which need not ascend. `n` takes " *
     "the first `n` of them in that order. With `basis = :bare` the basis is the product of the kept states of the " *
-    "direct children of `node`, each child's in its own kept order, and never anything deeper. E₀ is the lowest kept " *
-    "energy of `node` in both bases, so the dressed energies `E − E₀` and the dressed frame are not negative."
+    "direct children of `node`, each child's in its own kept order, and never anything deeper (a leaf's is its own " *
+    "basis). `n` belongs to the dressed basis and the bare basis refuses it. E₀ is the lowest energy among all kept " *
+    "states of `node` whatever `n` is, so the bare basis and the dressed basis at any `n` share one energy zero. The " *
+    "lowest kept state is at zero even when the first `n` leave it out, and a bare state that the keep left out may " *
+    "lie below zero."
 
 """
     qt_hamiltonian(sys, node=root; basis=:dressed, n=nothing, on=Array, batch=false)
