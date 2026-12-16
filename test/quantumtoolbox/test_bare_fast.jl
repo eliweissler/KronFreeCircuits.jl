@@ -24,6 +24,10 @@ _fast_cops(sys, node, kw; ref=something(get(kw, :c_ops, nothing), ())) =
 _fast_rhs(H, Cs, ρ, Ω, t) = isempty(Ω) ? _lindblad(H, Cs, ρ) : _lindblad(H, Cs, ρ, Ω, t)
 # the size of the terms of one application and the tolerance, with the rounding of Ω t at large t
 _fast_size(H, Cs, Ω, ρ) = (norm(H) + sum(C -> norm(C)^2, Cs; init=0.0) + maximum(abs, Ω; init=0.0)) * norm(ρ)
+# Against the dense equation. The oracle forms cis(Ω t) on its own, and a phase of size max|Ω| |t| is known to about
+# eps max|Ω| |t|, which enters every term of size s once in D and once in D†. So the bound grows with t as the
+# oracle's own error does, and is not loosened further. :fast and :reference build the phases the same way, and are
+# compared at 1e-12 s for every t.
 _fast_tol(s, Ω, t) = 1e-13 * s + 4eps() * maximum(abs, Ω; init=0.0) * abs(t) * s
 
 # One application in both frames at each t on each device. Against the dense equation, then :reference (`ref`), the
@@ -43,7 +47,7 @@ function _check_fast(sys, drives, node, kw; ts=(0.0, -2.1, 1e5), ons=_DEVICES, w
             v = on(vec(ρ)); W = reshape(Array(_rhs(Lf, v, t)), N, N)
             _FAST_WORST[] = max(_FAST_WORST[], norm(W - r) / s)
             @test norm(W - r) <= tol && W == W' && abs(tr(W)) <= 1e-13 * s
-            ref && @test norm(W - reshape(Array(_rhs(Lr, v, t)), N, N)) <= tol
+            ref && @test norm(W - reshape(Array(_rhs(Lr, v, t)), N, N)) <= 1e-12 * s
             w0 = _herm(N; seed=8); w7 = on(vec(w0)); Lf.data(w7, v, v, P0, t, 0.3, -0.7); W7 = reshape(Array(w7), N, N)
             @test W7 == W7' && norm(W7 - (0.3 * r - 0.7 * w0)) <= tol + 1e-13 * norm(w0)
             X = ρ + _antiherm(N, 0.3; seed=32)
@@ -88,9 +92,13 @@ end
         ("a diagonal after an exact cancellation", (X = randn(rng, 4, 4); Matrix(Diagonal(dg)) + (X - X)), tab(Float64)),
         ("a diagonal after an inexact one", (Q = Matrix(qr(randn(rng, 4, 4)).Q); Q' * (Q * Diagonal(dg) * Q') * Q), dense),
     ]
-    for (k, (label, M, want)) in enumerate(cases)
+    boundary = Set(["a diagonal with -0.0 off it", "a diagonal with complex(-0.0, -0.0) off it", "a diagonal with a subnormal off it",
+                    "a diagonal with 1e-300 off it", "a single subnormal entry, a rate that underflows",
+                    "a single entry of 1e-300i, a rate that underflows", "a single entry and a subnormal second one",
+                    "a single entry with -0.0 elsewhere", "a diagonal after an exact cancellation", "a diagonal after an inexact one"])
+    for (label, M, want) in cases
         @testset "$label" begin                                           # the boundaries on the host
-            _check_fast(sys, dr, node, (; c_ops=[2 => M]); want, ons=startswith(label, "a ") && k > 16 ? (Array,) : _DEVICES)
+            _check_fast(sys, dr, node, (; c_ops=[2 => M]); want, ons=label in boundary ? (Array,) : _DEVICES)
         end
     end
     # c·1 and the zero matrix add exactly nothing, also for c = 1e8
@@ -112,16 +120,29 @@ end
     @test size(F.ref.cx) == (24, 24)
 end
 
+# A node of real arithmetic whose local operators all become table data keeps no scratch for complex products (yc and
+# cx 0×0), and its equation is right
+@testset "bare kernels=:fast: a real node with table data only" begin
+    sys = SYSTEMS[1][2]; node = sys.root.node; dr = _BARE_DRIVES(sys)
+    kw = (; c_ops=Any[1 => Matrix(Diagonal(cis.(0.3 .* (1:6)))), 2 => _E(6, 1, 4, 0.3 - 0.2im), 2 => Matrix(Diagonal(0.1:0.1:0.6))],
+          dephasing=[1 => _randg(6, 2)])
+    F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, kw...)).data.op
+    @test eltype(F.ref.H0) <: Real && size(F.ref.yc) == (0, 0) && size(F.ref.cx) == (0, 0)
+    _check_fast(sys, dr, node, kw; ts=(0.7, 1e5), want=(0, false, ComplexF64))
+end
+
 # The diagonal route has no cancellation. For M = 1e4·1 + a small diagonal the dissipator is of size 1e-2 among terms
 # of size 1e8, and the table gives it to rounding of its own size, where m_i m̄_j − ½(|m_i|² + |m_j|²) lost seven
 # digits. Against the dissipator in 256 bits.
 @testset "bare kernels=:fast: a diagonal near a multiple of the identity" begin
     sys, nm, ch = _gnode([3, 4]); node = sys.root.node; N = 12
-    for m in ([1e4 + 0.3, 1e4 - 0.2, 1e4 + 0.5, 1e4 + 0.1], [1e6 + 0.3, 1e6 - 0.2, 1e6 + 0.5, 1e6 + 0.1])
+    for m in ([1e4 + 0.3, 1e4 - 0.2, 1e4 + 0.5, 1e4 + 0.1], [1e6 + 0.3, 1e6 - 0.2, 1e6 + 0.5, 1e6 + 0.1],
+              1e6 * cis(0.7) .* (1 .+ 1e-6 .* [0.3 + 0.1im, -0.2, 0.5 - 0.4im, 0.1im]),
+              1e4 * cis(-2.1) .+ [0.3, -0.2im, 0.5 + 0.2im, 0.1])
         L0 = first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, kernels=:fast))
         L = first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, kernels=:fast, c_ops=[2 => Matrix(Diagonal(m))]))
         ρ = _herm(N; seed=7); v = vec(ρ)
-        mb = big.(m); d = [mb[i] * mb[j] - (mb[i]^2 + mb[j]^2) / 2 for i in 1:4, j in 1:4]
+        mb = big.(m); d = [mb[i] * conj(mb[j]) - (abs2(mb[i]) + abs2(mb[j])) / 2 for i in 1:4, j in 1:4]
         exact = (idx = CartesianIndices((3, 4)); [d[idx[i][2], idx[j][2]] * big(ρ[i, j]) for i in 1:N, j in 1:N])
         D = reshape(_rhs(L, v, 0.7) - _rhs(L0, v, 0.7), N, N)
         @test norm(D - ComplexF64.(exact)) <= 1e-12 * norm(ComplexF64.(exact))
@@ -172,7 +193,9 @@ end
         ("every kind on every child, permuted",
          (; c_ops=Any[3 => J2, 2 => Dph4, 1 => Md3, 3 => Md2, 1 => J3, 2 => J13, 1 => D3, 3 => D2, 2 => Md4]), (3, true, ComplexF64)),
         ("M†M diagonal on one axis and dense on another", (; c_ops=Any[1 => low3, 2 => Md4]), (2, true, nothing)),
-        ("M†M diagonal on every axis", (; c_ops=Any[1 => low3, 2 => low4, 3 => sm2]), (2, true, Float64)),
+        ("M†M diagonal on every axis", (; c_ops=Any[1 => low3, 2 => low4, 3 => [0 0.3; 0.2 0]]), (3, true, nothing)),
+        ("KronFreeOperators alone", (; c_ops=Any[Op, (Og, 0.5), (Oy, -0.3im)]), (0, false, nothing)),
+        ("a table as local operators on three axes", (; c_ops=_table_cops([2 => R2, 3 => R3], [1 => g1])), (0, false, Float64)),
         ("tables on the child of the local operators", (; c_ops=Any[2 => Dph4, 2 => J13, 2 => Md4], jumps=[2 => R2], dephasing=[2 => g2]),
          (1, true, ComplexF64)),
         ("tables on other children", (; c_ops=Any[2 => Dph4, 2 => J13, 2 => Md4], jumps=[1 => R1], dephasing=[3 => g3]), (1, true, ComplexF64)),
@@ -257,9 +280,24 @@ end
     @test Array(w) == wf                                                                # the original keeps its (p, t)
     mul!(w, L2.data, v2)
     @test norm(Array(w) - oracle(ρ2, 5.0, [0.2, 0.4])) <= tolof(ρ2, 5.0, [0.2, 0.4])
+    va = on(vec(ρ)); Lf.data(va, va, va, p, t)                                          # w === v, five arguments
+    @test Array(va) == wf
+    # the out-of-place update has coefficients of its own and shares the scratch, both stay right applied in turn
+    Lu = QuantumToolbox.SciMLOperators.update_coefficients(Lf.data, v, [0.3, 0.2], 4.0)
+    @test Lu.op isa QTExt.BareFast && Lu.op.ref.c !== Lf.data.op.ref.c && Lu.op.ref.c != Lf.data.op.ref.c
+    wu = similar(v); mul!(wu, Lu, v2)
+    @test norm(Array(wu) - oracle(ρ2, 4.0, [0.3, 0.2])) <= tolof(ρ2, 4.0, [0.3, 0.2])
+    mul!(w, Lf.data, v); wu2 = similar(v); mul!(wu2, Lu, v2)
+    @test Array(w) == wf && Array(wu2) == Array(wu)
+    if on === Array                                                                     # one solve against :reference
+        Lr = first(drive_liouvillian(sys, dr; basis=:bare, frame, kw...)); ρ0 = Qobj(ρ; dims=N)
+        sr = mesolve(Lr, ρ0, [0.0, 0.2]; params=p, reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
+        sf = mesolve(Lf, ρ0, [0.0, 0.2]; params=p, reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
+        @test norm(sr - ρ) > 1e-3 && norm(sf - sr) <= 1e-10
+    end
     if _SLOW_FAST
-        # general inputs, blocks refused, the out-of-place update applied in turn with its source, two fast objects and
-        # a reference applied in turn, the user's arrays copied at the build
+        # general inputs, blocks refused, two fast objects and a reference applied in turn, the user's arrays copied at
+        # the build
         for X in (randn(rng, ComplexF64, N, N), triu(ρ))
             Xh = (X + X') / 2; a = Array(_apply_once(Lf, on(vec(X)), t; p))
             @test a == Array(_apply_once(Lf, on(vec(Xh)), t; p)) && norm(a - oracle(Xh, t, p)) <= tolof(Xh, t, p)
@@ -269,11 +307,6 @@ end
         for (vv, ww) in ((on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2))), (on(ComplexF64.(ρ)), on(zeros(ComplexF64, N, N))))
             @test_throws DimensionMismatch Lf.data(ww, vv, vv, p, t)
         end
-        Lu = QuantumToolbox.SciMLOperators.update_coefficients(Lf.data, v, [0.3, 0.2], 4.0)
-        wu = similar(v); mul!(wu, Lu, v2)
-        @test norm(Array(wu) - oracle(ρ2, 4.0, [0.3, 0.2])) <= tolof(ρ2, 4.0, [0.3, 0.2])
-        mul!(w, Lf.data, v); wu2 = similar(v); mul!(wu2, Lu, v2)
-        @test Array(w) == wf && Array(wu2) == Array(wu)
         Lr = first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kw...))
         LB = first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, c_ops=Any[2 => Matrix(Diagonal([0.2, 0.1im, 0.0, 0.3])), 2 => _E(4, 4, 2, 0.3)]))
         aB = Array(_apply_once(LB, v2, -2.1; p)); aR = Array(_apply_once(Lr, v, t; p))
@@ -298,7 +331,8 @@ end
             @test startswith(m, "ArgumentError") && occursin("kernels must be :reference or :fast", m) && occursin(repr(bad), m)
         end
     end
-    @test occursin("basis=:bare", _fast_msg(() -> drive_liouvillian(sys, dr; kernels=:fast)))
+    m = _fast_msg(() -> drive_liouvillian(sys, dr; kernels=:fast))
+    @test startswith(m, "ArgumentError") && occursin("basis=:bare", m)
     @test occursin("basis must be", _fast_msg(() -> drive_liouvillian(sys, dr; basis=:nope, kernels=:fast)))
     @test first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, kw...)).data.op isa QTExt.BareFast
     @test first(drive_liouvillian(sys, dr; basis=:bare, kw...)).data.op isa QTExt.BareLiouvillian

@@ -96,7 +96,6 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     end
     tab = any(!isnothing, D) || any(!isnothing, R) ? (_fast_table(D, R, dims, on),) : ()
     # the scratch the remaining operators read, as the reference sizes it, the rest 0×0
-    N = length(A.Ω)
     isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
     cc = !isempty(dense) || any(C -> isop(C) && !(eltype(C.O) <: Real), rest)
     cplx = cc || any(O -> !(eltype(O) <: Real), (A.H0, A.ops...))
@@ -113,14 +112,16 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     return BareFast(ref, dense, K)
 end
 
-# The damping of diag(m) on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) = −½ |m_i − m_j|² + i Im(m_i m̄_j), in the second
-# form, which has no cancellation (M near a multiple of the identity). The diagonal is exactly zero, the imaginary part
-# is exactly zero for a real m.
+# The damping of diag(m) on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) = −½ |m_i − m_j|² + i Im((m_i − m_j) m̄_j), in the
+# second form, which has no cancellation for M near c·1 with c complex (its error is of the size of |m_i − m_j| |m_j|).
+# Formed for i < j and conjugated into (j, i), so the table is Hermitian to the bit, the diagonal exactly zero, and the
+# imaginary part exactly zero for a real m.
 function _add_diagonal_damping!(Da, m)
-    for j in eachindex(m), i in eachindex(m)
-        i == j && continue
+    for j in eachindex(m), i in 1:j-1
         x, y = m[i], m[j]
-        Da[i, j] += complex(-abs2(x - y) / 2, imag(x) * real(y) - real(x) * imag(y))
+        z = complex(-abs2(x - y) / 2, imag((x - y) * conj(y)))
+        Da[i, j] += z
+        Da[j, i] += conj(z)
     end
     return Da
 end

@@ -1072,7 +1072,7 @@ end
     deep = materialize(Node([l3, mid]; solver=Dense(), keep=lowest(8)), spec3, θ3; extra_terms=pairs3)
     check_bare_cops_rhs(deep, [_n(3) => F0, _n(1) => _F2], deep.root.node,
                         Any[mid => _seeded_cop(4, 1), 1 => _seeded_cop(2, 2), port_operator(deep, _n(2)), mid => Diagonal(cis.([0.3, 1.1, -0.4, 2.0])),
-                            (E = zeros(4, 4); E[1, 3] = 0.3; mid => E)]; kernels=_BOTH_KERNELS)
+                            (E = zeros(ComplexF64, 4, 4); E[1, 3] = 0.3 - 0.2im; mid => E)]; kernels=_BOTH_KERNELS)
     check_bare_cops_rhs(deep, dr, mid, Any[l1 => _seeded_cop(3, 1), 2 => _seeded_cop(5, 2), (port_operator(deep, _n(2), mid), 0.2im), operator(deep, mid)])
     for bad in (l1, deep.root.node, materialized(deep, mid))                           # a grandchild, the node itself, a MaterializedNode
         msg = errmsg(() -> drive_liouvillian(deep, [_n(3) => F0]; basis=:bare, c_ops=[bad => zeros(3, 3)]))
