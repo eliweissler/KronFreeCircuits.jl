@@ -366,7 +366,8 @@ Keywords
   rounding and take the same inputs. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a
   single nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
   products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
-  `M` as given. What it has no faster form for it applies as `:reference` does. The dressed basis refuses `:fast`.
+  `M` after its conversion to double precision. What it has no faster form for it applies as `:reference` does. The
+  dressed basis refuses `:fast`.
 
 The coefficients `f_k(p, t)` must return a real value. A complex value with an imaginary part of exactly zero passes as
 its real part. Any other value throws an `ArgumentError` during the solve, naming the drive. Each drive port must be
@@ -393,14 +394,15 @@ Each element of `c_ops` takes one of three forms.
 - `(O, c)` with a number `c` stands for `c O`.
 
 A local operator costs three products along its axis per call with `kernels=:reference`. With `kernels=:fast` a
-diagonal or single-entry one rides on the table pass and any other costs two, plus one per axis for all of them. An
-operator `O` costs two block applies when it is flagged Hermitian and three otherwise, one of them with its adjoint.
-The `hermitian` flag of an operator built by hand is a claim that is spot-checked on a few fixed vectors at build,
-not proven. Only an operator Hermitian to the rounding of double precision takes the two applies. One flagged
-Hermitian that is Hermitian only to about 1e-10, the tolerance with which [`port_operator`](@ref) flags its factors,
-or only to the rounding of the single precision it was built in, takes the three applies, which are right for any
-operator. One further from Hermitian is refused with an `ArgumentError`, and so is an operator with an entry that is
-not finite. An operator in single precision is promoted to double precision at build.
+diagonal or single-entry one rides on the table pass and any other costs two. The `M†M` of those others is summed
+per axis at build and applied once per call, one term per axis that has one. An operator `O` costs two block applies
+when it is flagged Hermitian and three otherwise, one of them with its adjoint. The `hermitian` flag of an operator
+built by hand is a claim that is spot-checked on a few fixed vectors at build, not proven. Only an operator
+Hermitian to the rounding of double precision takes the two applies. One flagged Hermitian that is Hermitian only to
+about 1e-10, the tolerance with which [`port_operator`](@ref) flags its factors, or only to the rounding of the
+single precision it was built in, takes the three applies, which are right for any operator. One further from
+Hermitian is refused with an `ArgumentError`, and so is an operator with an entry that is not finite. An operator in
+single precision is promoted to double precision at build.
 
 In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
 tuple or a `Dict`, with `R` and `g` that child's tables in its kept order and `child` as for `c_ops`. Each table stands

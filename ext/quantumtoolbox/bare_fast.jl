@@ -4,7 +4,7 @@
 # bit in, every term adds half of itself to Z, the output is Z + Z† in conjugate pairs), so the in and out kernels are
 # the reference's.
 #
-# Local collapse operators `child => M` are taken by axis. With exact zeros of M as given,
+# Local collapse operators `child => M` are taken by axis. With exact zeros of M after its conversion to ComplexF64,
 # - a diagonal M = diag(m) is a damping on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) on (i_a, j_a), complex in general
 #   and Hermitian as a matrix, so the table kernel takes it in its damping table,
 # - an M with one nonzero entry c at (l, s), l ≠ s, is a jump of rate |c|² from s to l, a table entry like `jumps`,
@@ -57,21 +57,23 @@ function _local_kind(M::AbstractMatrix)
     return (:dense, 0, 0)
 end
 
-# The fast object over the reference `A` on a node of axis sizes `dims`, stored as `on`.
+# The fast object over the reference `A` on a node of axis sizes `dims`, stored as `on`. Per-axis matrices are made
+# only for an axis with table data or a dense operator, and a table that came out exactly zero is left out.
 function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     locals = [C for C in A.cops if C isa LocalCollapse]
     tabs = [C for C in A.cops if C isa TableCollapse]
     rest = Tuple(C for C in A.cops if !(C isa Union{LocalCollapse,TableCollapse}))
     na = length(dims)
-    D = [zeros(ComplexF64, n, n) for n in dims]; R = [zeros(n, n) for n in dims]
-    Ks = [zeros(ComplexF64, n, n) for n in dims]
-    hasd = falses(na); hasr = falses(na); hask = falses(na)
+    D = Union{Nothing,Matrix{ComplexF64}}[nothing for _ in 1:na]; R = Union{Nothing,Matrix{Float64}}[nothing for _ in 1:na]
+    Ks = Union{Nothing,Matrix{ComplexF64}}[nothing for _ in 1:na]
+    Da(a) = (D[a] === nothing && (D[a] = zeros(ComplexF64, dims[a], dims[a])); D[a])
+    Ra(a) = (R[a] === nothing && (R[a] = zeros(dims[a], dims[a])); R[a])
     for T in tabs                                          # at most one, the reference's tables
         doff = Array(T.doff); roff = Array(T.roff); dt = Array(T.dtab); rt = Array(T.rtab)
         for a in 1:na
             n2 = dims[a]^2
-            doff[a] > 0 && (D[a] .+= reshape(dt[doff[a]:doff[a]+n2-1], dims[a], dims[a]); hasd[a] = true)
-            roff[a] > 0 && (R[a] .+= reshape(rt[roff[a]:roff[a]+n2-1], dims[a], dims[a]); hasr[a] = true)
+            doff[a] > 0 && (Da(a) .+= reshape(dt[doff[a]:doff[a]+n2-1], dims[a], dims[a]))
+            roff[a] > 0 && (Ra(a) .+= reshape(rt[roff[a]:roff[a]+n2-1], dims[a], dims[a]))
         end
     end
     dense = [C.M for C in locals if first(_local_kind(_local_matrix(C))) === :dense]
@@ -79,47 +81,67 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
         a = _local_axis(C); M = _local_matrix(C)
         kind, l, s = _local_kind(M)
         if kind === :diagonal
-            m = diag(M)
-            D[a] .+= m .* transpose(conj.(m)) .- (abs2.(m) .+ transpose(abs2.(m))) ./ 2
-            hasd[a] = true
+            _add_diagonal_damping!(Da(a), diag(M))
         elseif kind === :jump
             r = abs2(M[l, s])
-            R[a][l, s] += r
-            D[a][s, :] .-= r / 2; D[a][:, s] .-= r / 2
-            hasd[a] = true; hasr[a] = true
+            Ra(a)[l, s] += r
+            Da(a)[s, :] .-= r / 2; Da(a)[:, s] .-= r / 2
         else
-            Ks[a] .+= M' * M
-            hask[a] = true
+            Ks[a] = Ks[a] === nothing ? M' * M : Ks[a] + M' * M
         end
     end
-    tab = any(hasd) || any(hasr) ? (_fast_table(D, R, hasd, hasr, dims, on),) : ()
-    ref = BareLiouvillian(A.Ω, A.interaction, A.H0, A.ops, A.fs, (rest..., tab...), A.pack, A.ph, A.ρr, A.Z, A.yc, A.xr,
-                          A.yr, A.cx, A.cxr, A.c, A.names, A.t)
+    for a in 1:na                                          # an axis whose table is exactly zero has none
+        D[a] !== nothing && all(iszero, D[a]) && (D[a] = nothing)
+        R[a] !== nothing && all(iszero, R[a]) && (R[a] = nothing)
+    end
+    tab = any(!isnothing, D) || any(!isnothing, R) ? (_fast_table(D, R, dims, on),) : ()
+    # the scratch the remaining operators read, as the reference sizes it, the rest 0×0
+    N = length(A.Ω)
+    isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
+    cc = !isempty(dense) || any(C -> isop(C) && !(eltype(C.O) <: Real), rest)
+    cplx = cc || any(O -> !(eltype(O) <: Real), (A.H0, A.ops...))
+    yc = cplx ? A.yc : similar(A.ρr, 0, 0)
+    cx = cc ? A.cx : similar(A.ρr, 0, 0)
+    ref = BareLiouvillian(A.Ω, A.interaction, A.H0, A.ops, A.fs, (rest..., tab...), A.pack, A.ph, A.ρr, A.Z, yc, A.xr,
+                          A.yr, cx, A.cxr, A.c, A.names, A.t)
     K = nothing
-    if any(hask)
+    if any(!isnothing, Ks)
         factor(X) = isdiag(X) ? KronFreeCircuits.DiagonalOp(diag(X)) : KronFreeCircuits.DenseOp(X)
-        terms = [KronFreeCircuits.AxisTerm(1.0, [(a, factor(Ks[a]))]) for a in 1:na if hask[a]]
+        terms = [KronFreeCircuits.AxisTerm(1.0, [(a, factor(Ks[a]))]) for a in 1:na if Ks[a] !== nothing]
         K = _sharing_scratch(KronFreeOperator(dims, terms; on, hermitian=true), first(dense))
     end
     return BareFast(ref, dense, K)
+end
+
+# The damping of diag(m) on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) = −½ |m_i − m_j|² + i Im(m_i m̄_j), in the second
+# form, which has no cancellation (M near a multiple of the identity). The diagonal is exactly zero, the imaginary part
+# is exactly zero for a real m.
+function _add_diagonal_damping!(Da, m)
+    for j in eachindex(m), i in eachindex(m)
+        i == j && continue
+        x, y = m[i], m[j]
+        Da[i, j] += complex(-abs2(x - y) / 2, imag(x) * real(y) - real(x) * imag(y))
+    end
+    return Da
 end
 
 # The axis and the host matrix of a local operator, from its one-factor operator.
 _local_axis(C::LocalCollapse) = first(only(only(C.M.terms).factors))
 _local_matrix(C::LocalCollapse) = only(only(C.M.terms).factors)[2].M
 
-# One table for every axis: the damping D[a] (complex only when some entry is, else real as in the reference) and the
-# jump rates R[a], at the offsets of `_bare_tables`.
-function _fast_table(D, R, hasd, hasr, dims, on)
+# One table for every axis with data: the damping D[a] (complex only when some entry is, else real as in the reference)
+# and the jump rates R[a], at the offsets of `_bare_tables`, nothing for none.
+function _fast_table(D, R, dims, on)
     na = length(dims)
-    cplx = any(a -> hasd[a] && any(z -> !iszero(imag(z)), D[a]), 1:na)
+    cplx = any(a -> D[a] !== nothing && any(z -> !iszero(imag(z)), D[a]), 1:na)
     doff = zeros(Int, na); roff = zeros(Int, na)
     dtab = cplx ? ComplexF64[] : Float64[]; rtab = Float64[]
     for a in 1:na
-        hasd[a] || hasr[a] || continue
+        D[a] === nothing && R[a] === nothing && continue
         doff[a] = length(dtab) + 1
-        append!(dtab, cplx ? vec(D[a]) : vec(real.(D[a])))
-        hasr[a] && any(!iszero, R[a]) || continue
+        Da = something(D[a], zeros(ComplexF64, dims[a], dims[a]))
+        append!(dtab, cplx ? vec(Da) : vec(real.(Da)))
+        R[a] === nothing && continue
         roff[a] = length(rtab) + 1
         append!(rtab, vec(R[a]))
     end

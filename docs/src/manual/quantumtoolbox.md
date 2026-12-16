@@ -385,8 +385,8 @@ Each jump of the dressed table acts on its own and does not, so less of that coh
 The bare basis has two sets of kernels, chosen with `kernels`.
 The default `:reference` is the one described above and stays the oracle for the other.
 `kernels=:fast` gives the same equation to rounding and takes every input `:reference` takes.
-It reads each local operator by the exact zeros of its matrix.
-A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of its axis summed once at build.
+It reads each local operator by the exact zeros of its matrix in double precision.
+A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of all of them summed per axis at build and applied once.
 The dressed basis refuses `kernels=:fast`.
 
 ### Hermitian densities

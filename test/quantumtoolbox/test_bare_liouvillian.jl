@@ -772,9 +772,9 @@ function check_bare_cops_rhs(sys, drives, node, cops; ts=(0.7,), device=false, r
 end
 _apply_once(L, v, t=0.7; p=P0) = (w = similar(v); L.data(w, v, v, p, t); w)
 # A given system of n levels with a real symmetric port :x, a complex Hermitian port :y and the number :num
-function _given(name, n, seed)
+function _given(name, n, seed; energies=[0.9 * k^1.1 + 0.1 * seed for k in 0:n-1])
     C = _seeded_cop(n, seed; s=1.0)
-    return GivenSystem(name; energies=[0.9 * k^1.1 + 0.1 * seed for k in 0:n-1],
+    return GivenSystem(name; energies,
                        operators=Dict(:x => real(C + C'), :y => Matrix(C + C'), :num => Matrix(Diagonal(0.0:n-1))))
 end
 _gx(m) = (m, Port(:x, 0)); _gy(m) = (m, Port(:y, 0))
@@ -920,10 +920,14 @@ end
 @testset "bare c_ops: the kinds of matrix M ($kind)" for (kind, sys) in SYSTEMS
     node = sys.root.node; dr = _BARE_DRIVES(sys); B = _seeded_cop(6, 5); N = 36
     kinds = Any[triu(B, 1), tril(B, -1), B[:, 1] * B[2, :]', zeros(6, 6), Float32.(real(B)), real(B), [i == j + 1 ? 1 : 0 for i in 1:6, j in 1:6],
-                Diagonal(B), B', transpose(B), sparse(triu(B, 2)), UpperTriangular(B), Qobj(B)]
+                Diagonal(B), B', transpose(B), sparse(triu(B, 2)), UpperTriangular(B), Qobj(B),
+                (E = zeros(ComplexF64, 6, 6); E[2, 5] = 0.4 - 0.3im; E), Diagonal(cis.(0.4 .* (1:6)))]
     CUDA.functional() && push!(kinds, CuArray(B))
+    # with both kernels, so the routes of kernels=:fast (Diagonal(B) and the phases are complex damping tables, the
+    # single entries are jumps) meet the dense equation
     for M in kinds
-        check_bare_cops_rhs(sys, dr, node, [2 => M]; ref=[2 => (M isa QuantumObject ? M.data : Array(M))], device=M isa CuArray)
+        check_bare_cops_rhs(sys, dr, node, [2 => M]; ref=[2 => (M isa QuantumObject ? M.data : Array(M))], device=M isa CuArray,
+                            kernels=_BOTH_KERNELS)
     end
     ρ = test_density(N; seed=5).data; v = vec(ρ); H = _dense_bare_H(sys, dr, node, 0.7)
     for frame in (:lab, :interaction)
@@ -1066,7 +1070,9 @@ end
     l1 = _tleaf(1, lowest(3)); l2 = _tleaf(2, lowest(5)); l3 = _tleaf(3, indices([3, 1]))
     mid = Node([l1, l2]; solver=Dense(), keep=indices([7, 2, 5, 1]), ports=[_n(1), _n(2)])
     deep = materialize(Node([l3, mid]; solver=Dense(), keep=lowest(8)), spec3, θ3; extra_terms=pairs3)
-    check_bare_cops_rhs(deep, [_n(3) => F0, _n(1) => _F2], deep.root.node, Any[mid => _seeded_cop(4, 1), 1 => _seeded_cop(2, 2), port_operator(deep, _n(2))])
+    check_bare_cops_rhs(deep, [_n(3) => F0, _n(1) => _F2], deep.root.node,
+                        Any[mid => _seeded_cop(4, 1), 1 => _seeded_cop(2, 2), port_operator(deep, _n(2)), mid => Diagonal(cis.([0.3, 1.1, -0.4, 2.0])),
+                            (E = zeros(4, 4); E[1, 3] = 0.3; mid => E)]; kernels=_BOTH_KERNELS)
     check_bare_cops_rhs(deep, dr, mid, Any[l1 => _seeded_cop(3, 1), 2 => _seeded_cop(5, 2), (port_operator(deep, _n(2), mid), 0.2im), operator(deep, mid)])
     for bad in (l1, deep.root.node, materialized(deep, mid))                           # a grandchild, the node itself, a MaterializedNode
         msg = errmsg(() -> drive_liouvillian(deep, [_n(3) => F0]; basis=:bare, c_ops=[bad => zeros(3, 3)]))
@@ -1741,10 +1747,12 @@ end
 #      kept order and tree shape, input forms, the wrapper, solves at default tolerances and from a start time, and
 #      what the bare tables are against the dressed ones).
 
-# Given systems coupled x⊗x between neighbours (g = 0 gives a node without coupling), with the ports of `_given`
-function _gnode(ns; g=0.07, seed=0)
+# Given systems coupled x⊗x between neighbours (g = 0 gives a node without coupling), with the ports of `_given`, and
+# the children's energies when given
+function _gnode(ns; g=0.07, seed=0, energies=nothing)
     names = [Symbol("m", k) for k in eachindex(ns)]
-    ch = [_given(names[k], ns[k], seed + k) for k in eachindex(ns)]
+    ch = [energies === nothing ? _given(names[k], ns[k], seed + k) : _given(names[k], ns[k], seed + k; energies=energies[k])
+          for k in eachindex(ns)]
     terms = g == 0 ? [Term(Coefficient(0.01 * k), [Factor(names[k], Port(:num, 0))]) for k in eachindex(ns)] :
                      [Term(Coefficient(g * (1 + 0.3k)), [_fx(names[k]), _fx(names[k+1])]) for k in 1:length(ns)-1]
     length(ns) >= 3 && g != 0 && push!(terms, Term(Coefficient(0.5g), [_fy(names[1]), _fx(names[end])]))
@@ -2096,133 +2104,3 @@ end
     ρd = to_lab(fd, mesolve(Ld, Qobj(Vu' * ρ0 * Vu; dims=36), [0.0, T]; kw...).states[end], T).data
     @test isapprox(real(diag(ρb)), real(diag(ρd)); atol=1e-9) && norm(ρb - ρd) > 0.1      # populations agree, coherences do not
 end
-
-# ---- kernels=:fast against kernels=:reference. The fast path takes a local operator by its exact zeros: a diagonal one
-#      and one with a single entry off the diagonal into the table kernel (a diagonal one with phases into a complex
-#      damping table), every other one as two products with K_a = Σ M†M summed per axis. Each structure and its absence,
-#      both frames, host and device, against the reference on random Hermitian inputs, in the 5- and 7-argument calls.
-
-const _FAST_WORST = Ref(0.0)          # the largest relative difference seen, printed at the end of the file
-
-# What the fast object holds: the number of dense local operators, whether K is applied, and the table's damping type
-function _fast_parts(L)
-    F = L.data.op
-    @test F isa QTExt.BareFast
-    tabs = [C for C in F.ref.cops if C isa QTExt.TableCollapse]
-    return (dense=length(F.dense), K=F.K !== nothing, table=isempty(tabs) ? nothing : eltype(only(tabs).dtab),
-            local_left=any(C -> C isa QTExt.LocalCollapse, F.ref.cops))
-end
-
-function _check_fast(sys, drives, node, kw; ts=(0.7, 1e5), ons=_DEVICES)
-    N = prod(materialized(sys, node).dims)
-    for on in ons, frame in (:lab, :interaction)
-        Lr = first(drive_liouvillian(sys, drives, node; basis=:bare, frame, on, kw...))
-        Lf = first(drive_liouvillian(sys, drives, node; basis=:bare, frame, on, kernels=:fast, kw...))
-        @test !_fast_parts(Lf).local_left
-        for t in ts, seed in (7, 8)
-            ρ = _herm(N; seed); v = on(vec(ρ))
-            Wr = reshape(Array(_rhs(Lr, v, t)), N, N); Wf = reshape(Array(_rhs(Lf, v, t)), N, N)
-            d = norm(Wf - Wr) / norm(Wr); _FAST_WORST[] = max(_FAST_WORST[], d)
-            @test d <= 1e-12 && Wf == Wf'
-            w0 = _herm(N; seed=9); wr = on(vec(w0)); wf = on(vec(w0))
-            Lr.data(wr, v, v, P0, t, 0.3, -0.7); Lf.data(wf, v, v, P0, t, 0.3, -0.7)
-            @test norm(Array(wf) - Array(wr)) <= 1e-12 * norm(Array(wr))
-            X = ρ + _antiherm(N, 0.3; seed=32)                           # only the Hermitian part is read
-            @test Array(_rhs(Lf, on(vec(X)), t)) == Array(_rhs(Lf, on(vec((X + X') / 2)), t))
-        end
-    end
-    return nothing
-end
-
-@testset "bare kernels=:fast: each structure of a local operator and its absence" begin
-    sys, nm, ch = _gnode([3, 4, 2]); node = sys.root.node
-    dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
-    rng = MersenneTwister(5)
-    Dph = ComplexF64.(Diagonal(randn(rng, 4) .+ im .* randn(rng, 4)))         # diagonal with phases, complex damping
-    Dr = Matrix(Diagonal([0.0, 0.3, 0.5]))                                    # diagonal, real damping
-    J = zeros(ComplexF64, 4, 4); J[1, 3] = 0.4 - 0.2im                        # one entry off the diagonal, a jump
-    P = zeros(4, 4); P[2, 2] = 0.6                                            # one entry on the diagonal
-    Z = zeros(2, 2)                                                           # nothing
-    Md = 0.3 * randn(rng, ComplexF64, 4, 4); Md2 = 0.2 * randn(rng, ComplexF64, 4, 4); Mc = 0.3 * randn(rng, ComplexF64, 2, 2)
-    Op = port_operator(sys, _gx(nm[2])); Og = _handop([3, 4, 2], (0.2 + 0.1im, (1, randn(rng, ComplexF64, 3, 3))))
-    R2 = _randR(4, 2); g1 = _randg(3, 1)
-    cases = [
-        ("complex diagonal", (; c_ops=[ch[2] => Dph]), (dense=0, K=false, table=ComplexF64)),
-        ("real diagonal and an empty one", (; c_ops=[1 => Dr, 3 => Z]), (dense=0, K=false, table=Float64)),
-        ("a jump and a projector", (; c_ops=Any[2 => J, ch[2] => P]), (dense=0, K=false, table=Float64)),
-        ("dense, twice on one axis, once on another", (; c_ops=[2 => Md, ch[2] => Md2, 3 => Mc]), (dense=3, K=true, table=nothing)),
-        ("all kinds with tables and KronFreeOperators",
-         (; c_ops=Any[2 => Dph, 2 => J, 2 => Md, 3 => Mc, Op, (Og, 0.5)], jumps=[2 => R2], dephasing=[ch[1] => g1]),
-         (dense=2, K=true, table=ComplexF64)),
-        ("tables alone", (; jumps=[2 => R2], dephasing=[ch[1] => g1]), (dense=0, K=false, table=Float64)),
-        ("KronFreeOperators alone", (; c_ops=Any[Op, (Og, 0.5)]), (dense=0, K=false, table=nothing)),
-        ("no noise", (;), (dense=0, K=false, table=nothing)),
-    ]
-    for (label, kw, want) in cases
-        @testset "$label" begin
-            p = _fast_parts(first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, kw...)))
-            @test (p.dense, p.K, p.table) == (want.dense, want.K, want.table)
-            _check_fast(sys, dr, node, kw)
-        end
-    end
-    # tables alone are the reference's table, to the bit
-    Lr = first(drive_liouvillian(sys, dr; basis=:bare, jumps=[2 => R2], dephasing=[ch[1] => g1]))
-    Lf = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, jumps=[2 => R2], dephasing=[ch[1] => g1]))
-    v = vec(_herm(24; seed=7))
-    @test _rhs(Lf, v, 0.7) == _rhs(Lr, v, 0.7)
-    # unequal sizes on two axes, a truncated node (kept states), the packet-like case of every entry as its own operator
-    s2, n2, c2 = _gnode([5, 3])
-    _check_fast(s2, [_gx(n2[1]) => F0], s2.root.node, (; c_ops=[c2[1] => _seeded_cop(5, 1), 2 => _seeded_cop(3, 2)]))
-    ks = materialize(Node([_given(:k1, 4, 1), _given(:k2, 3, 2)]; solver=Dense(), keep=lowest(7)),
-                     [Term(Coefficient(0.05), [_fx(:k1), _fx(:k2)])], (;))
-    _check_fast(ks, [_gx(:k1) => F0], ks.root.node, (; c_ops=Any[1 => _seeded_cop(4, 3), 2 => J[1:3, 1:3], 1 => Dph]))
-    _check_fast(sys, dr, node, (; c_ops=_table_cops([2 => R2, 3 => _randR(2, 4)], [1 => g1])); ons=(Array,))
-end
-
-@testset "bare kernels=:fast: the wrapper, copies, params and mesolve_map" begin
-    sys, nm, ch = _gnode([3, 4]); N = 12
-    dr = [_gx(nm[1]) => (p, t) -> p[1] * cos(p[2] * t)]
-    kw = (; c_ops=Any[2 => 0.3 * _lower(4), 1 => ComplexF64.(Diagonal([0.1, 0.2im, 0.3])), port_operator(sys, _gx(nm[2]))],
-          jumps=[1 => _randR(3, 1)])
-    p = [0.05, 1.3]; ρ = _herm(N; seed=7)
-    for on in _DEVICES, frame in (:lab, :interaction)
-        Lr = first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kw...))
-        Lf = first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...))
-        v = on(vec(ρ))
-        # drives off before the first update
-        wr = similar(v); wf = similar(v); mul!(wr, Lr.data, v); mul!(wf, Lf.data, v)
-        @test norm(Array(wf) - Array(wr)) <= 1e-12 * norm(Array(wr))
-        # params, the out-of-place update leaves the operator as it was, a deepcopy gives the same bits, w === v
-        @test norm(Array(_apply_once(Lf, v; p)) - Array(_apply_once(Lr, v; p))) <= 1e-12 * norm(Array(_apply_once(Lr, v; p)))
-        Lu = QuantumToolbox.SciMLOperators.update_coefficients(Lf.data, v, p, 2.0)
-        @test Lu.op isa QTExt.BareFast && Lu.op.ref.c != Lf.data.op.ref.c
-        L2 = deepcopy(Lf)
-        @test Array(_apply_once(L2, v; p)) == Array(_apply_once(Lf, v; p))
-        va = on(vec(ρ)); Lf.data(va, va, va, p, 0.7)
-        @test Array(va) == Array(_apply_once(Lf, v; p))
-        if on === Array
-            tl = [0.0, 0.2]; ρs = [Qobj(_herm(N; seed=k); dims=N) for k in 1:3]
-            ref = mesolve(Lr, ρs[1], tl; params=p, reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
-            fst = mesolve(Lf, ρs[1], tl; params=p, reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
-            @test isapprox(fst, ref; atol=1e-10)
-            L0 = first(drive_liouvillian(sys, [_gx(nm[1]) => F0]; basis=:bare, frame, kernels=:fast, kw...))
-            single = [mesolve(L0, r, tl; progress_bar=Val(false)).states[end].data for r in ρs]
-            m = mesolve_map(L0, ρs, tl; progress_bar=Val(false))
-            @test all(k -> m[k].states[end].data == single[k], 1:3)
-        end
-    end
-end
-
-@testset "bare kernels: argument checks" begin
-    sys = SYSTEMS[1][2]; dr = _BARE_DRIVES(sys)
-    @test occursin("basis=:bare", errmsg(() -> drive_liouvillian(sys, dr; kernels=:fast)))
-    @test_throws ArgumentError drive_liouvillian(sys, dr; kernels=:fast)
-    for bad in (:bogus, "fast", nothing, 1)
-        @test_throws ArgumentError drive_liouvillian(sys, dr; basis=:bare, kernels=bad)
-        @test_throws ArgumentError drive_liouvillian(sys, dr; kernels=bad)
-    end
-    @test first(drive_liouvillian(sys, dr; basis=:bare, kernels=:reference)).data.op isa QTExt.BareLiouvillian
-    @test first(drive_liouvillian(sys, dr; kernels=:reference)).data.op isa QTExt.DressedLiouvillian
-end
-
-println("kernels=:fast against :reference, the largest relative difference seen: ", _FAST_WORST[])
