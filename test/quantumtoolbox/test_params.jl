@@ -199,18 +199,29 @@ end
         H.data(similar(ψ.data), ψ.data, ψ.data, P0, 0.4)
         @test ishermitian(H.data) && H.data' === H.data && H.data' * ψ.data == H.data * ψ.data
     end
-    # an object with drives is not flagged Hermitian, since a coefficient may be complex, as the dressed one. A bare one
-    # has no adjoint, which mesolve asks for only of an e_op, and the refusal names H(ψ, p, t)
+    # an object with drives is not flagged Hermitian, since a coefficient may be complex, as the dressed one. The adjoint
+    # of a driven bare H is the driven H of the adjoint ports and the conjugate coefficients in the same frame, here
+    # against the dense solve of H(t)† with a port that is not Hermitian and a complex coefficient. A driven H is no
+    # observable, in expect and in the e_ops of every solver, and the refusal names H(ψ, p, t)
     @test !ishermitian(first(drive_hamiltonian(sys, [k1 => F0]; n=36, frame=:interaction)).data)
     Lb = first(drive_liouvillian(sys, [k1 => F0]; basis=:bare)); ρ = test_density(36)
+    kx = (:phi_1, exp2pin(0.1)); fc = (p, t) -> 0.03 * cis(0.7t); tol = (; reltol=1e-11, abstol=1e-13, progress_bar=Val(false))
+    H0d = 2π * (dense_operator(operator(sys)) - minimum(energies(sys)) * I)
+    Hdag = QobjEvo((Qobj(H0d; dims=36), (Qobj(2π * dense_operator(port_operator(sys, k1)); dims=36), F0),
+                    (Qobj(2π * Matrix(dense_operator(port_operator(sys, kx))'); dims=36), (p, t) -> conj(fc(p, t)))))
+    ref = sesolve(Hdag, ψ, _TL_P; tol...).states[end].data
     for frame in (:lab, :interaction)
-        H = first(drive_hamiltonian(sys, [k1 => F0]; basis=:bare, frame))
-        @test !ishermitian(H.data)
-        m = errmsg(() -> H.data')
-        @test m isa String && occursin("depends on time", m) && occursin("H(ψ, p, t)", m)
-        m = errmsg(() -> mesolve(Lb, ρ, _TL_P; e_ops=[H], progress_bar=Val(false)))
-        @test m isa String && occursin("depends on time", m) && occursin("mesolve's e_ops", m)
-        # the normal use, H as the Hamiltonian of sesolve, takes no adjoint
+        H, fr = drive_hamiltonian(sys, [k1 => F0, kx => fc]; basis=:bare, frame)
+        @test !ishermitian(H.data) && H.data' isa QTExt.KronFreeSciMLOperator && H.data'' isa QTExt.KronFreeSciMLOperator
+        @test norm(to_lab(fr, sesolve(H', ψ, _TL_P; tol...).states[end], _TL_P[end]).data - ref) <= 1e-9
+        for g in (() -> mesolve(Lb, ρ, _TL_P; e_ops=[H], progress_bar=Val(false)), () -> expect(H', ψ),
+                  () -> sesolve(H, ψ, _TL_P; e_ops=[H], progress_bar=Val(false)),
+                  () -> mcsolve(H, ψ, _TL_P, [Qobj(0.1 * diagm(1 => ones(ComplexF64, 35)); dims=36)]; e_ops=[H], ntraj=2,
+                                ensemblealg=QuantumToolbox.SciMLBase.EnsembleSerial(), progress_bar=Val(false)))
+            m = errmsg(g)
+            @test m isa String && occursin("depends on time", m) && occursin("H(ψ, p, t)", m)
+        end
+        # the normal use, H as the Hamiltonian of sesolve, is not refused
         @test sesolve(H, ψ, _TL_P; progress_bar=Val(false)).states[end] isa QuantumObject
     end
     # the adjoint of a static object that is not Hermitian is the static object of the adjoint operator

@@ -61,7 +61,7 @@ A port key is `(mode, port)`, such as `(:phi_1, nport())` for the charge of mode
 A joint port `[(mode, port), ...]` is the product of the ports it lists (see [Ports](@ref)).
 In both bases these static objects are observables for `e_ops` and `expect`.
 In the bare basis `expect` applies them matrix free, and `mesolve` forms one dense N×N array per observable when the solve starts.
-A driven Hamiltonian is not an observable, and `expect` of a driven bare `H` or of a dressed interaction-frame `H` throws an `ArgumentError`.
+A driven Hamiltonian is not an observable. A driven bare `H` or a dressed interaction-frame `H`, given to `expect` or as an `e_op` of a solver, throws an `ArgumentError`.
 
 ## Frames and conversions
 
@@ -146,7 +146,7 @@ The other order of conversions gives the amplitudes under `other_order` wrong by
 `drives` is a `Vector` of pairs `key => f`.
 Each `key` is a port or a joint port, and each `f(p, t)` is a function of the parameters and the time that returns the coefficient in GHz, as QuantumToolbox's coefficients do.
 A constant or a function of `t` alone builds and then fails inside the solve with a `MethodError`.
-A single pair, a tuple or a `Dict` of drives throws an `ArgumentError`, so wrap a single pair in `[ ]`.
+Any other container of drives, such as a single pair, a tuple or a `Dict`, throws an `ArgumentError`, so wrap a single pair in `[ ]`.
 An empty vector gives the static problem.
 A bare-basis drive needs its port formed by the child that owns the mode.
 A dressed drive uses the node's own port if it has one, and otherwise projects the children's ports onto the kept states.
@@ -229,8 +229,8 @@ The collapse operators come in two forms, which may be given together and whose 
 The tables are for thousands of rank-one terms.
 The script `bench/master_equation/rhs_timing.jl` times one call of a bare Liouvillian at N = 576, two subsystems of 24 states each and one drive.
 These figures are of one machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500.
-On the host the tables (case `bare_tables`) added 5.7 % to the call without noise (`bare_none`), 7.2 ms against 6.8 ms.
-On the GPU the difference, 1.44 ms against 1.33 ms, was within the scatter of the measurement.
+On the host the tables (case `bare_tables`) added about 5 % to the call without noise (`bare_none`), of about 7 ms, close to the scatter of the timing over repeated runs.
+On the GPU the difference, about 0.1 ms on 1.3 ms, was within the scatter of the measurement.
 The same noise given as 96 local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long per call as the tables on the host and 78.5 times on the GPU.
 
 ### General collapse operators in the dressed basis
@@ -282,7 +282,8 @@ In the bare basis each element of `c_ops` takes one of three forms.
   A child that is a raw basis has no kept eigenbasis and takes one of the next two forms.
 - A `KronFreeOperator` on the node's product basis, such as one from [`port_operator`](@ref), Hermitian or not.
   The `hermitian` flag of an operator built by hand is spot-checked at build, not proven.
-  An operator flagged Hermitian that is Hermitian only to about 1e-10, the tolerance with which `port_operator` flags its factors, takes the general path, which is right for any operator.
+  Only an operator Hermitian to the rounding of double precision takes the two-apply path.
+  One flagged Hermitian that is Hermitian only to about 1e-10, the tolerance with which `port_operator` flags its factors, or only to the rounding of the single precision it was built in, takes the general path, which is right for any operator.
   One further from Hermitian is refused, and so is an operator with an entry that is not finite.
 - `(O, c)` with a number `c` stands for `c O`.
 
@@ -397,7 +398,7 @@ To get a channel or a process matrix, evolve Hermitian inputs (four for a qubit)
 
 ## What is not supported
 
-- `mesolve` with a bare Hamiltonian from `drive_hamiltonian` throws. Use `drive_liouvillian` for densities.
+- `mesolve` with a bare Hamiltonian from `drive_hamiltonian` and a density or `c_ops` throws a `DimensionMismatch` inside QuantumToolbox. Use `drive_liouvillian` for densities and noise. With a ket and no `c_ops` it runs, since QuantumToolbox hands it to `sesolve`.
 - A bare Hamiltonian and every Liouvillian cannot be formed as a matrix, so `H(p, t)` and `L(p, t)` throw a `MethodError`. A dressed `H(p, t)` forms the matrix.
   To apply an object at a time, use `H(ψ, p, t)`, or `L(operator_to_vector(ρ), p, t)` for a Liouvillian.
   A freshly built object has its drives off until its first update.

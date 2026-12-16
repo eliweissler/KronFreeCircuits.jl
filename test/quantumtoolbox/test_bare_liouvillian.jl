@@ -1300,12 +1300,14 @@ end
             end
         end
     end
-    # the tolerance follows the precision: a part of 1e-6 that is not Hermitian passes in single precision, not in double
+    # the tolerance follows the precision: a part of 1e-6 that is not Hermitian passes in single precision, on the general
+    # path since only double rounding takes the two applies, and is refused in double
     S6 = Matrix(Symmetric(randn(rng, 6, 6))); A6 = (X = randn(rng, 6, 6); X - X')
     for (T, ok) in ((Float32, true), (Float64, false))
         O = _handop(dims, (one(T), (1, Matrix{T}(S6 + 1e-6 * A6))); hermitian=true, constant=zero(T))
         m = errmsg(() -> drive_liouvillian(sys, dr; basis=:bare, c_ops=[O]))
         @test ok ? m === nothing : (m isa String && occursin("hermitian=false", m))
+        ok && @test only(first(drive_liouvillian(sys, dr; basis=:bare, c_ops=[O])).data.op.cops) isa QTExt.GeneralCollapse
     end
     # a single-precision local matrix is taken at its value
     M = _seeded_cop(6, 9)

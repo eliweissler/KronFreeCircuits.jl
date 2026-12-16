@@ -31,12 +31,14 @@ end
 # E₀, the lowest kept energy of `node`, wherever it sits in the kept order. Every Hamiltonian is 2π (H0 − E₀ + …).
 _ground_energy(sys::System, node::Node) = minimum(energies(sys, node))
 
-# `on` is `Array` (the host) or a device array type such as `CuArray`. Anything else, a symbol, a host array type such
-# as `Vector`, would run on the host with no word.
+# `on` is `Array` (the host) or a device array type such as `CuArray`, one that `adapt` moves an array to. Anything
+# else, a symbol, an abstract type, a host array type such as `Vector` or `SparseMatrixCSC`, would run on the host with
+# no word or fail later.
 function _check_on(on)
-    on === Array || on isa Type && on <: AbstractArray && !(on <: Array) ||
-        throw(ArgumentError("on must be Array for the host or a device array type such as CuArray (with using CUDA, " *
-                            "cuTENSOR), got $(repr(on))"))
+    on === Array && return nothing
+    device = on isa Type && on <: AbstractArray && !(on <: Array) && !(try adapt(on, zeros(1)) catch; zeros(1) end isa Array)
+    device || throw(ArgumentError("on must be Array for the host or a device array type such as CuArray (with using " *
+                                  "CUDA, cuTENSOR), got $(repr(on))"))
     return nothing
 end
 
@@ -142,11 +144,11 @@ SMO.getops(::KronFreeSciMLOperator) = ()
 SMO.isconstant(L::KronFreeSciMLOperator) = L.constant
 SMO.islinear(::KronFreeSciMLOperator) = true
 SMO.isconvertible(::KronFreeSciMLOperator) = false
-SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian || L.op isa KronFreeApply
+SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian || L.op isa Union{KronFreeApply,InteractionApply}
 LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
 # The adjoint of a static object is the static object of the adjoint operator, scale (H† − shift) with scale and shift
-# real, so it applies and forms its matrix like any other. A driven bare Hamiltonian is refused, since the one caller
-# that asks for it is `mesolve` taking it as an observable in `e_ops`. The Liouvillians get SciMLOperators' lazy wrapper.
+# real, so it applies and forms its matrix like any other. That of a driven bare Hamiltonian is the driven Hamiltonian of
+# the adjoint ports and the conjugate coefficients in the same frame. The Liouvillians get SciMLOperators' lazy wrapper.
 Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : _adjoint(L.op, L)
 _adjoint(A::KronFreeApply, L) =
     KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch, false, L.constant)
@@ -205,10 +207,9 @@ function _static(L::KronFreeSciMLOperator)
                         "$L, a Liouvillian or a collapse operator"))
 end
 @noinline _time_dependent(L) =
-    throw(ArgumentError("an observable of expect or of mesolve's e_ops is static, and $L depends on time (a driven " *
-                        "Hamiltonian or one in an " *
-                        "interaction frame). For its value at a time t apply it as H(ψ, p, t), or take a static object " *
-                        "of qt_operator or qt_hamiltonian"))
+    throw(ArgumentError("an observable of expect or of the e_ops of a solver is static, and $L depends on time (a " *
+                        "driven Hamiltonian or one in an interaction frame). For its value at a time t apply it as " *
+                        "H(ψ, p, t), or take a static object of qt_operator or qt_hamiltonian"))
 function _dense(L::KronFreeSciMLOperator)
     A = _static(L)
     X = similar(A.H.diag, ComplexF64, L.N, L.N)
@@ -216,6 +217,11 @@ function _dense(L::KronFreeSciMLOperator)
     return _apply!(A, similar(X), X, true, false)
 end
 QuantumToolbox.mat2vec(L::KronFreeSciMLOperator) = vec(_dense(L))
+# ⟨x, L y⟩, what sesolve, mcsolve and ssesolve take of an e_op. Only a static object is an observable.
+function LinearAlgebra.dot(x::AbstractVector, L::KronFreeSciMLOperator, y::AbstractVector)
+    A = _static(L)
+    return dot(x, _apply!(A, similar(y, ComplexF64), y, true, false))
+end
 
 const _BareObservable = QuantumObjectEvolution{Operator,<:Any,<:KronFreeSciMLOperator}
 function _observe(O::_BareObservable, x::AbstractVecOrMat)
@@ -358,13 +364,12 @@ end
 
 # ---- driven Hamiltonians
 
-# `drives` given as one pair, a tuple or a Dict, which neither builder has a method for, named in an ArgumentError.
-const _Drives = Union{Pair,Tuple,AbstractDict}
+# `drives` in any container but a vector, a pair, a tuple, a Dict, a generator or nothing, named in an ArgumentError.
 @noinline _drives_form(drives) =
     throw(ArgumentError("drives must be a Vector of pairs key => f, as [(:phi_1, nport()) => f], got a " *
                         "$(typeof(drives)). Wrap a single pair in [ ], and give a Dict as collect(d)"))
-drive_hamiltonian(sys::System, drives::_Drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
-drive_liouvillian(sys::System, drives::_Drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
+drive_hamiltonian(sys::System, drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
+drive_liouvillian(sys::System, drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
 
 function _check_drives(drives)
     for d in drives
@@ -444,8 +449,15 @@ function _update!(A::InteractionApply, p, t)
     return A
 end
 
-# A driven bare Hamiltonian has no adjoint here (see Base.adjoint above). mesolve asks for one only of an e_op.
-_adjoint(A::InteractionApply, L) = _time_dependent(L)
+# H† = 2π(H0 − E₀) + Σ_k conj(f_k) 2π O_k† in the same frame (H0 and Ω are real), with the kept values conjugated. It
+# shares H0, Ω and the time with `A` and has buffers of its own.
+function _adjoint(A::InteractionApply, L)
+    ops = map(O -> ishermitian(O.H) ? O : KronFreeApply(O.H', O.scale, O.shift), A.ops)
+    X0 = similar(A.X, size(A.X, 1), 0)
+    B = InteractionApply(A.Ω, A.interaction, similar(A.ph), A.H0, ops, map(ConjugateCoefficient, A.fs), X0, similar(X0),
+                         conj.(A.c), A.t)
+    return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant)
+end
 
 _add_drives!(acc, X, ::Tuple{}, c, k) = acc
 function _add_drives!(acc, X, ops::Tuple, c, k)
@@ -637,6 +649,7 @@ end
 const _TimeDependent = QuantumObjectEvolution{Operator,<:Any,<:DressedInteraction}
 QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Ket}) = _time_dependent(O.data)
 QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Operator}) = _time_dependent(O.data)
+LinearAlgebra.dot(::AbstractVector, L::DressedInteraction, ::AbstractVector) = _time_dependent(L)   # e_ops of sesolve
 
 function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
     KronFreeCircuits._check_density_kw(density)

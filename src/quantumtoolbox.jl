@@ -189,9 +189,10 @@ onto the kept states, `V† O V`, which needs the children's ports. With `basis 
 The bare object is an observable. It goes into `e_ops` of `sesolve` and `mesolve` and into `expect` of a `Ket` or a
 density, stored dense or as a `Diagonal`, `Hermitian`, `Symmetric`, sparse or adjoint matrix. `expect` applies it
 matrix free. `mesolve` asks for it as one dense N×N array, which is formed once per solve, on the device for a device
-operator. Only the static objects, this one and [`qt_hamiltonian`](@ref), are observables. `expect` of a driven `H`
-of `drive_hamiltonian` in the bare basis or in the dressed interaction frame throws an `ArgumentError` that names
-`H(ψ, p, t)`. A driven dressed lab-frame `H` is QuantumToolbox's own `QobjEvo` and follows its rules.
+operator. Only the static objects, this one and [`qt_hamiltonian`](@ref), are observables. A driven `H` of
+`drive_hamiltonian` in the bare basis or in the dressed interaction frame, given to `expect` or as an `e_op` of
+`sesolve`, `mesolve`, `mcsolve` or `ssesolve`, throws an `ArgumentError` that names `H(ψ, p, t)`. A driven dressed
+lab-frame `H` is QuantumToolbox's own `QobjEvo` and follows its rules.
 
 !!! warning
     `e_ops` are evaluated on the states the solver holds. In an interaction frame those are the rotated states, so
@@ -217,7 +218,8 @@ When `node` keeps fewer states than its children's product, a label is meaningfu
 the kept space. Every other label returns the kept state of largest overlap, which may have almost none, and several
 labels may then return the same state. `dressed_index` warns and names the overlap when it is below 0.5, so heed the
 warning. A label with no weight on the kept states throws an `ArgumentError`. On a leaf the labels index the leaf's
-own basis, such as its charge states, and a basis state may have no kept state or only a poor one. The `k`-th kept state of any node is `basis(n, k - 1)` in QuantumToolbox's terms.
+own basis, such as its charge states, and a basis state may have no kept state or only a poor one. The `k`-th kept
+state of any node is `basis(n, k - 1)` in QuantumToolbox's terms.
 
 With a vector of labels the result is the N×m `Operator` whose columns are those states. It is the initial state of a
 partial propagator, which `sesolve` evolves as one block. In the bare basis evolve it with `batch = true`.
@@ -272,8 +274,9 @@ The Hamiltonian `H(t)/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]` in rad/ns for `s
 `drives = [key_k => f_k, ...]` is a `Vector` of pairs. Each pairs a port `(mode, p)` or a joint port
 `[(mode, p), ...]` of `node`, the product of the ports it lists, with its coefficient. A coefficient is a function
 `f_k(p, t)` in GHz, in QuantumToolbox's coefficient signature. A constant or a function of `t` alone builds and then
-fails inside the solve with a `MethodError`. A single pair, a tuple or a `Dict` throws an `ArgumentError`, so wrap a
-single pair in `[ ]`. An empty vector gives the static problem. Use `drive_liouvillian` for densities and `mesolve`.
+fails inside the solve with a `MethodError`. Any other container, such as a single pair, a tuple or a `Dict`, throws
+an `ArgumentError`, so wrap a single pair in `[ ]`. An empty vector gives the static problem. Use `drive_liouvillian`
+for densities and `mesolve`.
 
 Keywords
 - `basis` is `:dressed` (dense, on the host) or `:bare` (matrix free, on `on`). A bare drive needs its port formed by
@@ -312,7 +315,9 @@ then follows the fast phases of H0.
 A freshly built `H` has its drives off until the solver first updates it, as QuantumToolbox's own `QobjEvo` does. To
 apply it at a given time call `H(ψ, p, t)`. A dressed `H(p, t)` forms the matrix. A bare `H` cannot be formed, so
 `H(p, t)` throws a `MethodError`. These operators have no inverse, and `\\` and `ldiv!` throw an error.
-`mesolve(H, ρ0, tlist)` with a bare `H` is not supported and throws. With a dressed interaction-frame `H` it runs,
+With a bare `H`, `mesolve(H, ψ0, tlist)` of a ket and no `c_ops` runs, since QuantumToolbox hands it to `sesolve`.
+With a density or with `c_ops` it throws a `DimensionMismatch` inside QuantumToolbox, so take
+[`drive_liouvillian`](@ref) for densities and noise. With a dressed interaction-frame `H`, `mesolve(H, ρ0, tlist)` runs,
 and the result comes back with `to_lab(frame, ρ, t; density=true)`. `mesolve(H, ρ0, tlist, c_ops)` with an
 interaction-frame `H` runs and is in general wrong with no error, since QuantumToolbox does not rotate the collapse
 operators.
@@ -384,10 +389,12 @@ Each element of `c_ops` takes one of three forms.
 
 A local operator costs three products along its axis per call. An operator `O` costs two block applies when it is
 flagged Hermitian and three otherwise, one of them with its adjoint. The `hermitian` flag of an operator built by hand
-is a claim that is spot-checked on a few fixed vectors at build, not proven. An operator flagged Hermitian that is
-Hermitian only to about 1e-10, the tolerance with which [`port_operator`](@ref) flags its factors, takes the three
-applies, which are right for any operator. One further from Hermitian is refused with an `ArgumentError`, and so is an
-operator with an entry that is not finite. An operator in single precision is promoted to double precision at build.
+is a claim that is spot-checked on a few fixed vectors at build, not proven. Only an operator Hermitian to the
+rounding of double precision takes the two applies. One flagged Hermitian that is Hermitian only to about 1e-10, the
+tolerance with which [`port_operator`](@ref) flags its factors, or only to the rounding of the single precision it was
+built in, takes the three applies, which are right for any operator. One further from Hermitian is refused with an
+`ArgumentError`, and so is an operator with an entry that is not finite. An operator in single precision is promoted
+to double precision at build.
 
 In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
 tuple or a `Dict`, with `R` and `g` that child's tables in its kept order and `child` as for `c_ops`. Each table stands
@@ -409,8 +416,9 @@ drive port, plus O(N²).
 `c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of rank-one terms. The script
 `bench/master_equation/rhs_timing.jl` times one call of the bare `L` at N = 576, two subsystems of 24 states each and
 one drive. These figures are of one machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500. On the
-host the tables (case `bare_tables`) added 5.7 % to the call without noise (`bare_none`), 7.2 ms against 6.8 ms. On the
-GPU the difference, 1.44 ms against 1.33 ms, was within the scatter of the measurement. The same noise given as 96
+host the tables (case `bare_tables`) added about 5 % to the call without noise (`bare_none`), of about 7 ms, close to
+the scatter of the timing over repeated runs. On the GPU the difference, about 0.1 ms on 1.3 ms, was within the scatter
+of the measurement. The same noise given as 96
 local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long per call as the tables
 on the host and 78.5 times on the GPU.
 

@@ -95,11 +95,12 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
     end
 end
 
-# `on` is Array or a device array type. A symbol, a host array type other than Array and a value that is no type are
-# refused by every entry point, in both bases, before anything is built
+# `on` is Array or a device array type. A symbol, a host array type other than Array, an abstract or wrapper array type
+# and a value that is no type are refused by every entry point, in both bases, before anything is built
 @testset "on is validated ($kind)" for (kind, sys) in SYSTEMS
     key = (:phi_1, nport()); dr = [key => (p, t) -> 0.05 * cos(t)]
-    for on in (:gpu, Vector, Matrix{ComplexF64}, "CuArray", nothing, identity), basis in (:dressed, :bare)
+    for on in (:gpu, Vector, Matrix{ComplexF64}, "CuArray", nothing, identity, AbstractArray, DenseArray, SubArray, Diagonal,
+               KronFreeCircuits.SparseArrays.SparseMatrixCSC, BitArray), basis in (:dressed, :bare)
         calls = Any[() -> qt_hamiltonian(sys; basis, on), () -> qt_operator(sys, key; basis, on),
                     () -> qt_ket(sys, (1, 1); basis, on), () -> drive_hamiltonian(sys, dr; basis, on),
                     () -> drive_hamiltonian(sys, dr; basis, on, frame=:interaction), () -> drive_liouvillian(sys, dr; basis, on)]
@@ -110,10 +111,12 @@ end
     end
 end
 
-# drives given as one pair, a tuple or a Dict is an ArgumentError naming the accepted form, on both builders
+# drives in any container but a vector, one pair, a tuple, a Dict, a generator, a NamedTuple, a Set or nothing, is an
+# ArgumentError naming the accepted form, on both builders
 @testset "drives in another container ($kind)" for (kind, sys) in SYSTEMS
     key = (:phi_1, nport()); f = (p, t) -> 0.05 * cos(t)
-    for d in (key => f, (key => f,), (key, f), Dict(key => f)), build in (drive_hamiltonian, drive_liouvillian),
+    for d in (key => f, (key => f,), (key, f), Dict(key => f), (key => f for _ in 1:1), (a=key => f,), Set([key => f]), nothing),
+        build in (drive_hamiltonian, drive_liouvillian),
         basis in (:dressed, :bare)
         m = errmsg(() -> build(sys, d; basis))
         @test m isa String && occursin("drives must be a Vector of pairs key => f", m) && occursin(string(typeof(d)), m)
