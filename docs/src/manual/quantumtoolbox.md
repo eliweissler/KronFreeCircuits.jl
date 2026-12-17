@@ -391,11 +391,11 @@ The default `:reference` is the one described above and stays the oracle for the
 `kernels=:fast` gives the same equation to rounding and takes every input `:reference` takes.
 It reads each local operator by the exact zeros of its matrix in double precision.
 A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of all of them summed per axis at build and applied once.
-It applies the Hamiltonian and the local operators factor by factor along their axes, with BLAS or cuBLAS, or on the device with a kernel of its own for an axis of at most 32 levels.
+It applies the Hamiltonian and the local operators factor by factor along their axes, with BLAS on the host and with a kernel of its own on the device, at every size of a factor.
 The tables and the separable diagonal of `H₀` are applied in the pass that forms the output.
 In an operator as given (a port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2` times the largest entry of that operator in magnitude are dropped, and the operator is stored real.
 The sum `M†M` it forms is stored real only when its imaginary parts are exactly zero.
-On the device, for an axis of at most 32 levels, a real factor is applied with real arithmetic, and everywhere else as a complex matrix with a zero imaginary part.
+On the device a real factor is applied with real arithmetic, and on the host as a complex matrix with a zero imaginary part.
 An operator stored as global bands on raw axes, and a `KronFreeOperator` given in `c_ops`, it applies as `:reference` does.
 The dressed basis refuses `kernels=:fast`.
 

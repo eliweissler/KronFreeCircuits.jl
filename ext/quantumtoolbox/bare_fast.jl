@@ -12,22 +12,24 @@
 # `jumps` and `dephasing` join the same table, which the out kernel applies.
 #
 # Products. The commutator and every local product are mode products of src/bare_fast_kernels.jl, with no call of the
-# core `mul!`. Off the host with every factor n ≤ 32 a term is a chain of fiber products on its row axes. Otherwise each
-# axis is taken where one gemm does it, axis 1 from the left and the others from the right, using ρr Hermitian. A term
-# c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. The separable diagonal of
-# H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored as global bands (raw
-# axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators, are applied as in the
-# reference, into the same Z.
+# core `mul!`. Off the host a term is a chain of fiber products on its row axes, whatever the sizes of its factors. On
+# the host each axis is taken where one gemm does it, axis 1 from the left and the others from the right, using ρr
+# Hermitian. A term c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. The
+# separable diagonal of H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored
+# as global bands (raw axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators,
+# are applied as in the reference, into the same Z.
 
-# One step of a program. kind 1 a mode product src ×mid G into dst, 2 dst = src† (adjoint pass). Buffers 0 ρr, 1 Z,
-# 2 and 3 the scratch S1 and S2. Into Z the coefficient is α·f, f the term's runtime multiplier.
+# One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
+# buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the term's runtime multiplier.
+const _MODE = 1; const _ADJOINT = 2
+const _RHO = 0; const _Z = 1; const _S1 = 2; const _S2 = 3
 struct _Step{MC,MR}
     kind::Int
     src::Int
     dst::Int
-    G::MC           # complex, for every path (its transpose when `left`)
+    G::MC           # complex, for BLAS and for a complex factor in the fiber kernel (its transpose when `left`)
     left::Bool      # a gemm from the left on (1, n, Q), G stored as its transpose so that BLAS takes it untransposed
-    Gr::MR          # real (0×0 when the factor is complex), for the fiber kernel
+    Gr::MR          # real (0×0 when the factor is complex), what the fiber kernel takes for a real factor
     P::Int
     n::Int
     Q::Int
@@ -50,23 +52,22 @@ end
 _update!(F::BareFast, p, t) = (_update!(F.ref, p, t); F)
 _own_coefficients(F::BareFast) = (B = _shallow(F); B.ref = _own_coefficients(F.ref); B)
 
-_fast_buffer(F::BareFast, k::Int) = k == 0 ? F.ref.ρr : k == 1 ? F.ref.Z : k == 2 ? F.S1 : F.S2
+_fast_buffer(F::BareFast, k::Int) = k == _RHO ? F.ref.ρr : k == _Z ? F.ref.Z : k == _S1 ? F.S1 : F.S2
 
 # Run a program, f the runtime multiplier of the steps into Z. Returns whether Z still has to be written first.
 function _fast_run!(F::BareFast, prog, f, fresh::Bool)
     for s in prog
         X = _fast_buffer(F, s.src); Y = _fast_buffer(F, s.dst)
-        toz = s.dst == 1
+        toz = s.dst == _Z
         α = toz ? s.α * f : s.α
         β = toz && !fresh ? 1.0 : 0.0
-        if s.kind == 1 && s.left
-            KronFreeCircuits._bare_gemm!(reshape(Y, s.n, s.Q), s.G, reshape(X, s.n, s.Q), α, β)
-        elseif s.kind == 1
-            usereal = !isempty(s.Gr) && s.n <= KronFreeCircuits._BARE_FIBER_MAX &&
-                      !(get_backend(Y) isa KernelAbstractions.CPU)
-            KronFreeCircuits._bare_mode!(Y, X, usereal ? s.Gr : s.G, s.P, s.n, s.Q, α, β)
-        elseif s.kind == 2
+        if s.kind == _ADJOINT
             KronFreeCircuits._bare_dagger!(Y, X)
+        elseif s.left
+            KronFreeCircuits._bare_left!(Y, X, s.G, s.n, s.Q, α, β)
+        else
+            G = !isempty(s.Gr) && KronFreeCircuits._bare_fibers(Y) ? s.Gr : s.G
+            KronFreeCircuits._bare_mode!(Y, X, G, s.P, s.n, s.Q, α, β)
         end
         toz && (fresh = false)
     end
@@ -121,7 +122,7 @@ struct _Plan{On}
     on::On
     dims::Vector{Int}
     N::Int
-    fiber::Bool             # off the host, where the fiber kernel serves n ≤ 32
+    fiber::Bool             # off the host (`_bare_fibers`), where every product is a fiber kernel
 end
 _rowgeom(p::_Plan, a) = (prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]) * p.N)
 _colgeom(p::_Plan, a) = (p.N * prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]))
@@ -135,57 +136,58 @@ _isrealish(G) = maximum(z -> abs(imag(z)), G; init=0.0) <= eps(Float64)^2 * maxi
 _isreal_exact(G) = all(z -> iszero(imag(z)), G)
 function _prod(p::_Plan, src, dst, G, geom, α; exact=false)
     P, n, Q = geom
-    real = exact ? _isreal_exact(G) : _isrealish(G)
-    Gc = real ? Matrix{ComplexF64}(Base.real.(G)) : Matrix{ComplexF64}(G)
-    left = P == 1 && !(p.fiber && n <= KronFreeCircuits._BARE_FIBER_MAX)
-    return _Step(1, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
-                 adapt(p.on, real ? Matrix{Float64}(Base.real.(G)) : zeros(0, 0)), P, n, Q, ComplexF64(α))
+    re = exact ? _isreal_exact(G) : _isrealish(G)
+    Gc = re ? Matrix{ComplexF64}(real.(G)) : Matrix{ComplexF64}(G)
+    left = P == 1 && !p.fiber
+    return _Step(_MODE, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
+                 adapt(p.on, re ? Matrix{Float64}(real.(G)) : zeros(0, 0)), P, n, Q, ComplexF64(α))
 end
-_adj(p::_Plan, src, dst) = _Step(2, src, dst, adapt(p.on, zeros(ComplexF64, 0, 0)), false, adapt(p.on, zeros(0, 0)), 0, 0, 0,
-                                 ComplexF64(1))
-_other(k) = k == 2 ? 3 : 2
+_adj(p::_Plan, src, dst) = _Step(_ADJOINT, src, dst, adapt(p.on, zeros(ComplexF64, 0, 0)), false, adapt(p.on, zeros(0, 0)), 0, 0,
+                                 0, ComplexF64(1))
+_other(k) = k == _S1 ? _S2 : _S1                # the scratch that is not k
 
 # A term κ ⊗_a F_a applied to ρr, added to Z (through Z + Z†, so its adjoint serves as well). `fs` is [(a, F_a)],
 # axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel.
 function _term_steps(p::_Plan, fs, κ; exact=false)
     steps = []
-    if p.fiber && all(((a, F),) -> p.dims[a] <= KronFreeCircuits._BARE_FIBER_MAX, fs)
-        src = 0
+    if p.fiber
+        src = _RHO
         for (k, (a, F)) in enumerate(fs)
-            dst = k == length(fs) ? 1 : (src == 2 ? 3 : 2)
+            dst = k == length(fs) ? _Z : _other(src)
             push!(steps, _prod(p, src, dst, transpose(F), _rowgeom(p, a), k == length(fs) ? κ : 1; exact))
             src = dst
         end
     elseif length(fs) == 1 && fs[1][1] == 1
-        push!(steps, _prod(p, 0, 1, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
+        push!(steps, _prod(p, _RHO, _Z, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
     elseif fs[1][1] != 1
-        src = 0
+        src = _RHO
         for (k, (a, F)) in enumerate(fs)
-            dst = k == length(fs) ? 1 : (src == 2 ? 3 : 2)
+            dst = k == length(fs) ? _Z : _other(src)
             push!(steps, _prod(p, src, dst, F', _colgeom(p, a), k == length(fs) ? conj(κ) : 1; exact))
             src = dst
         end
     else                                          # (F_1 ⊗ R) ρr = (F_1 ⊗ I) [ρr (I ⊗ R†)]†
-        src = 0
+        src = _RHO
         for (a, F) in fs[2:end]
-            dst = src == 2 ? 3 : 2
+            dst = _other(src)
             push!(steps, _prod(p, src, dst, F', _colgeom(p, a), 1; exact))
             src = dst
         end
         push!(steps, _adj(p, src, _other(src)))
-        push!(steps, _prod(p, _other(src), 1, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
+        push!(steps, _prod(p, _other(src), _Z, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
     end
     return steps
 end
 
 # ½ M ρr M† for a dense local M on axis a.
 function _local_steps(p::_Plan, a, M)
-    if p.fiber && p.dims[a] <= KronFreeCircuits._BARE_FIBER_MAX
-        return [_prod(p, 0, 2, transpose(M), _rowgeom(p, a), 1), _prod(p, 2, 1, M', _colgeom(p, a), 0.5)]
+    if p.fiber
+        return [_prod(p, _RHO, _S1, transpose(M), _rowgeom(p, a), 1), _prod(p, _S1, _Z, M', _colgeom(p, a), 0.5)]
     elseif a == 1                                 # M (M ρr)†
-        return [_prod(p, 0, 2, transpose(M), _rowgeom(p, 1), 1), _adj(p, 2, 3), _prod(p, 3, 1, transpose(M), _rowgeom(p, 1), 0.5)]
+        return [_prod(p, _RHO, _S1, transpose(M), _rowgeom(p, 1), 1), _adj(p, _S1, _S2),
+                _prod(p, _S2, _Z, transpose(M), _rowgeom(p, 1), 0.5)]
     else                                          # (ρr M†)† M†
-        return [_prod(p, 0, 2, M', _colgeom(p, a), 1), _adj(p, 2, 3), _prod(p, 3, 1, M', _colgeom(p, a), 0.5)]
+        return [_prod(p, _RHO, _S1, M', _colgeom(p, a), 1), _adj(p, _S1, _S2), _prod(p, _S2, _Z, M', _colgeom(p, a), 0.5)]
     end
 end
 
@@ -249,7 +251,7 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
         D[a] !== nothing && all(iszero, D[a]) && (D[a] = nothing)
         R[a] !== nothing && all(iszero, R[a]) && (R[a] = nothing)
     end
-    p = _Plan(on, dims, N, !(adapt(on, zeros(1)) isa Array))
+    p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(A.ρr))
     # the commutator
     H0prog, h0d = _operator_program(p, A.H0, false)
     drv = [first(_operator_program(p, O, true)) for O in A.ops]
@@ -265,8 +267,8 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
         Ks[a] === nothing || append!(noise, _term_steps(p, [(a, Ks[a])], -0.5; exact=true))
     end
     allsteps = [something(H0prog, []); (something(s, []) for s in drv)...; noise]
-    S = isempty(allsteps) ? typeof(_adj(p, 2, 3)) : typeof(first(allsteps))
-    scratch = any(s -> s.src >= 2 || s.dst >= 2, allsteps)
+    S = isempty(allsteps) ? typeof(_adj(p, _S1, _S2)) : typeof(first(allsteps))
+    scratch = any(s -> s.src >= _S1 || s.dst >= _S1, allsteps)
     S1 = similar(A.ρr, scratch ? N : 0, scratch ? N : 0); S2 = similar(S1)
     # the reference's scratch for what stays with it
     isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
@@ -300,13 +302,14 @@ function _add_diagonal_damping!(Da, m)
     return Da
 end
 
-# The table arguments of the out kernels for every axis with data: the damping D[a] (complex only when some entry is,
-# else real) and the jump rates R[a], at the offsets of `_bare_tables`, na = 0 without any.
+# The table arguments of the out kernels, by name, for every axis with data: the damping D[a] (complex only when some
+# entry is, else real) and the jump rates R[a], at the offsets of `_bare_tables`, na = 0 without any.
 function _fast_table_args(D, R, dims, on)
     na = length(dims)
     if all(isnothing, D) && all(isnothing, R)
         e = adapt(on, zeros(Int, 0))
-        return (adapt(on, zeros(Int32, 0, 0)), e, e, e, e, adapt(on, zeros(0)), adapt(on, zeros(0)), 0, NTuple{3,Int}[])
+        return (; idx=adapt(on, zeros(Int32, 0, 0)), dims=e, st=e, doff=e, roff=e, dtab=adapt(on, zeros(0)), rtab=adapt(on, zeros(0)),
+                na=0, rates=NTuple{3,Int}[])
     end
     cplx = any(a -> D[a] !== nothing && any(z -> !iszero(imag(z)), D[a]), 1:na)
     doff = zeros(Int, na); roff = zeros(Int, na)
@@ -323,6 +326,6 @@ function _fast_table_args(D, R, dims, on)
     st = [prod(dims[1:a-1]) for a in 1:na]
     idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in 1:na]
     rates = NTuple{3,Int}[(roff[a], dims[a], st[a]) for a in 1:na if roff[a] > 0]
-    return (adapt(on, idx), adapt(on, dims), adapt(on, st), adapt(on, doff), adapt(on, roff), adapt(on, dtab), adapt(on, rtab), na,
-            rates)
+    return (; idx=adapt(on, idx), dims=adapt(on, dims), st=adapt(on, st), doff=adapt(on, doff), roff=adapt(on, roff),
+            dtab=adapt(on, dtab), rtab=adapt(on, rtab), na, rates)
 end
