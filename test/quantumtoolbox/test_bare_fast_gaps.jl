@@ -1049,4 +1049,24 @@ end
     end
 end
 
+# ---- the out kernel with no commutator part (hasz = false), as when no term writes Z. It forms the damping and rates
+# of the tables and the residual diagonal on ρr alone, against the dense Lindblad form of the tables with the residual
+# diagonal r as the Hamiltonian, for α, β = 1, 0 and for α, β = 2, 0.5.
+@testset "bare kernels=:fast, the out pass with no commutator part" begin
+    sys, ch, _ = mt_gnode([3, 4]); dims = [3, 4]; N = 12; ρ = mt_herm(N)
+    kw = (; jumps=[1 => mt_randR(3, 1), 2 => mt_randR(4, 2)], dephasing=[2 => mt_randg(4, 3)])
+    Ls = mt_table_ops(dims, kw)
+    for on in MT_DEVICES
+        F = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, kw...)))
+        @test !isempty(F.r) && !isempty(F.tab.rates)
+        exact = mt_lind(Matrix(Diagonal(Array(F.r))), Ls, ρ)
+        W0 = mt_herm(N; seed=3)
+        for (α, β) in ((1.0, 0.0), (2.0, 0.5))
+            W = on(iszero(β) ? fill(NaN + 0im, N, N) : W0); Z = on(fill(NaN + 0im, N, N))
+            MT_KF._bare_fast_out!(W, Z, on(ρ), F.ref.ph, F.r, F.tab, false, true, false, α, β)
+            @test norm(Array(W) - (α .* exact .+ β .* W0)) <= 1e-13 * norm(exact)
+        end
+    end
+end
+
 println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])

@@ -108,28 +108,22 @@ function _apply!(F::BareFast, w, v, α, β)
     N = length(L.Ω)
     ρ = reshape(v, N, N); W = reshape(w, N, N)
     KronFreeCircuits._bare_density_in!(L.ph, L.ρr, L.xr, ρ, L.Ω, L.t, L.interaction, L.pack)
-    fresh = true
+    # H0 writes Z first, through the reference or through its program, which has a step into Z (checked at build).
+    # Every later term adds to Z.
     if F.H0 === nothing
-        _bare_term!(L, L.H0, -2π * im, true); fresh = false
+        _bare_term!(L, L.H0, -2π * im, true)
     else
-        fresh = _fast_run!(F, F.H0, 1.0, fresh)
+        _fast_run!(F, F.H0, 1.0, true)
     end
     for k in eachindex(F.drives)
         f = L.c[k]
         iszero(f) && continue
         prog = F.drives[k]
-        if prog === nothing
-            _bare_term!(L, L.ops[k], -2π * im * f, fresh); fresh = false
-        else
-            fresh = _fast_run!(F, prog, f, fresh)
-        end
+        prog === nothing ? _bare_term!(L, L.ops[k], -2π * im * f, false) : _fast_run!(F, prog, f, false)
     end
-    if !isempty(L.cops)
-        fresh && fill!(L.Z, 0)
-        _bare_collapse!(L, L.cops); fresh = false
-    end
-    fresh = _fast_run!(F, F.noise, 1.0, fresh)
-    KronFreeCircuits._bare_fast_out!(W, L.Z, L.ρr, L.ph, F.r, F.tab, !fresh, !isempty(F.r), L.interaction, α, β)
+    isempty(L.cops) || _bare_collapse!(L, L.cops)
+    _fast_run!(F, F.noise, 1.0, false)
+    KronFreeCircuits._bare_fast_out!(W, L.Z, L.ρr, L.ph, F.r, F.tab, true, !isempty(F.r), L.interaction, α, β)
     return w
 end
 
@@ -394,6 +388,8 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     rides = Dict{Int,Any}()                                # the drives that ride on a term of H0
     _has_program(A.H0, false) && ((rides, drv) = _drive_rides(p, A.H0, A.ops, drv))
     H0prog, h0d = _operator_program(p, A.H0, false, rides)
+    H0prog === nothing || any(s -> s.dst == _Z, H0prog) ||
+        error("internal error of kernels=:fast, the program of H₀ has no step into Z")
     r = zeros(N); hasr = false
     h0d === nothing || (r .+= h0d; hasr = true)
     A.interaction && (r .-= Array(A.Ω); hasr = true)
