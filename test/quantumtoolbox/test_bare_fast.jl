@@ -1183,6 +1183,31 @@ end
     end
 end
 
+# BREAK 1 of the adversary of the merge, at the suite's measure. Children [3, 64], energies and terms zero, S + iεK on
+# child 2 (ε = 1e-10 and 1e-25) as a drive port and, through the port's KronFreeOperator, as a collapse operator,
+# ρ = R real symmetric. On the device `:reference` loses the small part of the answer through this complex factor, and
+# so does `:fast` for the KronFreeOperator (which it applies as `:reference` does), while the whole answer stays right
+# to 1e-13 of the size of the terms, and so do both kernels on the host. A regression beyond that shows here.
+@testset "bare kernels: the reference path on the device at the suite's measure, a complex factor of 64 levels" begin
+    ns = [3, 64]; n = 64; N = 192; rng = MersenneTwister(n + 7)
+    S = randn(rng, n, n); S = (S + S') / 2; S ./= maximum(abs, S)
+    K = randn(rng, n, n); K = (K - K') / 2; K ./= maximum(abs, K)
+    R = randn(rng, N, N); R = (R + R') / 2; R ./= norm(R)
+    for ε in (1e-10, 1e-25)
+        sys, nm, ch = _gnode_terms(ns, _zero_terms(ns); energies=[zeros(3), zeros(n)], extra=[Dict{Symbol,Any}(), Dict{Symbol,Any}(:v => S + im * ε * K)])
+        Lv = _on_axis(ns, 2, S + im * ε * K); H = 2π * 0.05 * Lv; dr = _drv(nm, Any[(2, :v) => (p, t) -> 0.05])
+        exD = Lv * R * Lv' - (Lv' * Lv * R + R * Lv' * Lv) / 2
+        for on in _DEVICES, kern in (:reference, :fast)
+            W = reshape(Array(_rhs(first(drive_liouvillian(sys, dr; basis=:bare, frame=:lab, on, kernels=kern)), on(vec(ComplexF64.(R))), 0.3)), N, N)
+            @test norm(W - (-im * (H * R - R * H))) <= 1e-13 * opnorm(H) * norm(R)
+            O = port_operator(sys, (nm[2], Port(:v, 0)); on)
+            L = first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=kern, c_ops=Any[O]))
+            WD = reshape(Array(_rhs(L, on(vec(ComplexF64.(R))), 0.3)), N, N)
+            @test norm(WD - exD) <= 1e-13 * opnorm(Lv)^2 * norm(R)
+        end
+    end
+end
+
 if _SLOW_FAST
 # A child above 32 levels with a complex factor (the drive y and a complex local operator on it) on the first axis, in
 # the middle and on the last axis, against the dense equation on both devices
