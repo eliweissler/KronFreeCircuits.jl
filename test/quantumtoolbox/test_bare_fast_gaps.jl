@@ -504,4 +504,304 @@ mt_tight(L, ρ0, tl; kw...) = mesolve(L, ρ0, tl; reltol=1e-11, abstol=1e-13, pr
         end
     end
 end
+# ---- Riding drives against the oracle of this file. The rides of a fast object as (form, the drives) per ridden step
+#      in the order of H0, the drives with a program of their own, and the shapes of a ride for a coefficient c of the
+#      hosting term (the terms, the riding drive and its form).
+mt_rides(F) = [(s.fold ? :fold : :join, copy(s.ks)) for s in something(F.H0, []) if !isempty(s.ks)]
+mt_own(F) = [k for k in eachindex(F.drives) if F.drives[k] !== nothing && !isempty(F.drives[k])]
+mt_build(sys, ch, hd, on; kernels=:fast, frame=:lab, kw...) = first(drive_liouvillian(sys, mt_drives(ch, hd); basis=:bare, frame, on, kernels, kw...))
+const MT_RIDE_SHAPES = (("a fold, the factor on axis 2", [3, 4], c -> Any[(c, [(1, :x), (2, :x)])], (2, :x), :fold),
+                        ("a fold, the factor on axis 1", [3, 4], c -> Any[(c, [(1, :x), (2, :x)])], (1, :x), :fold),
+                        ("a fold on axes 2 and 3", [2, 3, 4], c -> Any[(0.0, [(1, :num)]), (c, [(2, :x), (3, :x)])], (3, :x), :fold),
+                        ("a fold into a complex partner", [3, 4], c -> Any[(c, [(1, :y), (2, :x)])], (2, :x), :fold),
+                        ("a join", [3, 4], c -> Any[(0.0, [(1, :num)]), (c, [(2, :x)])], (2, :x), :join))
+
+# The coefficient of the term that hosts a ride and the value of the riding drive at the ends of the range. A fold
+# applies κ' S ×mid A + τ S with τ = Σ α_k f_k and divides by nothing, so a hosting coefficient from 1e-300 to 1e300,
+# a subnormal one down to 5e-324 (with the drive off and on, on a fresh object too) and drive values whose product with
+# 2π stays finite (f = 1e150 on c = 1e-200, f = 2e307 on c = 0.07, the density scaled to keep the answer finite) give
+# the answer to rounding of the size of the terms wherever :reference does, in every form on both devices.
+@testset "bare kernels=:fast, riding drives, the hosting coefficient from 5e-324 to 1e300 and drive values to 2e307" begin
+    for (label, ns, mk, port, form) in MT_RIDE_SHAPES, c in (_SLOW_FAST ? (1e-300, 1e-200, 1e-30, 1e30, 1e200, 1e300) : (1e300,))
+        terms = mk(c); sys, ch, _ = mt_gnode(ns; terms); hd = Any[port => MT_F0]
+        @test mt_check(sys, ch, terms, hd, (;); ts=(0.0, 0.7), frames=_SLOW_FAST ? (:lab, :interaction) : (:lab,))
+        for on in MT_DEVICES
+            @test mt_rides(mt_fast(mt_build(sys, ch, hd, on))) == [(form, [1])]
+        end
+    end
+    for (label, ns, mk, port, form) in MT_RIDE_SHAPES, c in (_SLOW_FAST ? (1e-310, 5e-324) : (5e-324,)), fv in (0.0, 0.05), on in MT_DEVICES
+        terms = mk(c); sys, ch, _ = mt_gnode(ns; terms); N = prod(ns); ρ = mt_herm(N); hd = Any[port => (p, t) -> fv]
+        H = mt_H(ch, terms, hd, 0.3); exact = mt_lind(H, Matrix{ComplexF64}[], ρ); tol = 1e-13 * mt_normH(H) * norm(ρ)
+        @test norm(mt_out(mt_build(sys, ch, hd, on; kernels=:reference), on, ρ, N) - exact) <= tol
+        Lf = mt_build(sys, ch, hd, on); v = on(vec(ρ))
+        @test mt_rides(mt_fast(Lf)) == [(form, [1])]
+        @test all(isfinite, Array(mul!(similar(v), Lf.data, v)))                      # a fresh object, the drives off
+        W = mt_out(Lf, on, ρ, N)
+        @test norm(W - exact) <= tol && W == W'
+    end
+    for (c, fv, sc) in ((1e-200, 1e150, 1e-150), (0.07, 2e307, 1e-300)), (label, ns, mk, port, form) in MT_RIDE_SHAPES[[1, 2, 4, 5]], on in MT_DEVICES
+        terms = mk(c); sys, ch, _ = mt_gnode(ns; terms); N = prod(ns); ρ = sc .* mt_herm(N); hd = Any[port => (p, t) -> fv]
+        H = mt_H(ch, terms, hd, 0.3); exact = mt_lind(H, Matrix{ComplexF64}[], ρ); tol = 1e-13 * mt_normH(H) * norm(ρ)
+        @test norm(mt_out(mt_build(sys, ch, hd, on; kernels=:reference), on, ρ, N) - exact) <= tol
+        W = mt_out(mt_build(sys, ch, hd, on), on, ρ, N)
+        @test norm(W - exact) <= tol && W == W'
+    end
+end
+
+# Equal as stored, over the element types and wrappers a port may come in. A term factor in Float64 hosts the drive on
+# the same numbers given as Int, Float32, BigFloat, Rational, Complex{Int}, ComplexF64 with a zero of either sign in
+# the imaginary part, sparse, Symmetric, Hermitian, an adjoint or a transpose wrapper, and with imaginary parts of
+# 1e-40. One entry 0.0 against -0.0 is not equal (the drive keeps its own product). Every case against the oracle and
+# :reference.
+@testset "bare kernels=:fast, riding drives, ports equal as stored in other element types and wrappers" begin
+    Xi = rand(MersenneTwister(1), -3:3, 4, 4); Xi = Xi + Xi'; Xi[1, 2] = Xi[2, 1] = 0; Xf = Float64.(Xi)
+    Xm = copy(Xf); Xm[1, 2] = -0.0
+    variants = Any[(Xi, true), (Float32.(Xi), true), (BigFloat.(Xi), true), (Rational{Int}.(Xi), true), (Complex{Int}.(Xi), true), (complex.(Xf, -0.0), true),
+                   (sparse(Xf), true), (Symmetric(Xf), true), (Hermitian(ComplexF64.(Xi)), true), (Xf', true), (transpose(Xf), true),
+                   (Xf + 1e-40im * (triu(ones(4, 4), 1) - tril(ones(4, 4), -1)), true), (Xm, false)]
+    for (hostM, hostlabel) in ((Xf, "Float64"), (ComplexF64.(Xi), "ComplexF64")), (drvM, rides) in (_SLOW_FAST || hostlabel == "Float64" ? variants : variants[[1, 13]])
+        terms = Any[(0.07, [(1, :x), (2, :host)])]; hd = Any[(2, :drv) => MT_F0]
+        sys, ch, _ = mt_gnode([3, 4]; terms, extra=[Dict{Symbol,Any}(), Dict{Symbol,Any}(:host => hostM, :drv => drvM)])
+        @test mt_check(sys, ch, terms, hd, (;); ts=(0.7,))
+        for on in MT_DEVICES
+            F = mt_fast(mt_build(sys, ch, hd, on))
+            @test (mt_rides(F) == [(:fold, [1])]) == rides && isempty(mt_own(F)) == rides
+        end
+    end
+end
+
+# The same matrix on two and on three axes. A drive rides only on a factor of its own axis, a term hosts the first
+# factor asked for and the drive on its other factor keeps its product, and with a one-factor term and a two-factor
+# term of the same matrix each drive takes the first term of its axis in the order of H0.
+@testset "bare kernels=:fast, riding drives, the same matrix on several axes" begin
+    S = randn(MersenneTwister(2), 3, 3); S = (S + S') / 2
+    cases = (([3, 3], Any[(0.07, [(1, :s), (2, :s)])], Any[(1, :s) => MT_F0], [(:fold, [1])], Int[]),
+             ([3, 3], Any[(0.07, [(1, :s), (2, :s)])], Any[(2, :s) => MT_F0], [(:fold, [1])], Int[]),
+             ([3, 3], Any[(0.07, [(1, :s), (2, :s)])], Any[(1, :s) => MT_F0, (2, :s) => MT_F2], [(:fold, [1])], [2]),
+             ([3, 3], Any[(0.07, [(1, :s), (2, :s)])], Any[(2, :s) => MT_F0, (1, :s) => MT_F2], [(:fold, [1])], [2]),
+             ([3, 3, 3], Any[(0.07, [(1, :s), (3, :s)]), (0.0, [(2, :num)])], Any[(2, :s) => MT_F0], Tuple{Symbol,Vector{Int}}[], [1]),
+             ([3, 3, 3], Any[(0.07, [(1, :s), (3, :s)]), (0.0, [(2, :num)])], Any[(3, :s) => MT_F0, (2, :s) => MT_F2, (1, :s) => MT_F3], [(:fold, [1])], [2, 3]),
+             ([3, 3, 3], Any[(0.07, [(2, :s)]), (0.05, [(1, :s), (3, :s)])], Any[(1, :s) => MT_F0, (2, :s) => MT_F2, (3, :s) => MT_F3], [(:join, [2]), (:fold, [1])], [3]),
+             ([3, 3, 3], Any[(0.07, [(2, :s)]), (0.05, [(1, :s), (3, :s)])], Any[(3, :s) => MT_F0, (3, :s) => MT_F2], [(:fold, [1, 2])], Int[]))
+    for (ns, terms, hd, rides, own) in cases
+        sys, ch, _ = mt_gnode(ns; terms, extra=[Dict{Symbol,Any}(:s => S) for _ in ns])
+        @test mt_check(sys, ch, terms, hd, (;); ts=(0.0, 0.7))
+        for on in MT_DEVICES
+            F = mt_fast(mt_build(sys, ch, hd, on))
+            @test mt_rides(F) == rides && mt_own(F) == own
+        end
+    end
+end
+
+# Random structures. Seeded random nodes of one to four children (one level to five, now and then 33), one to six terms
+# of one to three factors drawn from real, complex, imaginary, diagonal, identity and zero-diagonal ports, a second key
+# with the same matrix, real antisymmetric and general factors in Hermitian combinations (i c K ⊗ B, K ⊗ K,
+# z G ⊗ B + z̄ G† ⊗ B, z T ⊗ B + z̄ Tᵀ ⊗ B with complex z), coefficients from 1e-200 to 30, up to five drives most of
+# them on a factor of a term, and random noise. Each against the oracle and :reference on both devices in both frames,
+# and folds and joins must occur on each device. 10 nodes in the default tier, 120 in the slow one.
+function mt_pool(n, rng)
+    sym(A) = (A + A') / 2
+    X = sym(randn(rng, n, n)); Y = sym(randn(rng, ComplexF64, n, n)); K = randn(rng, n, n); K = (K - K') / 2
+    Z = sym(randn(rng, n, n)); Z[diagind(Z)] .= 0.0; T = randn(rng, n, n); G = randn(rng, ComplexF64, n, n)
+    return Dict{Symbol,Any}(:x => X, :y => Y, :num => Matrix(Diagonal(0.0:n-1)), :k => im * K, :ra => K, :id => Matrix(1.0I, n, n), :z => Z, :x2 => copy(X),
+                            :xe => X + 1e-40im * K, :t => T, :tt => Matrix(T'), :g => G, :gd => Matrix(G'))
+end
+const MT_HERM = (:x, :y, :num, :k, :id, :z, :x2, :xe)
+const MT_RANDOM_MIN = _SLOW_FAST ? 5 : 1
+function mt_random_case(rng)
+    na = rand(rng, 1:4); ns = [rand(rng) < 0.12 ? 1 : rand(rng, 2:5) for _ in 1:na]
+    rand(rng) < 0.08 && (ns[rand(rng, 1:na)] = 33)
+    prod(ns) > 400 && (ns = min.(ns, 4))
+    terms = Any[(0.0, [(k, :num)]) for k in 1:na]
+    for _ in 1:rand(rng, 1:6)
+        nf = min(na, rand(rng, (1, 2, 2, 2, 2, 3))); axs = sort(randperm(rng, na)[1:nf]); c = rand(rng, (0.07, -0.05, 1e-9, 30.0, 0.0, 1e-200, 0.3)); kind = rand(rng, 1:10)
+        if kind <= 6 || nf == 1
+            push!(terms, (c, [(a, rand(rng, MT_HERM)) for a in axs]))
+        elseif kind == 7
+            push!(terms, (im * c, [(a, i == 1 ? :ra : rand(rng, MT_HERM)) for (i, a) in enumerate(axs)]))
+        elseif kind == 8
+            push!(terms, (c, [(a, i <= 2 ? :ra : rand(rng, MT_HERM)) for (i, a) in enumerate(axs)]))
+        else
+            z = c * cis(rand(rng) * 2π); hs = [rand(rng, (:x, :z, :x2, :xe, :id)) for _ in axs]; j = rand(rng, 1:nf); (g, gd) = kind == 9 ? (:g, :gd) : (:t, :tt)
+            push!(terms, (z, [(a, i == j ? g : hs[i]) for (i, a) in enumerate(axs)])); push!(terms, (conj(z), [(a, i == j ? gd : hs[i]) for (i, a) in enumerate(axs)]))
+        end
+    end
+    hd = Any[]
+    for k in 1:rand(rng, 0:5)
+        a = rand(rng, 1:na); port = rand(rng, MT_HERM); w = randn(rng); amp = rand(rng, (0.05, -0.3, 0.0, 1e-9, 20.0, 1.0))
+        cand = [(b, q) for (_, fs) in terms for (b, q) in fs if q in MT_HERM && q !== :num]
+        rand(rng) < 0.75 && !isempty(cand) && ((a, port) = rand(rng, cand))
+        push!(hd, (a, port) => rand(rng, ((p, t) -> amp * cos(w * t), (p, t) -> amp, (p, t) -> amp * sin(w * t), (p, t) -> complex(amp * (1 + t), 0.0))))
+    end
+    cops = Any[]
+    for _ in 1:rand(rng, 0:3)
+        a = rand(rng, 1:na); n = ns[a]; r = rand(rng, 1:4)
+        push!(cops, a => (r == 1 ? 0.2 * randn(rng, ComplexF64, n, n) : r == 2 ? 0.2 * randn(rng, n, n) : r == 3 ? Matrix(Diagonal(0.3 .* randn(rng, ComplexF64, n))) :
+                          mt_E(n, rand(rng, 1:n), rand(rng, 1:n), 0.3 - 0.1im)))
+    end
+    kw = isempty(cops) ? (;) : (; c_ops=cops)
+    rand(rng) < 0.3 && (a = rand(rng, 1:na); kw = merge(kw, (; jumps=[a => mt_randR(ns[a], 3)])))
+    rand(rng) < 0.3 && (a = rand(rng, 1:na); kw = merge(kw, (; dephasing=[a => mt_randg(ns[a], 4)])))
+    return ns, [mt_pool(n, rng) for n in ns], terms, hd, kw
+end
+@testset "bare kernels=:fast, riding drives, random terms, drives and noise" begin
+    rng = MersenneTwister(20261217); seen = Dict{Any,Int}(); bad = Int[]
+    for c in 1:(_SLOW_FAST ? 120 : 10)
+        ns, extra, terms, hd, kw = mt_random_case(rng)
+        sys, ch, _ = mt_gnode(ns; seed=c, terms, extra)
+        mt_check(sys, ch, terms, hd, kw; ts=(0.0, 0.7)) || push!(bad, c)
+        for on in MT_DEVICES, (form, _) in mt_rides(mt_fast(mt_build(sys, ch, hd, on; kw...)))
+            seen[(on, form)] = get(seen, (on, form), 0) + 1
+        end
+    end
+    @test isempty(bad)                                                         # names the failing cases
+    @test all(on -> get(seen, (on, :fold), 0) >= MT_RANDOM_MIN && get(seen, (on, :join), 0) >= MT_RANDOM_MIN, MT_DEVICES)
+end
+
+# The host buffer of a fold between objects. Out-of-place updates of one object share its programs, and with them the
+# buffer that a fold fills on the host. Five of them with different coefficients applied 200 times in a random order
+# give the bits of five objects built alone, and a deep copy has a buffer of its own. With the slow tests also deep
+# copies with eight different (p, t) on eight tasks repeat their serial bits, and mesolve_map over a sweep of
+# parameters gives the bits of the single solves, on both devices.
+@testset "bare kernels=:fast, riding drives, a folded step shared by out-of-place copies" begin
+    SMO = QuantumToolbox.SciMLOperators
+    for (label, ns, mk, port, form) in MT_RIDE_SHAPES[_SLOW_FAST ? (1:4) : (1:2)], on in MT_DEVICES
+        terms = mk(0.07); N = prod(ns); sys, ch, _ = mt_gnode(ns; terms); hd = Any[port => (p, t) -> p[1]]
+        L = mt_build(sys, ch, hd, on); v = on(vec(mt_herm(N))); ps = [[0.05], [-0.4], [0.0], [3.0], [1e-9]]
+        Ls = [SMO.update_coefficients(L.data, v, p, 0.3) for p in ps]
+        solo = [Array(mt_rhs(mt_build(sys, ch, hd, on), v, 0.3; p)) for p in ps]
+        rng = MersenneTwister(5)
+        @test all(k -> Array(mul!(similar(v), Ls[k], v)) == solo[k], rand(rng, 1:5, 200))
+        if on === Array
+            st = only(s for s in mt_fast(L).H0 if s.fold)
+            @test all(X -> any(s -> s.fold && s.Gs === st.Gs, X.op.H0), Ls) && !any(s -> s.fold && s.Gs === st.Gs, deepcopy(L.data).op.H0)
+        end
+    end
+    for on in (_SLOW_FAST ? MT_DEVICES : ())
+        ns = [3, 33]; terms = Any[(0.07, [(1, :x), (2, :x)]), (0.03, [(1, :y), (2, :y)])]; sys, ch, _ = mt_gnode(ns; terms); N = 99
+        hd = Any[(1, :x) => (p, t) -> p[1] * cos(p[2] * t), (2, :y) => (p, t) -> p[1] * 0.4]
+        L = mt_build(sys, ch, hd, on; frame=:interaction, c_ops=Any[2 => 0.1 * randn(MersenneTwister(1), ComplexF64, 33, 33)])
+        @test mt_rides(mt_fast(L)) == [(:fold, [1]), (:fold, [2])]
+        ps = [[0.05, 1.3], [-0.2, 0.4], [0.0, 1.0], [1.0, 0.1], [0.3, 2.0], [1e-9, 0.0], [-3.0, 0.7], [0.07, 0.07]]
+        v = on(vec(mt_herm(N))); Ls = [deepcopy(L.data) for _ in ps]
+        call(k) = (w = similar(v); Ls[k](w, v, v, ps[k], 0.1k); Array(w))
+        serial = [call(k) for k in eachindex(ps)]; bad = Threads.Atomic{Int}(0)
+        @sync for k in eachindex(ps)
+            Threads.@spawn for it in 1:40
+                call(k) == serial[k] || Threads.atomic_add!(bad, 1)
+            end
+        end
+        @test bad[] == 0
+        ρs = [Qobj(on(mt_herm(N; seed=k)); dims=N) for k in 3:4]; tl = [0.0, 0.5]; as = [0.05, -0.2, 1.0]; ws = [1.3, 0.4]
+        m = mesolve_map(L, ρs, tl; params=(as, ws), progress_bar=Val(false))
+        @test all(m[i, j, k].states[end].data == mesolve(L, ρs[i], tl; params=(as[j], ws[k]), progress_bar=Val(false)).states[end].data for i in 1:2, j in 1:3, k in 1:2)
+    end
+end
+
+# Circuits. Two transmons with kept leaves (the drive on transmon 1 folds into the coupling, the one on transmon 2
+# keeps its product), three transmons with two extra couplings (every drive folds), and a raw charge axis beside a kept
+# leaf (the drive on the raw axis is a diagonal and goes as :reference does, the one on the leaf folds into the
+# coupling whose partner is the raw axis's diagonal). Against −i[H, ρ] with H from the dense operator and the dense
+# ports of the node, in both frames on both devices.
+@testset "bare kernels=:fast, riding drives, the couplings of transmon trees and a raw axis" begin
+    n_(i) = (Symbol("phi_$i"), nport()); leaf(i, keep) = Node([Symbol("phi_$i") => ChargeBasis(8)]; solver=Dense(), keep, ports=[n_(i)])
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3); N3(i) = Factor(Symbol("phi_$i"), nport())
+    cases = Any[(materialize(Node([leaf(1, lowest(4)), leaf(2, lowest(3))]; solver=Dense(), keep=lowest(12)), spec2, θ2), [n_(1) => MT_F0, n_(2) => MT_F2], [(:fold, [1])], [2], Int[]),
+                (materialize(Node([leaf(1, lowest(3)), leaf(2, lowest(4)), leaf(3, lowest(3))]; solver=Dense(), keep=lowest(36)), spec3, θ3;
+                             extra_terms=[Term(Coefficient(0.05), [N3(2), N3(3)]), Term(Coefficient(0.03), [N3(1), N3(3)])]),
+                 [n_(1) => MT_F0, n_(2) => MT_F2, n_(3) => MT_F3], [(:fold, [1]), (:fold, [2]), (:fold, [3])], Int[], Int[]),
+                (materialize(Node([:phi_1 => ChargeBasis(4), leaf(2, lowest(3))]; solver=Dense(), keep=lowest(12), ports=[n_(1), n_(2)]), spec2, θ2),
+                 [n_(1) => MT_F0, n_(2) => MT_F2], [(:fold, [2])], Int[], [1])]
+    for (sys, dr, rides, own, asref) in cases, on in MT_DEVICES, frame in (:lab, :interaction)
+        node = sys.root.node; N = size(KronFreeCircuits.operator(sys, node), 1); ρ = mt_herm(N); t = 0.7
+        H = 2π * (mt_dense(KronFreeCircuits.operator(sys, node)) + sum(f(MT_P0, t) * mt_dense(port_operator(sys, k)) for (k, f) in dr)); H = (H + H') / 2
+        e = eigvals(Hermitian(H)); Lf, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast); F = mt_fast(Lf)
+        Ω = frame === :interaction ? fr.ω : Float64[]; s = (e[end] - e[1] + maximum(abs, Ω; init=0.0)) * norm(ρ)
+        exact = frame === :lab ? mt_lind(H, Matrix{ComplexF64}[], ρ) : mt_lind(H, Matrix{ComplexF64}[], ρ, Ω, t)
+        W = mt_out(Lf, on, ρ, N; t)
+        @test norm(W - exact) <= mt_tol(s, Ω, t) && W == W'
+        @test mt_rides(F) == rides && mt_own(F) == own && [k for k in eachindex(F.drives) if F.drives[k] === nothing] == asref
+    end
+end
+
+# Solves from start to end with forms of a ride the other solves do not have. A fold read directly on the host (axes 2
+# and 3), a join with two drives folded after the adjoint pass, and two drives folded into a complex partner
+# (z G ⊗ x + z̄ G† ⊗ x), each with every kind of noise against a Liouvillian written as one dense matrix per
+# coefficient, and from a pure state without noise against sesolve with the dense Hamiltonian. Both frames, both
+# devices. The complex partner in the default tier, all three with the slow tests.
+@testset "bare kernels=:fast, riding drives, mesolve with a direct fold, a join and a complex partner" begin
+    rng = MersenneTwister(6); G3 = randn(rng, ComplexF64, 3, 3)
+    cases = Any[([2, 3, 4], Any[(0.0, [(1, :num)]), (0.4, [(2, :x), (3, :x)]), (0.2, [(1, :x), (2, :y)])], Any[(3, :x) => MT_F0, (2, :y) => MT_F2], nothing, [(:fold, [1]), (:fold, [2])]),
+                ([3, 4], Any[(0.3, [(2, :y)]), (0.4, [(1, :x), (2, :x)])], Any[(2, :y) => MT_F0, (1, :x) => MT_F2, (1, :x) => MT_F3], nothing, [(:join, [1]), (:fold, [2, 3])]),
+                ([3, 4], Any[(0.3 * cis(0.7), [(1, :g), (2, :x)]), (0.3 * cis(-0.7), [(1, :gd), (2, :x)])], Any[(2, :x) => MT_F0, (2, :x) => MT_F2],
+                 [Dict{Symbol,Any}(:g => G3, :gd => Matrix(G3')), Dict{Symbol,Any}()], [(:fold, [1, 2])])]
+    for (ns, terms, hd, extra, rides) in (_SLOW_FAST ? cases : cases[3:3])
+        sys, ch, _ = mt_gnode(ns; terms, extra); N = prod(ns); n = length(ns); tl = [0.0, 1.0, 2.5]
+        kw = (; c_ops=Any[n => 0.2 * randn(rng, ComplexF64, ns[n], ns[n]), 1 => Matrix(Diagonal(0.2 .* randn(rng, ComplexF64, ns[1]))), 1 => 0.2 * randn(rng, ns[1], ns[1]),
+                          n => mt_E(ns[n], 1, 2, 0.3 - 0.1im), (port_operator(sys, (ch[1].mode, Port(:y, 0))), 0.2)],
+              jumps=[n => mt_randR(ns[n], 3)], dephasing=[1 => mt_randg(ns[1], 3)])
+        Ls = mt_cops(ns, kw)
+        for (a, R) in kw.jumps, s in 1:ns[a], l in 1:ns[a]
+            (l == s || R[l, s] == 0) || push!(Ls, mt_onaxis(ns, a, mt_E(ns[a], l, s, sqrt(R[l, s]))))
+        end
+        for (a, g) in kw.dephasing, l in 1:ns[a]
+            g[l] == 0 || push!(Ls, mt_onaxis(ns, a, mt_E(ns[a], l, l, sqrt(2g[l]))))
+        end
+        S0 = mt_superH(2π * mt_H0(ch, terms)) + sum(mt_superD, Ls; init=zeros(ComplexF64, N^2, N^2))
+        Ld = QobjEvo((mt_sop(S0, N), ((mt_sop(mt_superH(2π * mt_onaxis(ns, a, ch[a].operators[k])), N), f) for ((a, k), f) in hd)...))
+        ρ0 = mt_herm(N; seed=3); refs = [Array(s.data) for s in mt_tight(Ld, Qobj(ρ0; dims=N), tl).states]
+        @test norm(refs[end] - refs[1]) > 0.1                                           # the state moves
+        ψ0 = normalize(randn(MersenneTwister(9), ComplexF64, N))
+        Hq = QobjEvo((Qobj(2π * mt_H0(ch, terms); dims=N), ((Qobj(2π * mt_onaxis(ns, a, ch[a].operators[k]); dims=N), f) for ((a, k), f) in hd)...))
+        kets = [s.data for s in sesolve(Hq, Qobj(ψ0; dims=N), tl; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states]
+        for frame in (:lab, :interaction), on in MT_DEVICES
+            L, fr = drive_liouvillian(sys, mt_drives(ch, hd); basis=:bare, frame, on, kernels=:fast, kw...)
+            @test mt_rides(mt_fast(L)) == rides
+            sol = mt_tight(L, Qobj(on(ρ0); dims=N), tl)
+            labs = [Array(to_lab(fr, sol.states[k], tl[k]).data) for k in eachindex(tl)]
+            @test maximum(k -> norm(labs[k] - refs[k]), eachindex(tl)) <= 1e-8 && maximum(X -> abs(tr(X) - 1), labs) <= 1e-10
+            @test all(s -> (X = Array(s.data); X == X'), sol.states)
+            Lp, fp = drive_liouvillian(sys, mt_drives(ch, hd); basis=:bare, frame, on, kernels=:fast)    # the pure state, no noise
+            solp = mt_tight(Lp, Qobj(on(ψ0 * ψ0'); dims=N), tl)
+            @test maximum(k -> norm(Array(to_lab(fp, solp.states[k], tl[k]).data) - kets[k] * kets[k]'), eachindex(tl)) <= 1e-8
+        end
+    end
+end
+
+# The bytes of a call with a ride. The host forms α G + τ I in a buffer of the step, in place, and sums the riders'
+# share without a temporary, so a call with a fold, a fold after the adjoint pass, a join or three riders allocates no
+# more than a call of the same node without a ride, in both frames. The smallest of nine calls, as `@min_allocated`.
+@testset "bare kernels=:fast, riding drives, a call with a ride allocates no more than one without" begin
+    sys, ch, _ = mt_gnode([3, 4]; terms=Any[(0.07, [(1, :x), (2, :x)]), (0.02, [(2, :y)])])
+    bytes(hd, frame) = (L = mt_build(sys, ch, hd, Array; frame); D = L.data; v = vec(mt_herm(12)); w = similar(v); D(w, v, v, nothing, 0.7);
+                        (minimum((@allocated D(w, v, v, nothing, 0.7)) for _ in 1:9), minimum((@allocated mul!(w, D, v)) for _ in 1:9), length(mt_rides(mt_fast(L)))))
+    for frame in (:lab, :interaction)
+        base = bytes(Any[(1, :y) => MT_F0], frame)
+        @test base[3] == 0 && base[1] <= 1024
+        for (hd, nr) in ((Any[(1, :x) => MT_F0], 1), (Any[(2, :x) => MT_F0], 1), (Any[(2, :y) => MT_F0], 1), (Any[(2, :x) => MT_F0, (2, :x) => MT_F2, (2, :y) => MT_F3], 2))
+            b = bytes(hd, frame)
+            @test b[3] == nr && b[1] <= base[1] && b[2] <= base[2]
+        end
+    end
+end
+
+# A complex hosting coefficient. z G ⊗ x + z̄ G† ⊗ x with z = 0.3 cis θ and drives on x. The drives' share τ is
+# complex in every fold, and both devices fold, into a complex G and into a real G = T alike (the device keeps T real
+# and adds the complex share), for θ from 0 to π. Against the oracle and :reference.
+@testset "bare kernels=:fast, riding drives, a complex hosting coefficient on a real and a complex partner" begin
+    rng = MersenneTwister(9); G = randn(rng, ComplexF64, 3, 3); T = randn(rng, 3, 3)
+    for (A, cplx) in ((G, true), (T, false)), θ in (0.0, 1e-3, 0.2, 0.7, 1.4, π)
+        z = 0.3 * cis(θ); terms = Any[(z, [(1, :g), (2, :x)]), (conj(z), [(1, :gd), (2, :x)])]
+        hd = Any[(2, :x) => MT_F0, (2, :x) => MT_F2, (1, :y) => MT_F3]
+        sys, ch, _ = mt_gnode([3, 4]; terms, extra=[Dict{Symbol,Any}(:g => A, :gd => Matrix(A')), Dict{Symbol,Any}()])
+        @test mt_check(sys, ch, terms, hd, (; c_ops=Any[2 => 0.2 * randn(rng, ComplexF64, 4, 4)]); ts=(0.0, 0.7))
+        for on in MT_DEVICES
+            F = mt_fast(mt_build(sys, ch, hd, on))
+            @test mt_rides(F) == [(:fold, [1, 2])] && mt_own(F) == [3]
+            @test isempty(only(s for s in F.H0 if s.fold).Gr) == cplx                       # the device keeps T real
+        end
+    end
+end
+
 println("kernels=:fast, the adopted GAP testsets, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])
