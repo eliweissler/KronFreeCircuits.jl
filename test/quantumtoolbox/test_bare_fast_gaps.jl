@@ -1069,4 +1069,288 @@ end
     end
 end
 
+# ---- helpers of these tests
+const MT_SB = QuantumToolbox.SciMLBase
+const MT_RK = parentmodule(QuantumToolbox.DP5)                           # RK4 and the other low-order methods
+mt_rngm(n, seed; s=0.3) = s * randn(MersenneTwister(seed), ComplexF64, n, n)
+# the rank-one operators of per-child tables given with axis indices, and every collapse operator of kw, dense
+function mt_table_ops(dims, kw)
+    Ls = Matrix{ComplexF64}[]
+    for (a, R) in something(get(kw, :jumps, nothing), ()), s in axes(R, 2), l in axes(R, 1)
+        (l == s || R[l, s] == 0) && continue
+        push!(Ls, mt_onaxis(dims, a, mt_E(dims[a], l, s, sqrt(R[l, s]))))
+    end
+    for (a, g) in something(get(kw, :dephasing, nothing), ()), l in eachindex(g)
+        g[l] == 0 || push!(Ls, mt_onaxis(dims, a, mt_E(dims[a], l, l, sqrt(2g[l]))))
+    end
+    return Ls
+end
+mt_allcops(dims, kw) = [mt_cops(dims, kw); mt_table_ops(dims, kw)]
+# The lab-frame Liouvillian of a node of given systems as QuantumToolbox's own QobjEvo of sparse N²×N² matrices on
+# vec(ρ), from the children's energies and matrices alone. hd = [(axis, port) => f].
+function mt_dense_liouvillian(ch, terms, hd, kw)
+    dims = mt_dims(ch); N = prod(dims)
+    S0 = mt_superH(2π * mt_H0(ch, terms)) + sum(mt_superD, mt_allcops(dims, kw); init=zeros(ComplexF64, N^2, N^2))
+    dr = [(mt_sop(mt_superH(2π * mt_onaxis(dims, a, ch[a].operators[k])), N), f) for ((a, k), f) in hd]
+    return isempty(dr) ? QobjEvo(mt_sop(S0, N)) : QobjEvo((mt_sop(S0, N), dr...))
+end
+# One solve from the lab-frame density ρ0 at tl[1], the states back in the lab frame on the host
+function mt_solve(L, fr, ρ0, tl, on; kw...)
+    start = to_lab(fr, Qobj(on(Matrix{ComplexF64}(ρ0)); dims=size(ρ0, 1)), -tl[1])
+    sol = mesolve(L, start, tl; progress_bar=Val(false), kw...)
+    return [Array(to_lab(fr, s, t).data) for (s, t) in zip(sol.states, sol.times_states)]
+end
+mt_maxdiff(A, B) = maximum(norm(a - b) for (a, b) in zip(A, B))
+# The model of the end-to-end tests. Children of 3 and 4 levels, x ⊗ x and a one-factor term. Drive 1 folds into the
+# coupling, drive 2 joins the one-factor term, drive 3 has a program of its own. Every kind of noise at once.
+function mt_model()
+    terms = Any[(0.091, [(1, :x), (2, :x)]), (0.02, [(2, :num)])]
+    sys, ch, _ = mt_gnode([3, 4]; terms)
+    hd = Any[(1, :x) => ((p, t) -> p[1] * cos(p[2] * t)), (2, :num) => ((p, t) -> 0.02 * sin(2t) + 0.01), (2, :y) => ((p, t) -> 0.03 * cos(0.7t + 1))]
+    kw = (; c_ops=Any[2 => mt_rngm(4, 1), 1 => Matrix(Diagonal([0.1, 0.2im, 0.3 - 0.1im])), 2 => mt_E(4, 1, 3, 0.4 - 0.2im), 1 => 0.2 * mt_lower(3),
+                      port_operator(sys, (ch[2].mode, Port(:x, 0))), (port_operator(sys, (ch[1].mode, Port(:y, 0))), 0.3)],
+          jumps=[1 => mt_randR(3, 1), 2 => mt_randR(4, 2)], dephasing=[2 => [0.01, 0.02, 0.0, 0.03]])
+    return sys, ch, terms, hd, kw
+end
+
+# ---- A node below the root. The default tier applies `:fast` at the root only (the transmon tree of
+# test_bare_fast.jl runs with KRONFREE_SLOW_TESTS=1). Here a tree of given systems, root = [g1, mid = [g2, deep =
+# [g3, g4]]]. `mid` has the product basis g2 × (5 kept states of deep), the root g1 × (9 of the 20 states of mid). The
+# oracle is built from the children's energies and the ports of the node below as `port` returns them. A child given
+# as a `Node`, as a `GivenSystem` and by its index, local operators of every route, tables, a drive that folds. The
+# default tier checks both nodes on every device in the interaction frame at one time, and KRONFREE_SLOW_TESTS=1 adds
+# the lab frame and a late time.
+@testset "bare kernels=:fast, a node below the root and a root over a truncated node" begin
+    g = [mt_given(Symbol("m", k), n, k) for (k, n) in enumerate((3, 4, 3, 2))]
+    P(a, k) = (g[a].mode, Port(k, 0)); Fc(a, k) = Factor(g[a].mode, Port(k, 0))
+    deep = Node([g[3], g[4]]; solver=Dense(), keep=lowest(5), ports=[P(3, :x), P(3, :y), P(4, :x)])
+    mid = Node([g[2], deep]; solver=Dense(), keep=lowest(9), ports=[P(2, :x), P(2, :y), P(3, :x), P(4, :x)])
+    root = Node([g[1], mid]; solver=Dense(), keep=lowest(27))
+    T = [Term(Coefficient(c), [Fc(a, k) for (a, k) in fs]) for (c, fs) in Any[(0.08, [(3, :x), (4, :x)]), (0.07, [(2, :x), (3, :x)]), (0.05, [(2, :y), (4, :x)]),
+                                                                              (0.06, [(1, :x), (2, :x)]), (0.04, [(1, :y), (3, :x)])]]
+    sys = materialize(root, T, (;))
+    function check(node, dims, H0, drives, Os, kw, kwo; ts=(0.7, 1e4))
+        N = prod(dims); Ls = mt_allcops(dims, kwo); nL = sum(L -> opnorm(L)^2, Ls); ρ = mt_herm(N)
+        for on in MT_DEVICES, frame in (_SLOW_FAST ? (:lab, :interaction) : (:interaction,)), t in (_SLOW_FAST ? ts : ts[1:1])
+            Lf, fr = drive_liouvillian(sys, drives, node; basis=:bare, frame, on, kernels=:fast, kw...)
+            Lr, _ = drive_liouvillian(sys, drives, node; basis=:bare, frame, on, kw...)
+            F = mt_fast(Lf)
+            @test F.H0 !== nothing && all(!isnothing, F.drives) && !isempty(mt_rides(F))        # programs, and a drive rides
+            Ω = frame === :interaction ? fr.ω : Float64[]
+            H = 2π * (H0 + sum(f(nothing, t) * O for ((_, f), O) in zip(drives, Os)))
+            r = frame === :lab ? mt_lind(H, Ls, ρ) : mt_lind(H, Ls, ρ, Ω, t)
+            s = (mt_normH(H) + nL + maximum(abs, Ω; init=0.0)) * norm(ρ); tol = mt_tol(s, Ω, t)
+            W = mt_out(Lf, on, ρ, N; t)
+            @test norm(W - r) <= tol
+            @test W == W' && abs(tr(W)) <= 1e-13 * s
+            @test norm(W - mt_out(Lr, on, ρ, N; t)) <= tol
+        end
+    end
+    # mid, a direct child of the root
+    Ed = energies(sys, deep); Xd(a, k) = Matrix{ComplexF64}(port(sys, g[a].mode, Port(k, 0), deep))
+    dims = [4, 5]; ax(a, M) = mt_onaxis(dims, a, M)
+    H0 = ax(1, Diagonal(g[2].energies)) + ax(2, Diagonal(Ed)) + 0.07 * ax(1, g[2].operators[:x]) * ax(2, Xd(3, :x)) + 0.05 * ax(1, g[2].operators[:y]) * ax(2, Xd(4, :x))
+    Md = mt_rngm(5, 3); M2 = mt_rngm(4, 4); Rj = mt_randR(5, 6); gd = mt_randg(4, 7); Dg = Matrix(Diagonal([0.1, 0.2im, 0.0, -0.1]))
+    check(mid, dims, H0, Pair[P(2, :x) => MT_F0, P(3, :x) => MT_F2, P(4, :x) => MT_F3], [ax(1, g[2].operators[:x]), ax(2, Xd(3, :x)), ax(2, Xd(4, :x))],
+          (; c_ops=Any[deep => Md, 1 => M2, 2 => mt_E(5, 2, 4, 0.3im), g[2] => Dg], jumps=[deep => Rj], dephasing=[g[2] => gd]),
+          (; c_ops=Any[2 => Md, 1 => M2, 2 => mt_E(5, 2, 4, 0.3im), 1 => Dg], jumps=[2 => Rj], dephasing=[1 => gd]))
+    # the root, child 1 times the 9 kept states of mid
+    Em = energies(sys, mid); Xm(a, k) = Matrix{ComplexF64}(port(sys, g[a].mode, Port(k, 0), mid))
+    dims = [3, 9]; ax2(a, M) = mt_onaxis(dims, a, M)
+    H0 = ax2(1, Diagonal(g[1].energies)) + ax2(2, Diagonal(Em)) + 0.06 * ax2(1, g[1].operators[:x]) * ax2(2, Xm(2, :x)) + 0.04 * ax2(1, g[1].operators[:y]) * ax2(2, Xm(3, :x))
+    Mm = mt_rngm(9, 8); R9 = mt_randR(9, 9); g3 = mt_randg(3, 1)
+    check(root, dims, H0, Pair[P(1, :x) => MT_F0, P(2, :x) => MT_F2, P(4, :x) => MT_F3], [ax2(1, g[1].operators[:x]), ax2(2, Xm(2, :x)), ax2(2, Xm(4, :x))],
+          (; c_ops=Any[mid => Mm, g[1] => 0.2 * mt_lower(3)], jumps=[mid => R9], dephasing=[1 => g3]),
+          (; c_ops=Any[2 => Mm, 1 => 0.2 * mt_lower(3)], jumps=[2 => R9], dephasing=[1 => g3]); ts=(0.7,))
+    # a node two levels below the root is refused by both kernels with the same message
+    m = mt_msg(() -> drive_liouvillian(sys, Pair[P(3, :x) => MT_F0], deep; basis=:bare, kernels=:fast))
+    @test startswith(m, "ArgumentError") && m == mt_msg(() -> drive_liouvillian(sys, Pair[P(3, :x) => MT_F0], deep; basis=:bare))
+end
+
+# ---- mesolve under solvers other than the default. The suite solves with QuantumToolbox's default (DP5 at
+# reltol 1e-6) and with tight tolerances of the same method. Here RK4 with a fixed step, where :fast, :reference and
+# QuantumToolbox's own solve of the dense Liouvillian take the same steps, so they agree to rounding and not only to
+# the truncation error, Vern7, and a coarse tolerance at which the two sets of kernels still take the same steps. The
+# default tier keeps RK4 at a fixed step in the lab frame against the dense Liouvillian, and KRONFREE_SLOW_TESTS=1 adds
+# the interaction frame, Vern7 and the coarse tolerance.
+@testset "bare kernels=:fast, mesolve with RK4 at a fixed step against the dense Liouvillian, Vern7 and a coarse tolerance" begin
+    sys, ch, terms, hd, kw = mt_model(); N = 12; ρ0 = mt_herm(N; seed=5); par = [0.05, 1.3]; tl = [0.0, 0.2, 0.4]
+    dr = mt_drives(ch, hd); Ld = mt_dense_liouvillian(ch, terms, hd, kw)
+    tight = [Array(s.data) for s in mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, reltol=1e-12, abstol=1e-14, progress_bar=Val(false)).states]
+    rk = (; alg=MT_RK.RK4(), adaptive=false, dt=1e-3)
+    dense_rk = [Array(s.data) for s in mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, progress_bar=Val(false), rk...).states]
+    @test 1e-12 < mt_maxdiff(dense_rk, tight) < 1e-6                                        # the truncation error of the step
+    for on in MT_DEVICES
+        sols = Dict{Any,Any}()
+        for frame in (_SLOW_FAST ? (:lab, :interaction) : (:lab,)), kern in (:fast, :reference)
+            L, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=kern, kw...)
+            kern === :fast && @test mt_rides(mt_fast(L)) == [(:fold, [1]), (:join, [2])] && mt_own(mt_fast(L)) == [3]
+            sols[(frame, kern)] = mt_solve(L, fr, ρ0, tl, on; params=par, rk...)
+            @test all(s -> norm(s - s') <= 1e-14 && abs(tr(s) - 1) <= 1e-13, sols[(frame, kern)])
+        end
+        @test mt_maxdiff(sols[(:lab, :fast)], dense_rk) <= 1e-12                             # the same steps as the dense solve
+        @test mt_maxdiff(sols[(:lab, :reference)], dense_rk) <= 1e-12
+        _SLOW_FAST || continue
+        @test mt_maxdiff(sols[(:interaction, :fast)], sols[(:interaction, :reference)]) <= 1e-12
+        @test mt_maxdiff(sols[(:interaction, :fast)], tight) <= 1e-6
+    end
+    _SLOW_FAST && for (alg, tol, bound) in ((QuantumToolbox.Vern7(), (; reltol=1e-10, abstol=1e-12), 1e-8), (QuantumToolbox.DP5(), (; reltol=1e-3, abstol=1e-5), 1e-2)), frame in (:lab, :interaction)
+        Lf, fr = drive_liouvillian(sys, dr; basis=:bare, frame, kernels=:fast, kw...); Lr, _ = drive_liouvillian(sys, dr; basis=:bare, frame, kw...)
+        a = mt_solve(Lf, fr, ρ0, tl, Array; params=par, alg, tol...); b = mt_solve(Lr, fr, ρ0, tl, Array; params=par, alg, tol...)
+        @test mt_maxdiff(a, tight) <= bound
+        @test mt_maxdiff(a, b) <= 1e-10
+    end
+end
+
+# ---- A callback that changes the state in the middle of a solve, with a stop at its time, and one that ends
+# the solve. QuantumToolbox merges the user's callback and `tstops` with its own. The dense Liouvillian under the same
+# callback is the oracle.
+@testset "bare kernels=:fast, mesolve with a callback that changes the state, and one that ends the solve" begin
+    sys, ch, terms, hd, kw = mt_model(); N = 12; ρ0 = mt_herm(N; seed=5); par = [0.05, 1.3]; tl = [0.0, 0.4]; tk = 0.17; σ = mt_herm(N; seed=11)
+    dr = mt_drives(ch, hd); Ld = mt_dense_liouvillian(ch, terms, hd, kw)
+    mkcb(σv) = MT_SB.DiscreteCallback((u, t, integ) -> t == tk, integ -> (integ.u .= 0.5 .* integ.u .+ 0.5 .* σv; MT_SB.u_modified!(integ, true)))
+    tolkw = (; reltol=1e-11, abstol=1e-13, progress_bar=Val(false))
+    refc = Array(mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, callback=mkcb(vec(σ)), tstops=[tk], tolkw...).states[end].data)
+    refn = Array(mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, tolkw...).states[end].data)
+    @test norm(refc - refn) > 1e-2                                                           # the callback matters
+    for on in MT_DEVICES, kern in (:fast, :reference)
+        L, _ = drive_liouvillian(sys, dr; basis=:bare, frame=:lab, on, kernels=kern, kw...)
+        s = mesolve(L, Qobj(on(Matrix{ComplexF64}(ρ0)); dims=N), tl; params=par, callback=mkcb(on(vec(σ))), tstops=[tk], tolkw...)
+        @test norm(Array(s.states[end].data) - refc) <= 1e-8
+    end
+    L, _ = drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, kw...)
+    s = mesolve(L, Qobj(Matrix{ComplexF64}(ρ0); dims=N), tl; params=par, callback=MT_SB.DiscreteCallback((u, t, integ) -> t >= 0.1, MT_SB.terminate!), progress_bar=Val(false))
+    @test all(isfinite, s.states[end].data)
+end
+
+# ---- One object in the middle of a solve. After 15 steps of an integrator the object is copied (`copy` and
+# `deepcopy`), the copies and the object itself are applied to another density at other times and parameters, an
+# out-of-place update makes a copy that shares its scratch, and the integrator is deep-copied. The rest of the solve,
+# and that of the copied integrator, give the bits of the solve that was not interrupted. The suite copies objects
+# between calls and between solves, not inside one.
+@testset "bare kernels=:fast, copies and foreign calls in the middle of a solve leave it to the bit" begin
+    sys, ch, terms, hd, kw = mt_model(); N = 12; ρ0 = mt_herm(N; seed=5); par = [0.05, 1.3]; tl = [0.0, 0.3]; dr = mt_drives(ch, hd)
+    for on in MT_DEVICES, frame in (:lab, :interaction)
+        L, _ = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...)
+        prob = mesolveProblem(L, Qobj(on(Matrix{ComplexF64}(ρ0)); dims=N), tl; params=par, progress_bar=Val(false), reltol=1e-9, abstol=1e-11)
+        whole = Array(MT_SB.solve(prob.prob, QuantumToolbox.DP5()).u[end])
+        integ = MT_SB.init(prob.prob, QuantumToolbox.DP5())
+        for _ in 1:15
+            MT_SB.step!(integ)
+        end
+        @test tl[1] < integ.t < tl[end]
+        v = on(vec(mt_herm(N; seed=21))); w = similar(v)
+        copy(L.data)(w, v, v, [9.0, 2.0], 123.0); deepcopy(L.data)(w, v, v, [9.0, 2.0], -7.0)
+        L.data(w, v, v, [9.0, 2.0], 55.0)                                                    # the object itself, elsewhere
+        mul!(w, MT_SB.SciMLOperators.update_coefficients(L.data, v, [3.0, 1.0], 9.0), v)     # shares the scratch of L
+        integ2 = deepcopy(integ)
+        MT_SB.solve!(integ); MT_SB.solve!(integ2)
+        @test Array(integ.u) == whole
+        @test Array(integ2.u) == whole
+    end
+end
+
+# ---- Drift over many calls. 5000 steps of RK4 (20000 applications) with every kind of noise and the drives on.
+# The trace stays one and the state Hermitian to rounding, with no growth over the run, in both frames, and :fast stays
+# on :reference and on the dense Liouvillian under the same steps. The suite's long solves are adaptive and reach about
+# a thousand applications. 1e5 applications in one solve give the same picture by the same check.
+@testset "bare kernels=:fast, trace, Hermiticity and positivity over 20000 applications" begin
+    sys, ch, terms, hd, kw = mt_model(); N = 12; ρ0 = mt_herm(N; seed=5); par = [0.05, 1.3]; dr = mt_drives(ch, hd)
+    dt = 2e-3; tl = collect(range(0.0, 10.0; length=6)); rk = (; alg=MT_RK.RK4(), adaptive=false, dt, params=par, maxiters=10^7)
+    dense = [Array(s.data) for s in mesolve(mt_dense_liouvillian(ch, terms, hd, kw), Qobj(ρ0; dims=N), tl; progress_bar=Val(false), rk...).states]
+    @test norm(dense[end] - ρ0) > 0.1
+    sols = Dict{Any,Any}()
+    for frame in (:lab, :interaction), kern in (:fast, :reference)
+        L, fr = drive_liouvillian(sys, dr; basis=:bare, frame, kernels=kern, kw...)
+        sol = mesolve(L, Qobj(Matrix{ComplexF64}(ρ0); dims=N), tl; progress_bar=Val(false), rk...)
+        raw = [Array(s.data) for s in sol.states]
+        @test maximum(abs(tr(r) - 1) for r in raw) <= 1e-12
+        @test maximum(norm(r - r') for r in raw) <= 1e-14
+        @test minimum(minimum(eigvals(Hermitian((r + r') / 2))) for r in raw) >= -1e-10
+        sols[(frame, kern)] = [Array(to_lab(fr, s, t).data) for (s, t) in zip(sol.states, sol.times_states)]
+    end
+    @test mt_maxdiff(sols[(:lab, :fast)], dense) <= 1e-11
+    @test mt_maxdiff(sols[(:lab, :fast)], sols[(:lab, :reference)]) <= 1e-11
+    @test mt_maxdiff(sols[(:interaction, :fast)], sols[(:interaction, :reference)]) <= 1e-11
+end
+
+# ---- A system saved and loaded. A ride is decided by `isequal` between a drive's port and a factor of a term
+# of H0 as stored, so a loaded system rides as the built one only if its ports and factors come back with their bits.
+# They do, the rides are the same and one application gives the bits of the built system, with both sets of kernels on
+# both devices. The suite does not build a `drive_liouvillian` on a loaded system.
+@testset "bare kernels=:fast, a system saved and loaded rides as the built one and gives its bits" begin
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    n_(i) = (Symbol("phi_$i"), nport())
+    leaf(i, k) = Node([Symbol("phi_$i") => ChargeBasis(8)]; solver=Dense(), keep=lowest(k), ports=[n_(i)])
+    s = quiet(() -> materialize(Node([leaf(1, 4), leaf(2, 3)]; solver=Dense(), keep=lowest(12)), spec2, θ2))
+    path = joinpath(mktempdir(), "sys.kfc"); save_system(path, s); s2 = load_system(path)
+    kw = (; c_ops=Any[1 => 0.2 * mt_lower(4), 2 => mt_rngm(3, 1)], jumps=[1 => mt_randR(4, 1)]); ρ = mt_herm(12); dr = Pair[n_(1) => MT_F0, n_(2) => MT_F2]
+    for on in MT_DEVICES, frame in (:lab, :interaction), kern in (:fast, :reference)
+        L1 = first(drive_liouvillian(s, dr; basis=:bare, frame, on, kernels=kern, kw...)); L2 = first(drive_liouvillian(s2, dr; basis=:bare, frame, on, kernels=kern, kw...))
+        if kern === :fast
+            @test mt_rides(mt_fast(L1)) == mt_rides(mt_fast(L2)) == [(:fold, [1])]
+            @test mt_steps(mt_fast(L1).H0) == mt_steps(mt_fast(L2).H0)
+        end
+        W1 = mt_out(L1, on, ρ, 12; t=0.7); W2 = mt_out(L2, on, ρ, 12; t=0.7)
+        @test W1 == W2 && W2 == W2'
+    end
+end
+
+# ---- Leaves and root solved on the device (Lanczos(on=CuArray)), then `:fast` on the host and on the device
+# against the package's own dense operators. The suite's testset of a node solved on the device runs `:fast` only with
+# KRONFREE_SLOW_TESTS=1, and on a raw node, where H0 is stored as bands and `:fast` applies it as `:reference` does.
+# Here H0 has a program and a drive folds.
+@testset "bare kernels=:fast, leaves and a root solved on the device" begin
+    if !MT_GPU
+        @test_skip "no functional CUDA device"
+    else
+        spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+        n_(i) = (Symbol("phi_$i"), nport())
+        leaf(i, k) = Node([Symbol("phi_$i") => ChargeBasis(8)]; solver=MT_KF.Lanczos(on=CuArray), compute=k, keep=lowest(k), ports=[n_(i)])
+        s = quiet(() -> materialize(Node([leaf(1, 4), leaf(2, 3)]; solver=MT_KF.Lanczos(on=CuArray), compute=6, keep=lowest(6)), spec2, θ2))
+        dims = [4, 3]; N = 12; ρ = mt_herm(N); dr = Pair[n_(1) => MT_F0, n_(2) => MT_F2]
+        kw = (; c_ops=Any[1 => 0.2 * mt_lower(4), 2 => mt_rngm(3, 1), port_operator(s, n_(2))], jumps=[1 => mt_randR(4, 1)], dephasing=[2 => mt_randg(3, 2)])
+        H0 = mt_dense(operator(s)); Os = [mt_dense(port_operator(s, k)) for (k, _) in dr]
+        Ls = mt_allcops(dims, kw); nL = sum(L -> opnorm(L)^2, Ls); t = 0.7
+        H = 2π * (H0 + sum(f(nothing, t) * O for ((_, f), O) in zip(dr, Os)))
+        for on in MT_DEVICES, frame in (:lab, :interaction)
+            Lf, fr = drive_liouvillian(s, dr; basis=:bare, frame, on, kernels=:fast, kw...)
+            @test mt_fast(Lf).H0 !== nothing && mt_rides(mt_fast(Lf)) == [(:fold, [1])]
+            Ω = frame === :interaction ? fr.ω : Float64[]
+            r = frame === :lab ? mt_lind(H, Ls, ρ) : mt_lind(H, Ls, ρ, Ω, t)
+            sz = (mt_normH((H + H') / 2) + nL + maximum(abs, Ω; init=0.0)) * norm(ρ)
+            W = mt_out(Lf, on, ρ, N; t)
+            @test norm(W - r) <= 1e-13 * sz && W == W'
+            @test norm(W - mt_out(first(drive_liouvillian(s, dr; basis=:bare, frame, on, kw...)), on, ρ, N; t)) <= 1e-13 * sz
+        end
+    end
+end
+
+# ---- Arithmetic on the QobjEvo. `2 * L`, `L / 2`, `-L`, `(1 + 2im) * L`, `L + L` and `L - L` give
+# SciMLOperators' ScaledOperator and AddedOperator around the object, which apply it through the five-argument product
+# and update it in place (the call form A(w, v, u, p, t)). They give the multiple of one application to rounding, `mesolve` of `2 * L` over half the
+# time is the solve of `L` when no drive is on, and the five-argument product is α L v + β w for real and complex α
+# and β, with an output that holds NaN before a call with β = 0.
+@testset "bare kernels=:fast, 2L, L + L and the five-argument product" begin
+    sys, ch, terms, hd, kw = mt_model(); N = 12; ρ = mt_herm(N); par = [0.05, 1.3]; dr = mt_drives(ch, hd)
+    for on in MT_DEVICES
+        L, _ = drive_liouvillian(sys, dr; basis=:bare, frame=:lab, on, kernels=:fast, kw...)
+        v = on(vec(ρ)); w0 = Array(mt_rhs(L, v, 0.3; p=par)); @test norm(w0) > 0.1
+        for (A, expect) in ((2 * L, 2 .* w0), (L / 2, w0 ./ 2), (-L, -w0), ((1 + 2im) * L, (1 + 2im) .* w0), (L + L, 2 .* w0), (L - L, 0 .* w0))
+            w = similar(v); fill!(w, NaN); A.data(w, v, v, par, 0.3)
+            @test norm(Array(w) - expect) <= 1e-14 * norm(w0)
+        end
+        L.data(similar(v), v, v, par, 0.3)                            # the coefficients at t = 0.3 for the plain products below
+        for (α, β) in ((1, 0), (2.5, 0), (1, 1), (0.5, -2), (1 + 2im, 0), (1, 0.5im), (0, 1), (0, 0), (true, false))
+            w = on(vec(mt_herm(N; seed=9))); start = Array(w); iszero(β) && fill!(w, NaN)
+            mul!(w, L.data, v, α, β)
+            @test norm(Array(w) - (iszero(β) ? α .* w0 : α .* w0 .+ β .* start)) <= 1e-14 * norm(w0)
+        end
+        L0, _ = drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, kw...); ρq = Qobj(on(Matrix(ρ)); dims=N)
+        a = mesolve(L0, ρq, [0.0, 0.4]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
+        b = mesolve(2 * L0, ρq, [0.0, 0.2]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
+        @test norm(Array(a) - Array(b)) <= 1e-11
+    end
+end
+
 println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])
