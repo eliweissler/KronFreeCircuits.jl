@@ -389,7 +389,7 @@ Each jump of the dressed table acts on its own and does not, so less of that coh
 The bare basis has two sets of kernels, chosen with `kernels`.
 The default `:reference` is the one described above and stays the oracle for the other.
 `kernels=:fast` gives the same equation to rounding.
-It forms 2π times each coefficient, and for drives that share a product the sum of their coefficients and, on the host, that sum added to the diagonal of the shared factor times its term's coefficient, all before they meet the density.
+It forms 2π times each coefficient, and for drives that share a product the sum of their coefficients, with the coefficient of a one-factor term they join, and on the host that sum added to the diagonal of the shared factor times its term's coefficient, all before they meet the density.
 These must stay finite, where `:reference` can stay finite for a density small enough.
 A term whose coefficient times 2π is not finite is refused by `:fast` at build with an `ArgumentError`, and no drive shares a host product whose coefficient times its factor is not finite.
 It reads each local operator by the exact zeros of its matrix in double precision.
