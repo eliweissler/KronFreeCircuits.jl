@@ -409,6 +409,41 @@ end
     end
 end
 
+# A riding drive with a complex coefficient. drive_liouvillian takes f_k real (a complex value only with an imaginary
+# part of exactly zero, as its real part), so γ = ratio · f_k is real wherever the ratio is, and a fold into a real
+# partner on the device loses nothing. Three forms, each asserted from the program. A fold read directly (the device,
+# and the host when the factor is not on axis 1), a fold after the host's adjoint pass (the factor on axis 1, γ with
+# conj of the ratio), and a join into a one-factor term. A complex value with zero imaginary part against :reference
+# and the dense equation in both frames on both devices, one with a nonzero imaginary part refused by :fast with the
+# message of :reference.
+@testset "bare kernels=:fast: a riding drive with a complex coefficient" begin
+    fz = (p, t) -> complex(0.03 * cos(1.3t) + 0.01, 0.0)
+    cases = (("a fold on a real partner", Any[(0.07, [(1, :x), (2, :x)])], (2, :x), :fold),
+             ("a fold after the adjoint pass", Any[(0.07, [(1, :x), (2, :x)])], (1, :x), :fold),
+             ("a join", Any[(0.05, [(2, :x)]), (0.03, [(1, :y), (2, :y)])], (2, :x), :join))
+    msg(g) = try g(); "ACCEPTED" catch e; String(first(split(sprint(showerror, e), '\n'))) end
+    for (label, terms, port, form) in cases
+        @testset "$label" begin
+            sys, nm, ch = _gnode_terms([3, 4], terms); node = sys.root.node
+            kw = (; c_ops=Any[2 => 0.2 * randn(MersenneTwister(47), ComplexF64, 4, 4)])
+            _check_fast(sys, _drv(nm, Any[port => fz]), node, kw; ts=(0.0, 0.7, -2.1))
+            box = Ref{Any}(0.0); fb = (p, t) -> box[]
+            for on in _DEVICES, frame in (:lab, :interaction)
+                build(kern) = first(drive_liouvillian(sys, _drv(nm, Any[port => fb]); basis=:bare, frame, on, kernels=kern, kw...))
+                Lf = build(:fast); Lr = build(:reference); F = Lf.data.op
+                st = only(_ride_steps(F))
+                @test _ride_kinds(F) == [form] && _riders(F) == [1] && isempty(_own(F))
+                form === :fold && @test !isempty(st.Gr)          # a real partner, which the device applies as real
+                form === :fold && on === Array && port[1] == 1 && @test any(s -> s.kind == 2, F.H0)   # the adjoint pass
+                v = on(vec(_herm(12; seed=8)))
+                box[] = complex(0.02, 0.01)
+                mf = msg(() -> _rhs(Lf, v, 0.7)); mr = msg(() -> _rhs(Lr, v, 0.7))
+                @test mf == mr && startswith(mf, "ArgumentError: the coefficient of drive 1")
+            end
+        end
+    end
+end
+
 # GAP 1, the sizes the suite does not otherwise reach. One child of 1, 2 and 64 levels (the whole node one product),
 # a 34-level axis in the middle of five, two children above 32. The other arrangements are in the slow tier.
 function _gap1(ns)
