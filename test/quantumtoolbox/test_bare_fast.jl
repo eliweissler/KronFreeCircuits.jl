@@ -126,7 +126,7 @@ end
     @test size(F.S1) == (24, 24) && size(F.ref.cx) == (0, 0) && size(F.ref.yc) == (0, 0)
 end
 
-# ---- item 2, the products without the core mul!. Off the host every factor is a fiber kernel, whatever its size, on
+# ---- The products without the core mul!. Off the host every factor is a fiber kernel, whatever its size, on
 #      the host every factor is a gemm (axis 1 from the left, the others from the right).
 
 # n = 32 and 33 on the first axis, in the middle and last (the fiber kernel once stopped at 32 levels), each against
@@ -155,12 +155,12 @@ end
     for on in _DEVICES
         F = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
         @test any(s -> s.kind == 2, F.H0) == (on === Array)          # y ⊗ x on axes 1 and 3 takes an adjoint pass on the host
-        mul = [s for s in F.H0 if s.kind == 1]                       # x real, y complex (item 3)
+        mul = [s for s in F.H0 if s.kind == 1]                       # x real, y complex
         @test any(s -> !isempty(s.Gr), mul) && any(s -> isempty(s.Gr), mul)
     end
 end
 
-# ---- item 3. An operator as given whose imaginary parts are at most eps² max|M| is stored real, on both paths. Just
+# ---- An operator as given whose imaginary parts are at most eps² max|M| is stored real, on both paths. Just
 #      under the threshold it is real and its tiny imaginary part is dropped, just over it stays complex. K = M†M is
 #      formed from M as stored and is real exactly when its imaginary parts are all zero, so a real M gives a real K
 #      and a purely imaginary M (complex) a real K as well. Against the dense equation (with M as given), both devices.
@@ -269,7 +269,7 @@ _few_rates(n) = (R = zeros(n, n); R[1, n] = 0.04; R[n, 1] = 0.01; R[2, 3] = 0.03
 
 # ---- Riding drives. A drive port that is one factor equal (as stored) to a factor of a term of H0 rides on that
 #      term, which applies the factor first, where that is free. The drive joins the coefficient of a one-factor term
-#      or folds into the second product of a two-factor term as G + γ I. Every case against the dense equation and :reference on both devices in both frames, at t = 0
+#      or folds into the second product of a two-factor term, κ' S ×mid A + τ S. Every case against the dense equation and :reference on both devices in both frames, at t = 0
 #      where the sine drives are zero, with the output Hermitian to the bit (`_check_fast`).
 _ride_steps(F) = [s for s in something(F.H0, []) if !isempty(s.ks)]
 _ride_kinds(F) = sort([s.fold ? :fold : :join for s in _ride_steps(F)])
@@ -360,7 +360,8 @@ end
 end
 
 # The forms of a ride on the host and the device. A three-factor term with the factor on axis 1 (the host's left
-# product first, no ride), a term of coefficient zero (folded, the drive's share alone), a partner that is a diagonal
+# product first, no ride), a term of coefficient zero (folded, the drive's share alone, kept
+# at build since the other term is complex, a zero term of real ports alone is dropped), a partner that is a diagonal
 # port or the identity (folded), and a term with an imaginary coefficient on a real partner (folded on both devices,
 # the device keeps the partner real and adds the complex share). Each against the dense equation and
 # :reference, both frames and devices, then with Z full of NaN before the first apply and again
