@@ -1152,26 +1152,29 @@ end
 # reltol 1e-6) and with tight tolerances of the same method. Here RK4 with a fixed step, where :fast, :reference and
 # QuantumToolbox's own solve of the dense Liouvillian take the same steps, so they agree to rounding and not only to
 # the truncation error, Vern7, and a coarse tolerance at which the two sets of kernels still take the same steps. The
-# default tier keeps RK4 at a fixed step in the lab frame against the dense Liouvillian, and KRONFREE_SLOW_TESTS=1 adds
-# the interaction frame, Vern7 and the coarse tolerance.
+# default tier keeps RK4 at a fixed step in the lab frame against the dense Liouvillian with `:fast`, and
+# KRONFREE_SLOW_TESTS=1 adds `:reference`, the interaction frame, the truncation error of the step, Vern7 and the coarse
+# tolerance.
 @testset "bare kernels=:fast, mesolve with RK4 at a fixed step against the dense Liouvillian, Vern7 and a coarse tolerance" begin
     sys, ch, terms, hd, kw = mt_model(); N = 12; ρ0 = mt_herm(N; seed=5); par = [0.05, 1.3]; tl = [0.0, 0.2, 0.4]
     dr = mt_drives(ch, hd); Ld = mt_dense_liouvillian(ch, terms, hd, kw)
-    tight = [Array(s.data) for s in mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, reltol=1e-12, abstol=1e-14, progress_bar=Val(false)).states]
     rk = (; alg=MT_RK.RK4(), adaptive=false, dt=1e-3)
     dense_rk = [Array(s.data) for s in mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, progress_bar=Val(false), rk...).states]
-    @test 1e-12 < mt_maxdiff(dense_rk, tight) < 1e-6                                        # the truncation error of the step
+    if _SLOW_FAST
+        tight = [Array(s.data) for s in mesolve(Ld, Qobj(ρ0; dims=N), tl; params=par, reltol=1e-12, abstol=1e-14, progress_bar=Val(false)).states]
+        @test 1e-12 < mt_maxdiff(dense_rk, tight) < 1e-6                                    # the truncation error of the step
+    end
     for on in MT_DEVICES
         sols = Dict{Any,Any}()
-        for frame in (_SLOW_FAST ? (:lab, :interaction) : (:lab,)), kern in (:fast, :reference)
+        for frame in (_SLOW_FAST ? (:lab, :interaction) : (:lab,)), kern in (_SLOW_FAST ? (:fast, :reference) : (:fast,))
             L, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=kern, kw...)
             kern === :fast && @test mt_rides(mt_fast(L)) == [(:fold, [1]), (:join, [2])] && mt_own(mt_fast(L)) == [3]
             sols[(frame, kern)] = mt_solve(L, fr, ρ0, tl, on; params=par, rk...)
             @test all(s -> norm(s - s') <= 1e-14 && abs(tr(s) - 1) <= 1e-13, sols[(frame, kern)])
         end
         @test mt_maxdiff(sols[(:lab, :fast)], dense_rk) <= 1e-12                             # the same steps as the dense solve
-        @test mt_maxdiff(sols[(:lab, :reference)], dense_rk) <= 1e-12
         _SLOW_FAST || continue
+        @test mt_maxdiff(sols[(:lab, :reference)], dense_rk) <= 1e-12
         @test mt_maxdiff(sols[(:interaction, :fast)], sols[(:interaction, :reference)]) <= 1e-12
         @test mt_maxdiff(sols[(:interaction, :fast)], tight) <= 1e-6
     end
