@@ -1426,4 +1426,30 @@ end
     end
 end
 
+# ---- a state on the other device. Every Liouvillian, bare with both kernels and dressed, refuses an input or an
+# output on the device other than its own with an ArgumentError that names both, through the product and through
+# mesolve.
+@testset "a Liouvillian refuses a state on the other device" begin
+    if !MT_GPU
+        @test_skip "no functional CUDA device"
+    else
+        sys, ch, _ = mt_gnode([3, 4]); dr = mt_drives(ch, Any[(1, :y) => (p, t) -> 0.05]); N = 12; ρ = mt_herm(N)
+        kw = (; c_ops=Any[2 => 0.1 * mt_lower(4)])
+        objs = [((basis=:bare, kernels=:fast), kw), ((basis=:bare, kernels=:reference), kw), ((basis=:dressed,), (;))]
+        for (how, k) in objs, on in (Array, CuArray)
+            L = first(drive_liouvillian(sys, dr; how..., on, k...))
+            other = on === Array ? CuArray : Array
+            here, there = on === Array ? ("the host", "the device") : ("the device", "the host")
+            v = on(vec(ρ)); vo = other(vec(ρ))
+            m_in = mt_msg(() -> mt_rhs(L, vo, 0.3))
+            @test startswith(m_in, "ArgumentError: the operator is on $here") && occursin("its input is on $there", m_in)
+            m_out = mt_msg(() -> L.data(similar(vo), v, v, MT_P0, 0.3))
+            @test startswith(m_out, "ArgumentError: the operator is on $here") && occursin("its output is on $there", m_out)
+            @test mt_msg(() -> mt_rhs(L, v, 0.3)) == "ACCEPTED"
+            m = mt_msg(() -> mesolve(L, Qobj(other(Matrix{ComplexF64}(ρ)); dims=N), [0.0, 0.1]; progress_bar=Val(false)))
+            @test startswith(m, "ArgumentError: the operator is on $here")
+        end
+    end
+end
+
 println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])

@@ -103,6 +103,8 @@ function _fast_run!(F::BareFast, prog, f, fresh::Bool)
     return fresh
 end
 
+_op_storage(F::BareFast) = F.ref.ρr
+
 function _apply!(F::BareFast, w, v, α, β)
     L = F.ref
     N = length(L.Ω)

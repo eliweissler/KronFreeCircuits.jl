@@ -69,6 +69,8 @@ function _bare_commutator!(L::BareLiouvillian)
     return _bare_drives!(L, L.ops, 1)
 end
 
+_op_storage(L::BareLiouvillian) = L.ρr
+
 function _apply!(L::BareLiouvillian, w, v, α, β)
     N = length(L.Ω)
     ρ = reshape(v, N, N); W = reshape(w, N, N)

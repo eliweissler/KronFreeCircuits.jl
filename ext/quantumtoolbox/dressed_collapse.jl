@@ -38,6 +38,8 @@ end
 _update!(C::DressedCollapse, p, t) = (_update!(C.tables, p, t); C)
 _own_coefficients(C::DressedCollapse) = (B = _shallow(C); B.tables = _own_coefficients(C.tables); B)
 
+_op_storage(C::DressedCollapse) = C.ρr
+
 function _apply!(C::DressedCollapse, w, v, α, β)
     n = length(C.Ω)
     t = C.tables.t

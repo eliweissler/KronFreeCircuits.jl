@@ -202,9 +202,26 @@ end
 _host(x) = (p = parent(x); p === x ? x isa Array : _host(p))
 _realok(A) = A isa KronFreeApply && eltype(A.H) <: Real
 
+# A Liouvillian applied to a state on the other device (host or GPU) is refused before any kernel runs, since a kernel
+# would fail there with a compiler error that does not name the cause. `_op_storage` gives an array of the object
+# (`nothing` for an object without the check), and the input and output must be on its device.
+_op_storage(A) = nothing
+_on_host(x) = get_backend(x) isa KernelAbstractions.CPU
+function _check_device(A, w, v)
+    S = _op_storage(A)
+    S === nothing && return nothing
+    h = _on_host(S)
+    _on_host(v) == h && _on_host(w) == h && return nothing
+    place(x) = _on_host(x) ? "the host" : "the device"
+    what, x = _on_host(v) == h ? ("output", w) : ("input", v)
+    throw(ArgumentError("the operator is on $(place(S)) ($(nameof(typeof(S)))) and its $what is on $(place(x)) " *
+                        "($(nameof(typeof(x)))). Give the state on the operator's device"))
+end
+
 function LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat, α, β)
     _check_shapes(L, w, v)
     _check_output(w, v, _realok(L.op))
+    _check_device(L.op, w, v)
     return _apply!(L.op, w, v, α, β)
 end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
@@ -729,6 +746,8 @@ function _liouvillian_drives!(L, ops::Tuple, k, r::Bool, c::Bool)
     end
     return _liouvillian_drives!(L, Base.tail(ops), k + 1, r, c)
 end
+
+_op_storage(L::DressedLiouvillian) = L.ph
 
 function _apply!(L::DressedLiouvillian, w, v, α, β)
     n = length(L.Ω)
