@@ -298,14 +298,6 @@ function _operator_program(p::_Plan, O::KronFreeOperator, drive::Bool, rides=Dic
     return steps, all(iszero, d) ? nothing : 2π .* real.(d)
 end
 
-# Whether O has a program here. Not when O is stored as global bands, when its separable diagonal is not exactly real,
-# or for a drive port with a diagonal (a port is a diagonal only on a raw axis, which is stored as bands).
-function _has_program(O::KronFreeOperator, drive::Bool)
-    O.bands === nothing || return false
-    d = Array(O.diag)
-    return all(iszero, d) || (!drive && all(z -> iszero(imag(z)), d))
-end
-
 # A drive port that is one factor B on axis a rides on a term of H0 that has a factor on axis a equal to B and can
 # host it (`_ride_form`). Equal is `isequal` entry by entry on the matrices as stored (`_stored`), after the eps² rule
 # has replaced an operator by its real part, so B and B + 1e-40i X are equal, B and B + 1e-20i X are not, and 0.0 and

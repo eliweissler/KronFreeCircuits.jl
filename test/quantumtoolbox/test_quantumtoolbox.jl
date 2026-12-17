@@ -16,6 +16,18 @@ const SYSTEMS = [(:real, materialize(top(ChargeBasis(15)), spec, two_transmons_p
 # logs once.
 const _REMINDER = "to_lab with a bare-basis frame returns the state in the bare basis in the lab frame. For the " *
                   "dressed basis call to_dressed on the result, not before."
+# The extension loads from a valid cache under the flags of this run. A method defined twice in it, for one, makes its
+# precompilation fail, and Julia then loads it without a cache and with only a warning. Not asserted when caches are
+# off or coverage is on, since then no cache is expected.
+@testset "the extension is precompiled" begin
+    ext = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
+    @test ext !== nothing
+    o = Base.JLOptions()
+    if o.use_compiled_modules == 1 && o.code_coverage == 0
+        @test Base.isprecompiled(Base.PkgId(ext))
+    end
+end
+
 @testset "to_lab reminds of the conversion order once" begin
     ω = [0.0, 1.0, 2.5]; ψ = ComplexF64[1, 0, 0]; ρ = ψ * ψ'
     @test_logs to_lab(Frame(ω, false, :dressed), ψ, 0.3)
