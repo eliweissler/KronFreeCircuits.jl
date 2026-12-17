@@ -1353,4 +1353,24 @@ end
     end
 end
 
+# ---- the scratch an object holds. An operator with a program is never applied through the core, so it keeps the
+# scratch of one column. S1 and S2 are N × N only when a step reads or writes them, so on the device, where a term of
+# two factors takes no adjoint pass, S2 is empty for a node of two children.
+@testset "bare kernels=:fast, the scratch an object holds" begin
+    sys, ch, terms, hd, kw = mt_model(); dr = mt_drives(ch, hd); N = 12
+    for on in MT_DEVICES, noise in (true, false)
+        F = mt_fast(first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, (noise ? kw : (;))...)))
+        @test F.H0 !== nothing && size(F.ref.H0.buf1, 3) == 1 && size(F.ref.H0.buf2, 3) == 1
+        @test all(k -> F.drives[k] === nothing || (size(F.ref.ops[k].buf1, 3) == 1 && size(F.ref.ops[k].buf2, 3) == 1), eachindex(F.drives))
+        @test any(!isnothing, F.drives)
+        steps = [F.H0; reduce(vcat, filter(!isnothing, F.drives)); F.noise]
+        named(k) = any(s -> s.src == k || s.dst == k, steps)
+        @test size(F.S1) == (named(MT_QTExt._S1) ? (N, N) : (0, 0))
+        @test size(F.S2) == (named(MT_QTExt._S2) ? (N, N) : (0, 0))
+        @test typeof(F.S1) == typeof(F.S2) == typeof(F.ref.ρr)
+        on === CuArray && @test size(F.S2) == (0, 0) && size(F.S1) == (N, N)
+        on === Array && @test size(F.S2) == (N, N)
+    end
+end
+
 println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])

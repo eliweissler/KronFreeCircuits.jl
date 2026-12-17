@@ -403,8 +403,9 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     end
     allsteps = [something(H0prog, []); (something(s, []) for s in drv)...; noise]
     S = isempty(allsteps) ? typeof(_adj(p, _S1, _S2)) : typeof(first(allsteps))
-    scratch = any(s -> s.src >= _S1 || s.dst >= _S1, allsteps)
-    S1 = similar(A.ρr, scratch ? N : 0, scratch ? N : 0); S2 = similar(S1)
+    named(k) = any(s -> s.src == k || s.dst == k, allsteps)
+    S1 = similar(A.ρr, named(_S1) ? N : 0, named(_S1) ? N : 0)
+    S2 = similar(A.ρr, named(_S2) ? N : 0, named(_S2) ? N : 0)
     # the reference's scratch for what stays with it
     isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
     fallback = KronFreeOperator[O for (O, prog) in ((A.H0, H0prog), zip(A.ops, drv)...) if prog === nothing]
@@ -415,7 +416,12 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     yc = cplx ? A.yc : similar(A.ρr, 0, 0)
     cx = cc ? A.cx : similar(A.ρr, 0, 0)
     xr = pack ? A.xr : similar(A.xr, 0, 0)
-    ref = BareLiouvillian(A.Ω, A.interaction, A.H0, A.ops, A.fs, rest, pack, A.ph, A.ρr, A.Z, yc, xr,
+    # an operator with a program is never applied through the core again, so it keeps scratch for one column only (a
+    # KronFreeOperator in c_ops that shared its scratch holds its own reference to it)
+    thin(O, prog) = prog === nothing ? O : KronFreeCircuits.with_block_capacity(O, 1)
+    H0 = thin(A.H0, H0prog)
+    ops = Tuple(thin(O, prog) for (O, prog) in zip(A.ops, drv))
+    ref = BareLiouvillian(A.Ω, A.interaction, H0, ops, A.fs, rest, pack, A.ph, A.ρr, A.Z, yc, xr,
                           pack ? A.yr : similar(A.yr, 0, 0), cx, cr ? A.cxr : similar(A.cxr, 0, 0), A.c, A.names, A.t)
     tab = _fast_table_args(D, R, dims, on)
     return BareFast(ref, H0prog === nothing ? nothing : Vector{S}(H0prog),
