@@ -1453,4 +1453,28 @@ end
     end
 end
 
+# ---- a real factor on the device. A device program keeps a real factor as a real array of its own (Gr) beside the
+# complex one, and the fiber kernel takes Gr. Zeroing Gr changes the output, and zeroing G with Gr kept gives the
+# bits of the untouched object.
+@testset "bare kernels=:fast, a real factor on the device is stored and applied real" begin
+    if !MT_GPU
+        @test_skip "no functional CUDA device"
+    else
+        sys, ch, _ = mt_gnode([3, 4]); N = 12; ρ = mt_herm(N)
+        mk() = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, on=CuArray, kernels=:fast)))
+        F = mk(); real_steps = [s for s in F.H0 if s.kind == MT_QTExt._MODE && !isempty(s.Gr)]
+        @test !isempty(real_steps)
+        for s in real_steps
+            @test s.Gr isa CuArray && eltype(s.Gr) === Float64 && size(s.Gr) == size(s.G)
+            @test Array(s.Gr) == real(Array(s.G)) && iszero(imag(Array(s.G)))
+        end
+        out(F) = (v = CuArray(vec(ComplexF64.(ρ))); w = similar(v); MT_QTExt._apply!(F, w, v, 1.0, 0.0); Array(w))
+        W = out(F)
+        G = mk(); fill!(first(s for s in G.H0 if s.kind == MT_QTExt._MODE && !isempty(s.Gr)).Gr, 0)
+        @test norm(out(G) - W) > 1e-3 * norm(W)
+        G = mk(); foreach(s -> isempty(s.Gr) || fill!(s.G, 0), G.H0)
+        @test out(G) == W
+    end
+end
+
 println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])
