@@ -360,9 +360,9 @@ end
 end
 
 # The forms of a ride on the host and the device. A three-factor term with the factor on axis 1 (the host's left
-# product first, no ride), a term of coefficient zero (no ride, nothing to fold into), a partner that is a diagonal
-# port or the identity (folded), and a term with an imaginary coefficient whose real partner would turn complex on the
-# device (folded on the host, no ride on the device). Each against the dense equation and
+# product first, no ride), a term of coefficient zero (folded, the drive's share alone), a partner that is a diagonal
+# port or the identity (folded), and a term with an imaginary coefficient on a real partner (folded on both devices,
+# the device keeps the partner real and adds the complex share). Each against the dense equation and
 # :reference, both frames and devices, then with Z full of NaN at t = 0, where every drive is zero and its fold
 # a zero shift, and with an out-of-place update.
 @testset "bare kernels=:fast: the forms of a ride" begin
@@ -373,11 +373,11 @@ end
         ("a three-factor term on axis 1", [3, 4, 2], Any[(0.07, [(1, :x), (2, :x), (3, :y)]), (0.03, [(2, :y), (3, :x)])],
          Any[(1, :x) => _FS], ([], [])),
         ("a term of coefficient zero", [3, 4], Any[(0.0, [(1, :x), (2, :x)]), (0.03, [(1, :y), (2, :y)])], Any[(2, :x) => _FS],
-         ([], [])),
+         ([:fold], [:fold])),
         ("a diagonal and an identity partner", [3, 4], Any[(0.05, [(1, :num), (2, :x)]), (0.04, [(1, :id), (2, :y)])],
          Any[(2, :x) => _FS, (2, :y) => (p, t) -> 0.03 * sin(2t)], ([:fold, :fold], [:fold, :fold])),
         ("an imaginary coefficient on a real partner", [3, 4], Any[(0.07im, [(1, :ra), (2, :x)]), (0.03, [(1, :y), (2, :y)])],
-         Any[(2, :x) => _FS], ([:fold], [])))
+         Any[(2, :x) => _FS], ([:fold], [:fold])))
     for (label, ns, terms, hd, kinds) in cases
         @testset "$label" begin
             sys, nm, ch = _gnode_terms(ns, terms; extra=[k == 1 ? ex1 : Dict{Symbol,Any}() for k in eachindex(ns)])
@@ -410,16 +410,16 @@ end
 end
 
 # A riding drive with a complex coefficient. drive_liouvillian takes f_k real (a complex value only with an imaginary
-# part of exactly zero, as its real part), so γ = ratio · f_k is real wherever the ratio is, and a fold into a real
-# partner on the device loses nothing. Three forms, each asserted from the program. A fold read directly (the device,
-# and the host when the factor is not on axis 1), a fold after the host's adjoint pass (the factor on axis 1, γ with
-# conj of the ratio), and a join into a one-factor term. A complex value with zero imaginary part against :reference
-# and the dense equation in both frames on both devices, one with a nonzero imaginary part refused by :fast with the
-# message of :reference.
+# part of exactly zero, as its real part), the share τ = Σ α_k f_k is formed from it, and nothing is divided. Three
+# forms, each asserted from the program. The ridden factor on axis 2 (on the device a fold read directly, on the host
+# the column product of the factor, an adjoint pass and the left product of the partner), on axis 1 (on the host the
+# left product, an adjoint pass and the column product of the partner), and a join into a one-factor term. A complex
+# value with zero imaginary part against :reference and the dense equation in both frames on both devices, one with a
+# nonzero imaginary part refused by :fast with the message of :reference.
 @testset "bare kernels=:fast: a riding drive with a complex coefficient" begin
     fz = (p, t) -> complex(0.03 * cos(1.3t) + 0.01, 0.0)
-    cases = (("a fold on a real partner", Any[(0.07, [(1, :x), (2, :x)])], (2, :x), :fold),
-             ("a fold after the adjoint pass", Any[(0.07, [(1, :x), (2, :x)])], (1, :x), :fold),
+    cases = (("a fold, the factor on axis 2", Any[(0.07, [(1, :x), (2, :x)])], (2, :x), :fold),
+             ("a fold, the factor on axis 1", Any[(0.07, [(1, :x), (2, :x)])], (1, :x), :fold),
              ("a join", Any[(0.05, [(2, :x)]), (0.03, [(1, :y), (2, :y)])], (2, :x), :join))
     msg(g) = try g(); "ACCEPTED" catch e; String(first(split(sprint(showerror, e), '\n'))) end
     for (label, terms, port, form) in cases
@@ -434,7 +434,7 @@ end
                 st = only(_ride_steps(F))
                 @test _ride_kinds(F) == [form] && _riders(F) == [1] && isempty(_own(F))
                 form === :fold && @test !isempty(st.Gr)          # a real partner, which the device applies as real
-                form === :fold && on === Array && port[1] == 1 && @test any(s -> s.kind == 2, F.H0)   # the adjoint pass
+                form === :fold && @test any(s -> s.kind == 2, F.H0) == (on === Array)   # the host's adjoint pass
                 v = on(vec(_herm(12; seed=8)))
                 box[] = complex(0.02, 0.01)
                 mf = msg(() -> _rhs(Lf, v, 0.7)); mr = msg(() -> _rhs(Lr, v, 0.7))
@@ -1166,15 +1166,16 @@ end
 
 # The fiber kernel launched on the host backend as `_bare_mode!` launches it on a device, so that its index maps and
 # both of its multiply-add forms run on a machine without a GPU too (the host products themselves are BLAS)
-function _fiber_host!(Y, X, G, P, n, Q, α, β)
+function _fiber_host!(Y, X, G, P, n, Q, α, β, τ=0.0)
     backend = KronFreeCircuits.KernelAbstractions.CPU()
-    KronFreeCircuits._bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), zero(eltype(G)), Val(n);
+    KronFreeCircuits._bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), iszero(τ) ? nothing : ComplexF64(τ), Val(n);
                                                   ndrange=(P, n, Q), workgroupsize=KronFreeCircuits._bare_fiber_groups(P, n, Q))
     KronFreeCircuits.KernelAbstractions.synchronize(backend)
     return Y
 end
 
-# Every axis in the row and in the column geometry, a real and a complex factor, three pairs (α, β), on both devices.
+# Every axis in the row and in the column geometry, a real and a complex factor, three pairs (α, β) and three shares
+# τ of a riding drive (Y = α X ×mid G + τ X + β Y), on both devices. The host's BLAS products refuse τ ≠ 0.
 # The shapes take every branch of the work-group rule: P == 1, P up to 8, a P with a divisor up to 8
 # and a prime one, a long P that 8 does not divide, n above 32, and with the slow tests a slab count above 64 and a
 # group that is widened along p. A real factor on real X gives an output that is real to the bit, and the same for
@@ -1187,15 +1188,21 @@ end
         for a in eachindex(dims), geom in (:row, :col)
             n = dims[a]
             P, Q = geom === :row ? (prod(dims[1:a-1]), prod(dims[a+1:end]) * N) : (N * prod(dims[1:a-1]), prod(dims[a+1:end]))
-            for G in (randn(rng, n, n), randn(rng, ComplexF64, n, n)), (α, β) in ((1.0, 0.0), (0.3 - 0.7im, 1.0), (-0.5, 0.25 - 0.5im))
-                ref = _mode_dense(Y0, X, G, P, n, Q, α, β)
-                tol = 1e-13 * (abs(α) * norm(X) * norm(G) + abs(β) * norm(Y0))
+            for G in (randn(rng, n, n), randn(rng, ComplexF64, n, n)), (α, β) in ((1.0, 0.0), (0.3 - 0.7im, 1.0), (-0.5, 0.25 - 0.5im)),
+                τ in (0.0, 0.2 + 0.4im, -0.6)
+                ref = _mode_dense(Y0, X, G, P, n, Q, α, β) + τ * X
+                tol = 1e-13 * (abs(α) * norm(X) * norm(G) + abs(τ) * norm(X) + abs(β) * norm(Y0))
                 for on in _DEVICES
                     Gd = on === Array ? on(complex.(G)) : on(G)                # the host products take a complex factor
-                    Y = on(copy(Y0)); KronFreeCircuits._bare_mode!(Y, on(X), Gd, P, n, Q, α, β)
-                    @test norm(Array(Y) - ref) <= tol
+                    Y = on(copy(Y0))
+                    if on === Array && !iszero(τ)
+                        @test_throws ArgumentError KronFreeCircuits._bare_mode!(Y, on(X), Gd, P, n, Q, α, β, τ)
+                    else
+                        KronFreeCircuits._bare_mode!(Y, on(X), Gd, P, n, Q, α, β, τ)
+                        @test norm(Array(Y) - ref) <= tol
+                    end
                 end
-                Y = copy(Y0); _fiber_host!(Y, X, G, P, n, Q, α, β)             # the fiber kernel itself, without a device
+                Y = copy(Y0); _fiber_host!(Y, X, G, P, n, Q, α, β, τ)          # the fiber kernel itself, without a device
                 @test norm(Y - ref) <= tol
             end
             let G = randn(rng, n, n), Y = copy(Y0)

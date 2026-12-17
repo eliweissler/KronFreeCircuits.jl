@@ -22,8 +22,8 @@
 
 # One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
 # buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the program's runtime multiplier. The
-# drives ks that ride on a step give γ = Σ_i αs[i]·f_{ks[i]}, f_k their coefficients. The step adds γ to its
-# coefficient, or with `fold` multiplies by G + γ I in place of G (the drives folded into the product's matrix).
+# drives ks that ride on a step give τ = Σ_i αs[i]·f_{ks[i]}, f_k their coefficients. The step adds τ to its
+# coefficient, or with `fold` adds τ times its source, dst += α src ×mid G + τ src, the product by α G + τ I.
 const _MODE = 1; const _ADJOINT = 2
 const _RHO = 0; const _Z = 1; const _S1 = 2; const _S2 = 3
 struct _Step{MC,MR}
@@ -38,9 +38,9 @@ struct _Step{MC,MR}
     Q::Int
     α::ComplexF64
     ks::Vector{Int}             # the drives that ride on the step
-    αs::Vector{ComplexF64}      # their coefficients before f_k
-    fold::Bool                  # γ shifts the diagonal of G instead of adding to the coefficient
-    Gs::MC                      # on the host, G + γ I formed per call (0×0 when not `fold` or off the host)
+    αs::Vector{ComplexF64}      # their shares before f_k, each the coefficient of the drive's own step or its conjugate
+    fold::Bool                  # τ times the source is added to the product instead of τ to the coefficient
+    Gs::MC                      # on the host, α G + τ I formed per call (0×0 when not `fold` or off the host)
 end
 
 mutable struct BareFast{B<:BareLiouvillian,S,M,V,T}
@@ -70,11 +70,11 @@ function _ride_coefficient(F::BareFast, s)
     return c
 end
 
-# G + γ I in the step's host buffer.
-function _shifted(s, γ)
-    copyto!(s.Gs, s.G)
+# α G + τ I in the step's host buffer.
+function _shifted(s, α, τ)
+    s.Gs .= α .* s.G
     for i in 1:s.n
-        s.Gs[i, i] += γ
+        s.Gs[i, i] += τ
     end
     return s.Gs
 end
@@ -84,22 +84,19 @@ function _fast_run!(F::BareFast, prog, f, fresh::Bool)
     for s in prog
         X = _fast_buffer(F, s.src); Y = _fast_buffer(F, s.dst)
         toz = s.dst == _Z
-        γ = isempty(s.ks) ? zero(ComplexF64) : _ride_coefficient(F, s)
+        τ = isempty(s.ks) ? zero(ComplexF64) : _ride_coefficient(F, s)
         α = toz ? s.α * f : s.α
-        isempty(s.ks) || s.fold || (α += γ)
+        isempty(s.ks) || s.fold || (α += τ; τ = zero(ComplexF64))
         β = toz && !fresh ? 1.0 : 0.0
         if s.kind == _ADJOINT
             KronFreeCircuits._bare_dagger!(Y, X)
         elseif KronFreeCircuits._bare_fibers(Y)
-            σ = s.fold ? γ : zero(ComplexF64)
-            if !isempty(s.Gr)
-                KronFreeCircuits._bare_mode!(Y, X, s.Gr, s.P, s.n, s.Q, α, β, real(σ))
-            else
-                KronFreeCircuits._bare_mode!(Y, X, s.G, s.P, s.n, s.Q, α, β, σ)
-            end
+            KronFreeCircuits._bare_mode!(Y, X, isempty(s.Gr) ? s.G : s.Gr, s.P, s.n, s.Q, α, β, τ)
+        elseif iszero(τ)
+            s.left ? KronFreeCircuits._bare_left!(Y, X, s.G, s.n, s.Q, α, β) : KronFreeCircuits._bare_mode!(Y, X, s.G, s.P, s.n, s.Q, α, β)
         else
-            G = s.fold && !iszero(γ) ? _shifted(s, γ) : s.G
-            s.left ? KronFreeCircuits._bare_left!(Y, X, G, s.n, s.Q, α, β) : KronFreeCircuits._bare_mode!(Y, X, G, s.P, s.n, s.Q, α, β)
+            G = _shifted(s, α, τ)
+            s.left ? KronFreeCircuits._bare_left!(Y, X, G, s.n, s.Q, 1.0, β) : KronFreeCircuits._bare_mode!(Y, X, G, s.P, s.n, s.Q, 1.0, β)
         end
         toz && (fresh = false)
     end
@@ -179,7 +176,7 @@ function _prod(p::_Plan, src, dst, G, geom, α; exact=false)
 end
 _adj(p::_Plan, src, dst) = _Step(_ADJOINT, src, dst, _none(p), false, adapt(p.on, zeros(0, 0)), 0, 0, 0, ComplexF64(1), Int[],
                                  ComplexF64[], false, _none(p))
-# s with the drives ks riding on it, their γ added to its coefficient or, with `fold`, to the diagonal of its G
+# s with the drives ks riding on it, their τ added to its coefficient or, with `fold`, τ times its source added
 _ridden(p::_Plan, s::_Step, ks, αs, fold) =
     _Step(s.kind, s.src, s.dst, s.G, s.left, s.Gr, s.P, s.n, s.Q, s.α, ks, αs, fold, fold && !p.fiber ? copy(s.G) : _none(p))
 _other(k) = k == _S1 ? _S2 : _S1                # the scratch that is not k
@@ -255,41 +252,35 @@ function _has_program(O::KronFreeOperator, drive::Bool)
     return all(iszero, d) || (!drive && all(z -> iszero(imag(z)), d))
 end
 
-# The steps of the term t of H0 with its factor j first, and how drives of coefficient α (their own step's) ride on
-# it, `:join` for a one-factor term (the drives add Σ α_k f_k to the term's coefficient) and `:fold` for two factors
-# (Z += κ' S1 ×mid (A + γ I) in place of Z += κ' S1 ×mid A, A the partner and κ' the coefficient of the second step,
-# with γ = Σ (α_k / κ') f_k, or Σ (conj(α_k) / κ') f_k when the second step reads S1† after an adjoint pass, ρr being
-# Hermitian). Folding is free on the host, where A is complex anyway, and on the device when A is complex or α / κ' is
-# real, so a real A stays real. Otherwise, for three factors or more and for κ' = 0, the drive does not ride (`:none`)
-# since any other form costs at least the product it saves. The ratio, made real for a real A on the device, is the
-# third value.
-function _ride_form(p::_Plan, t, j, α)
+# The steps of the term t of H0 with its factor j first, and how drives ride on it. `:join` for a one-factor term, the
+# drives add τ = Σ α_k f_k to the term's coefficient, α_k the coefficient of a drive's own step. `:fold` for two
+# factors, where the second step, Z += κ' S ×mid A for the partner A, becomes Z += κ' S ×mid A + τ S. S is the first
+# product (F_j ρr) read directly, or S1† after an adjoint pass, ρr being Hermitian, and then τ = Σ conj(α_k) f_k. Nothing
+# is divided, so every coefficient and every f_k that the reference takes gives a finite share, and the same holds on
+# both devices for a real and a complex A. Three factors or more give `:none`, the drive keeps its own product since
+# any other form costs at least the product it saves. The third value says whether the shares are conjugated.
+function _ride_form(p::_Plan, t, j)
     fs = [(a, KronFreeCircuits.dense(op)) for (a, op, _) in t.factors]
     ts = _term_steps(p, fs, -2π * im * t.coeff; lead=j)
-    length(ts) == 1 && return ts, :join, α
+    length(ts) == 1 && return ts, :join, false
     s1 = ts[1]; L = ts[end]
-    direct = length(ts) == 2 && L.src == s1.dst
-    adjoint = length(ts) == 3 && ts[2].kind == _ADJOINT && ts[2].src == s1.dst && L.src == ts[2].dst
-    ((direct || adjoint) && !iszero(L.α)) || return ts, :none, α
-    γ = (adjoint ? conj(α) : α) / L.α
-    p.fiber && !isempty(L.Gr) && return ts, abs(imag(γ)) <= 4eps() * abs(γ) ? :fold : :none, complex(real(γ))
-    return ts, :fold, γ
+    length(ts) == 2 && L.src == s1.dst && return ts, :fold, false
+    length(ts) == 3 && ts[2].kind == _ADJOINT && ts[2].src == s1.dst && L.src == ts[2].dst && return ts, :fold, true
+    return ts, :none, false
 end
 
 # The program of −2πi O (H0, or a drive port before its f_k) with the diagonal it leaves to r, or nothing to apply O as
-# the reference does. `rides` maps a term i of O to (j, ks, αs), the drives ks that ride on its factor j (see
-# `_ride_form`) with the coefficients αs of their own steps.
+# the reference does. `rides` maps a term i of O to (j, ks, αs, form), the drives ks that ride on its factor j with the
+# coefficients αs of their own steps, and the term's `_ride_form`.
 function _operator_program(p::_Plan, O::KronFreeOperator, drive::Bool, rides=Dict{Int,Any}())
     _has_program(O, drive) || return nothing, nothing
     d = Array(O.diag)
     steps = []
     for (i, t) in enumerate(O.terms)
         if haskey(rides, i)
-            j, ks, αs = rides[i]
-            forms = [_ride_form(p, t, j, α) for α in αs]
-            ts, form, _ = first(forms)
+            j, ks, αs, (ts, form, conjugate) = rides[i]
             k = form === :join ? 1 : length(ts)
-            ts[k] = _ridden(p, ts[k], ks, [f[3] for f in forms], form === :fold)
+            ts[k] = _ridden(p, ts[k], ks, conjugate ? conj.(αs) : αs, form === :fold)
             append!(steps, ts)
         else
             append!(steps, _term_steps(p, [(a, KronFreeCircuits.dense(op)) for (a, op, _) in t.factors], -2π * im * t.coeff))
@@ -304,9 +295,10 @@ end
 # -0.0 are not. Equal stored matrices give the same step. A term hosts the drives of one of its factors, the first one
 # a drive asks for, several drives on that factor share it, and a drive takes the first term in the order of H0 that
 # can host it. A drive with no such term keeps its own program. Returns the rides and the drives' programs with an
-# empty one for every drive that rides.
+# empty one for every drive that rides. A term's form is built once per factor asked for.
 function _drive_rides(p::_Plan, H0::KronFreeOperator, ops, drv)
     rides = Dict{Int,Any}()
+    forms = Dict{Tuple{Int,Int},Any}()
     tf = [[(a, _stored(KronFreeCircuits.dense(op))) for (a, op, _) in t.factors] for t in H0.terms]
     drv = copy(drv)
     for (k, O) in enumerate(ops)
@@ -317,8 +309,9 @@ function _drive_rides(p::_Plan, H0::KronFreeOperator, ops, drv)
         for (i, fs) in enumerate(tf)
             j = findfirst(f -> f[1] == a && isequal(f[2], B), fs)
             (j === nothing || (haskey(rides, i) && rides[i][1] != j)) && continue
-            _ride_form(p, H0.terms[i], j, only(prog).α)[2] === :none && continue
-            r = get!(rides, i, (j, Int[], ComplexF64[]))
+            form = get!(() -> _ride_form(p, H0.terms[i], j), forms, (i, j))
+            form[2] === :none && continue
+            r = get!(rides, i, (j, Int[], ComplexF64[], form))
             push!(r[2], k); push!(r[3], only(prog).α)
             drv[k] = empty(prog)
             break
