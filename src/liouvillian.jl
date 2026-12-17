@@ -216,15 +216,13 @@ end
 # state i. Axis a with a table has its n_a×n_a damping matrix at dtab[doff[a]:...] and its rates R_a (from state s to
 # state l at R_a[l, s], zero diagonal) at rtab[roff[a]:...], column major, an offset 0 meaning none. Entry (i, j) gets
 # Σ_a damp_a[i_a, j_a] ρr[i, j] and, where i_a = j_a = l, Σ_s R_a[l, s] times the entry of ρr with axis a of both
-# indices at s. With damp_a symmetric and ρr Hermitian, Z + Z† is the whole term. The damping may also be complex
-# (`kernels=:fast`, which takes diagonal local operators into it), Hermitian as a matrix on each axis, damp_a[j, i] =
-# conj(damp_a[i, j]), and Z + Z† is again the whole term. Each work item writes its own entry
+# indices at s. With damp_a symmetric and ρr Hermitian, Z + Z† is the whole term. Each work item writes its own entry
 # and reads only ρr, so the damping of every axis is one pass with no N×N table.
 @kernel function _bare_table_kernel!(Z, @Const(ρr), @Const(idx), @Const(dims), @Const(st), @Const(doff), @Const(roff),
                                      @Const(dtab), @Const(rtab), na::Int)
     i, j = @index(Global, NTuple)
     @inbounds begin
-        d = zero(eltype(dtab))
+        d = 0.0
         g = zero(ComplexF64)
         for a in 1:na
             n = dims[a]

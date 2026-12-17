@@ -171,13 +171,13 @@ end
 # The damping and rate matrices of the axes with a table, flat and column major, at the offsets doff and roff (0 for
 # none), with the axis indices idx[i, a] of each product state (N × axes, 0-based) and the strides st, on the device
 # of the operator.
-struct TableCollapse{X,I,R,D}
+struct TableCollapse{X,I,R}
     idx::X
     dims::I
     st::I
     doff::I
     roff::I
-    dtab::D              # real, or complex and Hermitian per axis under kernels=:fast
+    dtab::R
     rtab::R
 end
 
