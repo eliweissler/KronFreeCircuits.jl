@@ -366,26 +366,28 @@ Keywords
   bare basis they are given per child, see below.
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `frame` is `:interaction` (the default) or `:lab`, see below.
-- `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too. The
-  type is given without element type or dimension. `L` writes complex output and refuses a real output vector.
+- `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too. A
+  state on the other device is refused with an `ArgumentError` before anything runs. The type is given without
+  element type or dimension. `L` writes complex output and refuses a real output vector.
 - `kernels = :reference` (the default) or `:fast` chooses how a bare `L` is applied. Both give the same equation to
   rounding. `:fast` forms 2π times each coefficient. Where drives share the product of a term of `H₀`, it adds their
   coefficients times their values at `t`, with the coefficient of a one-factor term they join, into one sum, and on
   the host it forms the term's other factor times the term's coefficient plus that sum on the diagonal, all before
   they meet the density. These must stay finite, where `:reference` can stay finite for a density small enough. A term
-  of `H₀` or of a drive's port, or the diagonal of `H₀`, whose coefficient times 2π is not finite is refused by
-  `:fast` at build with an `ArgumentError`, and no drive shares a host product whose coefficient times the term's
-  other factor is not finite. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a single
-  nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
-  products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
-  `M` after its conversion to double precision. It applies `H(t)` and the local operators factor by factor along
-  their axes, with BLAS on the host and with a kernel of its own on the device, at every size of a factor. The
-  tables and the separable diagonal of `H₀` go into the pass that forms the output. In an operator as given (a
-  port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2` times the
-  largest entry of that operator in magnitude are dropped, and the operator is stored real. The sum `M†M` it forms is
-  stored real only when its imaginary parts are exactly zero. On the device a real factor is applied with real
-  arithmetic, about half the work of a complex one, and on the host as a complex matrix with a zero imaginary part.
-  A drive whose port is one factor equal to a factor of a term of `H₀` on the same child may share that term's
+  of `H₀`, or the diagonal of `H₀`, whose coefficient times 2π is not finite is refused by `:fast` at build with an
+  `ArgumentError`, and no drive shares a host product whose coefficient times the term's other factor is not finite.
+  So are the local operators of one child whose damping, rates or sum of `M†M` is not finite. `:fast` takes a local
+  operator `child => M` whose matrix is diagonal, or has a single nonzero entry off the diagonal, into the per-child
+  tables, and applies every other local operator with two products along its axis, with the `M†M` of each axis summed
+  once at build. Both are decided on the exact zeros of `M` after its conversion to double precision. It applies
+  `H(t)` and the local operators factor by factor along their axes, with BLAS on the host and with a kernel of its own
+  on the device, at every size of a factor. The damping of the tables and the separable diagonal of `H₀` go into the
+  pass that forms the output, and the jump rates take one more pass for each child that has any. In an operator as
+  given (a port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2`
+  times the largest entry of that operator in magnitude are dropped, and the operator is stored real. The sum `M†M` it
+  forms is stored real only when its imaginary parts are exactly zero. On the device a real factor is applied with
+  real arithmetic, about half the work of a complex one, and on the host as a complex matrix with a zero imaginary
+  part. A drive whose port is one factor equal to a factor of a term of `H₀` on the same child may share that term's
   product, its share added to the coefficient of a one-factor term or to the second product of a two-factor term,
   where that costs no more. A term shares the product of one of its factors, the first that a drive asks for. Equal
   means equal entry by entry as stored, after the rule above, so a port and the same port with imaginary parts under
@@ -422,15 +424,17 @@ Each element of `c_ops` takes one of three forms.
 - `(O, c)` with a number `c` stands for `c O`.
 
 A local operator costs three products along its axis per call with `kernels=:reference`. With `kernels=:fast` a
-diagonal or single-entry one rides on the output pass and any other costs two. The `M†M` of those others is summed
-per axis at build. A diagonal sum joins the tables and any other is applied once per call, one product per axis that
-has one. An operator `O` costs two block applies
+diagonal or single-entry one becomes table data, applied in the output pass and, for the rates, in one more pass per
+child that has any, and any other costs two. The `M†M` of those others is summed per axis at build. A diagonal sum
+joins the tables and any other is applied once per call, one product per axis that has one. An operator `O` costs two
+block applies
 when it is flagged Hermitian and three otherwise, one of them with its adjoint. The `hermitian` flag of an operator
 built by hand is a claim that is spot-checked on a few fixed vectors at build, not proven. Only an operator
 Hermitian to the rounding of double precision takes the two applies. One flagged Hermitian that is Hermitian only to
 about 1e-10, the tolerance with which [`port_operator`](@ref) flags its factors, or only to the rounding of the
 single precision it was built in, takes the three applies, which are right for any operator. One further from
-Hermitian is refused with an `ArgumentError`, and so is an operator with an entry that is not finite. An operator in
+Hermitian is refused with an `ArgumentError`, and so is an operator with an entry that is not finite and a local
+operator `child => M` whose `M†M` is not finite, with either kernels. An operator in
 single precision is promoted to double precision at build.
 
 In the bare basis `jumps` and `dephasing` are given per child, as `child => R` and `child => g` pairs in a vector, a
@@ -450,14 +454,16 @@ drive port, plus O(N²).
 
 **How many collapse operators**
 
-`c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of rank-one terms. The script
-`bench/master_equation/rhs_timing.jl` times one call of the bare `L` at N = 576, two subsystems of 24 states each and
-one drive. These figures are of one machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500. On the
-host the tables (case `bare_tables`) added about 5 % to the call without noise (`bare_none`), of about 7 ms, close to
-the scatter of the timing over repeated runs. On the GPU the difference, about 0.1 ms on 1.3 ms, was within the scatter
-of the measurement. The same noise given as 96
-local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long per call as the tables
-on the host and 78.5 times on the GPU.
+With the default kernels `c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of
+rank-one terms. The script `bench/master_equation/rhs_timing.jl` times one call of the bare `L` at N = 576, two
+subsystems of 24 states each and one drive. The figures below are with the default kernels. These figures are of one
+machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500. On the host the tables (case `bare_tables`)
+added about 5 % to the call without noise (`bare_none`), of about 7 ms, close to the scatter of the timing over
+repeated runs. On the GPU the difference, about 0.1 ms on 1.3 ms, was within the scatter of the measurement. The same
+noise given as 96 local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long
+per call as the tables on the host and 78.5 times on the GPU. With `kernels=:fast` the call without noise took 2.8 ms
+on the host and 0.33 ms on the GPU, and the 96 local `c_ops`, which it takes into the tables, cost 1.02 and 0.99 times
+the tables.
 
 **Frames**
 

@@ -1,4 +1,4 @@
-# ---- kernels=:fast, the bare master equation with faster kernels (approach C). The reference `BareLiouvillian` of
+# ---- kernels=:fast, the bare master equation with faster kernels. The reference `BareLiouvillian` of
 # bare_liouvillian.jl stays the oracle. `BareFast` holds one built the reference way, with the same checks, and takes
 # from it what it has no faster form for. Its parts honour the reference's accumulator contract (ρr Hermitian to the
 # bit in, every term adds half of itself to Z, the output is Z + Z† in conjugate pairs).
@@ -129,7 +129,7 @@ function _apply!(F::BareFast, w, v, α, β)
     return w
 end
 
-# What a local operator M is, decided on its exact zeros: (:diagonal, 0, 0), (:jump, l, s) with its one nonzero entry
+# What a local operator M is, decided on its exact zeros. (:diagonal, 0, 0), (:jump, l, s) with its one nonzero entry
 # off the diagonal, or (:dense, 0, 0).
 function _local_kind(M::AbstractMatrix)
     isdiag(M) && return (:diagonal, 0, 0)
@@ -453,7 +453,7 @@ function _add_diagonal_damping!(Da, m)
     return Da
 end
 
-# The table arguments of the out kernels, by name, for every axis with data: the damping D[a] (complex only when some
+# The table arguments of the out kernels, by name, for every axis with data. The damping D[a] (complex only when some
 # entry is, else real) and the jump rates R[a], at the offsets of `_bare_tables`, na = 0 without any.
 function _fast_table_args(D, R, dims, on)
     na = length(dims)

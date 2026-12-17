@@ -1,4 +1,4 @@
-# ---- Kernels of the bare master equation with `kernels=:fast` (approach C). They sit beside the reference kernels of
+# ---- Kernels of the bare master equation with `kernels=:fast`. They sit beside the reference kernels of
 # liouvillian.jl and keep their accumulator contract. ρr is Hermitian to the bit, every term adds half of itself to Z,
 # and the output is formed from Z + Z† in conjugate pairs.
 #

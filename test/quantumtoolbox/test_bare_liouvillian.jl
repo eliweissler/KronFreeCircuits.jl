@@ -2105,7 +2105,7 @@ end
     @test isapprox(real(diag(ρb)), real(diag(ρd)); atol=1e-9) && norm(ρb - ρd) > 0.1      # populations agree, coherences do not
 end
 
-# ---- the addendum of the items 2 and 3 fix round (A, B, C)
+# ---- the device type of `on`, a real output vector, and `to_lab` of a Hermitian density (A, B, C)
 
 # A. `on` is a device type given without element type or dimension. A type with either fixed is refused by every
 # builder that takes `on`, with one message, and the forms that work are taken.

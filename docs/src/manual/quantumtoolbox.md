@@ -22,6 +22,7 @@ Every function here but `to_dressed` and `to_lab` takes the keyword `basis`, and
 
 The dressed Hamiltonians live on the host.
 With `on=CuArray` (and `using CUDA, cuTENSOR`) the bare objects and both kinds of Liouvillian live on the GPU, and the state must be given there too.
+A Liouvillian given a state on the other device throws an `ArgumentError` that names both before anything runs.
 The dressed states and observables are built on the host, so for a dressed Liouvillian on the GPU move them there by hand, as `Qobj(CuArray(ρ0.data); dims=n)`.
 Any other value of `on` than `Array` or a device array type such as `CuArray` throws an `ArgumentError`.
 The device type is given without element type or dimension, so `CuArray{Float64}` and `CuVector` are refused.
@@ -229,13 +230,15 @@ The collapse operators come in two forms, which may be given together and whose 
 - `jumps` and `dephasing` are rate tables. `jumps[i, j]` is the rate from state `j` to state `i` and stands for `√jumps[i, j] |i⟩⟨j|`. `dephasing[l]` stands for `√(2 dephasing[l]) |l⟩⟨l|`.
   Rates must be real, finite and not negative. The diagonal of `jumps` is ignored, so a rate-equation generator can be passed as it is.
 
-`c_ops` is sized for a handful to a few tens of operators.
+With the default kernels `c_ops` is sized for a handful to a few tens of operators.
 The tables are for thousands of rank-one terms.
 The script `bench/master_equation/rhs_timing.jl` times one call of a bare Liouvillian at N = 576, two subsystems of 24 states each and one drive.
+The figures below are with the default kernels.
 These figures are of one machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500.
 On the host the tables (case `bare_tables`) added about 5 % to the call without noise (`bare_none`), of about 7 ms, close to the scatter of the timing over repeated runs.
 On the GPU the difference, about 0.1 ms on 1.3 ms, was within the scatter of the measurement.
 The same noise given as 96 local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long per call as the tables on the host and 78.5 times on the GPU.
+With `kernels=:fast` the call without noise took 2.8 ms on the host and 0.33 ms on the GPU, and the 96 local `c_ops`, which it takes into the tables, cost 1.02 and 0.99 times the tables.
 
 ### General collapse operators in the dressed basis
 
@@ -289,6 +292,7 @@ In the bare basis each element of `c_ops` takes one of three forms.
   Only an operator Hermitian to the rounding of double precision takes the two-apply path.
   One flagged Hermitian that is Hermitian only to about 1e-10, the tolerance with which `port_operator` flags its factors, or only to the rounding of the single precision it was built in, takes the general path, which is right for any operator.
   One further from Hermitian is refused, and so is an operator with an entry that is not finite.
+  A local operator whose `M†M` is not finite is refused at build with either set of kernels.
 - `(O, c)` with a number `c` stands for `c O`.
 
 Collapse operators in single precision are promoted to double precision at build.
@@ -392,11 +396,12 @@ The default `:reference` is the one described above and stays the oracle for the
 It forms 2π times each coefficient.
 Where drives share the product of a term of `H₀`, it adds their coefficients times their values at `t`, with the coefficient of a one-factor term they join, into one sum, and on the host it forms the term's other factor times the term's coefficient plus that sum on the diagonal, all before they meet the density.
 These must stay finite, where `:reference` can stay finite for a density small enough.
-A term of `H₀` or of a drive's port, or the diagonal of `H₀`, whose coefficient times 2π is not finite is refused by `:fast` at build with an `ArgumentError`, and no drive shares a host product whose coefficient times the term's other factor is not finite.
+A term of `H₀`, or the diagonal of `H₀`, whose coefficient times 2π is not finite is refused by `:fast` at build with an `ArgumentError`, and no drive shares a host product whose coefficient times the term's other factor is not finite.
+So are the local operators of one child whose damping, rates or sum of `M†M` is not finite.
 It reads each local operator by the exact zeros of its matrix in double precision.
 A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of all of them summed per axis at build and applied once.
 It applies the Hamiltonian and the local operators factor by factor along their axes, with BLAS on the host and with a kernel of its own on the device, at every size of a factor.
-The tables and the separable diagonal of `H₀` are applied in the pass that forms the output.
+The damping of the tables and the separable diagonal of `H₀` are applied in the pass that forms the output, and the jump rates in one more pass for each child that has any.
 In an operator as given (a port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2` times the largest entry of that operator in magnitude are dropped, and the operator is stored real.
 The sum `M†M` it forms is stored real only when its imaginary parts are exactly zero.
 On the device a real factor is applied with real arithmetic, and on the host as a complex matrix with a zero imaginary part.

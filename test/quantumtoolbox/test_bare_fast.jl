@@ -184,7 +184,7 @@ end
             @test isempty(sk.Gr) == !kreal && iszero(imag(Array(sk.G))) == kreal
         end
     end
-    # real and complex factors on one node: x real, y complex, and the complex dense operator on the same axis as a real one
+    # real and complex factors on one node, x real, y complex, and the complex dense operator on the same axis as a real one
     kw = (; c_ops=Any[1 => complex.(0.2 * randn(MersenneTwister(3), 3, 3)), 2 => 0.2 * randn(MersenneTwister(4), ComplexF64, 4, 4)])
     _check_fast(sys, dr, node, kw; ts=(0.7, 1e5))
 end
@@ -1179,7 +1179,7 @@ end
 
 # Every axis in the row and in the column geometry, a real and a complex factor, three pairs (α, β) and three shares
 # τ of a riding drive (Y = α X ×mid G + τ X + β Y), on both devices. The host's BLAS products refuse τ ≠ 0.
-# The shapes take every branch of the work-group rule: P == 1, P up to 8, a P with a divisor up to 8
+# The shapes take every branch of the work-group rule, P == 1, P up to 8, a P with a divisor up to 8
 # and a prime one, a long P that 8 does not divide, n above 32, and with the slow tests a slab count above 64 and a
 # group that is widened along p. A real factor on real X gives an output that is real to the bit, and the same for
 # imaginary X, so the two parts of X never meet. The kernel is also launched on the host backend for every case.
