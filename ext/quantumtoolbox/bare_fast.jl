@@ -273,9 +273,11 @@ end
 # takes such an O.
 function _check_finite(O::KronFreeOperator, what)
     for (i, t) in enumerate(O.terms)
-        isfinite(-2π * im * t.coeff) ||
-            throw(ArgumentError("kernels=:fast cannot take term $i of $what, of coefficient $(t.coeff). Its product with 2π is " *
-                                "not finite. kernels=:reference takes it"))
+        isfinite(-2π * im * t.coeff) && continue
+        axes = join(sort!(unique(first.(t.factors))), ", ")
+        throw(ArgumentError("kernels=:fast cannot take term $i of $what, the term on the children of axes $axes of the " *
+                            "node (their order in node.children), of coefficient $(t.coeff). Its product with 2π is not " *
+                            "finite. kernels=:reference takes it"))
     end
     d = Array(O.diag)
     all(z -> isfinite(2π * real(z)), d) ||

@@ -992,6 +992,7 @@ end
         if c > floatmax() / 2π
             m = mt_msg(() -> mt_build(sys, ch, hd, on))
             @test startswith(m, "ArgumentError: kernels=:fast cannot take term") && occursin("of H₀", m) && occursin("product with 2π is not finite", m)
+            @test occursin("on the children of axes $(mkterms === two ? "1, 2" : "2") of the node", m)
         else
             W = mt_out(mt_build(sys, ch, hd, on), on, ρ, N)
             @test norm(W - exact) <= 1e-13 * s && W == W'
@@ -1024,8 +1025,8 @@ end
     end
     Oh = MT_KF.KronFreeOperator(O.dims, [MT_KF.AxisTerm(3e307, [(a, op) for (a, op, _) in only(O.terms).factors])])
     @test mt_msg(() -> MT_QTExt._check_finite(Oh, "the port of drive 1")) ==
-          "ArgumentError: kernels=:fast cannot take term 1 of the port of drive 1, of coefficient 3.0e307. Its product with 2π is not finite. " *
-          "kernels=:reference takes it"
+          "ArgumentError: kernels=:fast cannot take term 1 of the port of drive 1, the term on the children of axes 2 of the node " *
+          "(their order in node.children), of coefficient 3.0e307. Its product with 2π is not finite. kernels=:reference takes it"
     @test mt_msg(() -> MT_QTExt._check_finite(O, "the port of drive 1")) == "ACCEPTED"
 end
 
@@ -1045,26 +1046,6 @@ end
             @test (mt_rides(F) == [(:fold, [1])]) == hosts && isempty(mt_own(F)) == hosts
             D = reshape(Array(mt_rhs(L, v, 0.3; p=[f])) - Array(mt_rhs(L, v, 0.3; p=[0.0])), N, N)
             @test norm(D - d) <= 1e-12 * norm(d)
-        end
-    end
-end
-
-# ---- the out kernel with no commutator part (hasz = false), as when no term writes Z. It forms the damping and rates
-# of the tables and the residual diagonal on ρr alone, against the dense Lindblad form of the tables with the residual
-# diagonal r as the Hamiltonian, for α, β = 1, 0 and for α, β = 2, 0.5.
-@testset "bare kernels=:fast, the out pass with no commutator part" begin
-    sys, ch, _ = mt_gnode([3, 4]); dims = [3, 4]; N = 12; ρ = mt_herm(N)
-    kw = (; jumps=[1 => mt_randR(3, 1), 2 => mt_randR(4, 2)], dephasing=[2 => mt_randg(4, 3)])
-    Ls = mt_table_ops(dims, kw)
-    for on in MT_DEVICES
-        F = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, kw...)))
-        @test !isempty(F.r) && !isempty(F.tab.rates)
-        exact = mt_lind(Matrix(Diagonal(Array(F.r))), Ls, ρ)
-        W0 = mt_herm(N; seed=3)
-        for (α, β) in ((1.0, 0.0), (2.0, 0.5))
-            W = on(iszero(β) ? fill(NaN + 0im, N, N) : W0); Z = on(fill(NaN + 0im, N, N))
-            MT_KF._bare_fast_out!(W, Z, on(ρ), F.ref.ph, F.r, F.tab, false, true, false, α, β)
-            @test norm(Array(W) - (α .* exact .+ β .* W0)) <= 1e-13 * norm(exact)
         end
     end
 end
@@ -1370,6 +1351,26 @@ end
         @test typeof(F.S1) == typeof(F.S2) == typeof(F.ref.ρr)
         on === CuArray && @test size(F.S2) == (0, 0) && size(F.S1) == (N, N)
         on === Array && @test size(F.S2) == (N, N)
+    end
+end
+
+# ---- the out kernel with no commutator part (hasz = false), as when no term writes Z. It forms the damping and rates
+# of the tables and the residual diagonal on ρr alone, against the dense Lindblad form of the tables with the residual
+# diagonal r as the Hamiltonian, for α, β = 1, 0 and for α, β = 2, 0.5.
+@testset "bare kernels=:fast, the out pass with no commutator part" begin
+    sys, ch, _ = mt_gnode([3, 4]); dims = [3, 4]; N = 12; ρ = mt_herm(N)
+    kw = (; jumps=[1 => mt_randR(3, 1), 2 => mt_randR(4, 2)], dephasing=[2 => mt_randg(4, 3)])
+    Ls = mt_table_ops(dims, kw)
+    for on in MT_DEVICES
+        F = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, kw...)))
+        @test !isempty(F.r) && !isempty(F.tab.rates)
+        exact = mt_lind(Matrix(Diagonal(Array(F.r))), Ls, ρ)
+        W0 = mt_herm(N; seed=3)
+        for (α, β) in ((1.0, 0.0), (2.0, 0.5))
+            W = on(iszero(β) ? fill(NaN + 0im, N, N) : W0); Z = on(fill(NaN + 0im, N, N))
+            MT_KF._bare_fast_out!(W, Z, on(ρ), F.ref.ph, F.r, F.tab, false, true, false, α, β)
+            @test norm(Array(W) - (α .* exact .+ β .* W0)) <= 1e-13 * norm(exact)
+        end
     end
 end
 
