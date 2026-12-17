@@ -1,4 +1,4 @@
-# Stage 1 of approach C: the core `mul!` of a KronFreeOperator inside the bare Liouvillian, piece by piece, against
+# The core `mul!` of a KronFreeOperator inside the bare Liouvillian, piece by piece, against
 # direct BLAS/cuBLAS calls and a prototype fiber kernel, on the operators of a model.
 #   julia --project=test/quantumtoolbox -t 8 bench/master_equation/profile/core.jl --inputs DIR [--model p24|g40|g3x10]
 #         [--devices cpu,gpu]
@@ -16,7 +16,7 @@ function args()
     return o
 end
 
-# ---- a prototype fiber kernel: Y = M along axis k of X, one work item per fiber of length d (Val), the fiber held in
+# ---- a prototype fiber kernel, Y = M along axis k of X, one work item per fiber of length d (Val), the fiber held in
 # registers and M read from global memory (cached). `stride` is the stride of axis k, d its length.
 @kernel function fiber_kernel!(Y, @Const(X), @Const(M), stride::Int, ::Val{d}) where {d}
     t = @index(Global, Linear)
@@ -55,7 +55,7 @@ function fiber2!(Y, Mr, Mi, X, stride, d)
     return Y
 end
 
-# The term data of a KronFreeOperator on `on`: the diagonal and, per kept term, (coeff, [(axis, matrix)]).
+# The term data of a KronFreeOperator on `on`, the diagonal and, per kept term, (coeff, [(axis, matrix)]).
 termdata(H) = (H.diag, [(t.coeff, [(a, data) for (a, op, data) in t.factors]) for t in H.terms])
 
 function run(io, m, dev; budget)

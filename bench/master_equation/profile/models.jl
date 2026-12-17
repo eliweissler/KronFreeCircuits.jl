@@ -1,4 +1,4 @@
-# Models and timing helpers shared by the profiling scripts of approach C (stage 1). Not part of the package.
+# Models and timing helpers shared by the profiling scripts in this folder. Not part of the package.
 #   packet(C, n)        the packet's two GivenSystem children from cz_inputs.jls, as rhs_timing.jl builds it
 #   given_model(ns)     GivenSystem children of sizes ns with seeded random matrices, a coupling per neighbouring
 #                       pair, one drive on child 1, complex Hermitian operators unless real=true
@@ -35,7 +35,7 @@ function packet(C, n::Int)
 end
 
 # ---- GivenSystem children with matrices of our own ----------------------------------------------------------------------
-# Child a: energies 5 + 0.3a GHz per level with a negative anharmonicity, a charge-like Hermitian operator with
+# Child a has energies 5 + 0.3a GHz per level with a negative anharmonicity, a charge-like Hermitian operator with
 # entries falling off away from the diagonal (complex unless real), decay rates downward and pure dephasing.
 function given_model(ns::Vector{Int}; real::Bool=false, seed::Int=20261216, g::Float64=0.02)
     rng = MersenneTwister(seed)
@@ -62,7 +62,7 @@ function given_model(ns::Vector{Int}; real::Bool=false, seed::Int=20261216, g::F
 end
 
 # ---- the noise forms ---------------------------------------------------------------------------------------------------
-# Per child, one decay matrix Σ √R_ls |l⟩⟨s| and one dephasing matrix diag √(2γ): two local operators per child.
+# Per child, one decay matrix Σ √R_ls |l⟩⟨s| and one dephasing matrix diag √(2γ), two local operators per child.
 local_ops(m) = [c => M for (c, (R, γ)) in zip(m.kids, m.tabs) for M in (ComplexF64.(sqrt.(R)), ComplexF64.(Diagonal(sqrt.(2γ))))]
 # Every nonzero entry of the per-child tables as its own local operator.
 function local_equiv(m)

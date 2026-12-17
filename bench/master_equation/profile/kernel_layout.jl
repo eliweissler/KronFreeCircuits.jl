@@ -14,7 +14,7 @@
 #              each route, then −i (Y − Y†) against the exact (ε/N) [H, A], relative to its norm, with the time of
 #              the product at that shape.
 #
-# usage: julia --project=test/quantumtoolbox -t 8 bench/master_equation/profile/kernel_layout.jl
+# usage, julia --project=test/quantumtoolbox -t 8 bench/master_equation/profile/kernel_layout.jl
 #            [--parts groups,prime,blas,accuracy] [--smoke]
 # Lines start with LAYOUT. Times are medians in ms over repeats that fill 0.25 s (at least 5, at most 300), the device
 # synchronized after every call.
@@ -40,7 +40,7 @@ geometry(dims, a, geom) = (N = prod(dims); geom === :row ? (prod(dims[1:a-1]), d
 # the fiber kernel as the package launches it, with the given work group
 function fiber_groups!(Y, X, G, P, n, Q, wg)
     be = KA.get_backend(Y)
-    KF._bare_fiber_kernel!(be)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(1), ComplexF64(0), Val(n); ndrange=(P, n, Q),
+    KF._bare_fiber_kernel!(be)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(1), ComplexF64(0), nothing, Val(n); ndrange=(P, n, Q),
                                workgroupsize=wg)
     return nothing
 end
@@ -75,7 +75,7 @@ function part_groups(smoke)
 end
 
 # A short P without a divisor up to 8 (a prime, or 143 = 11·13), where the rule takes one item along p. Every
-# candidate is printed: one item along p, a ragged group of 8, and the whole of P in a group where it fits.
+# candidate is printed, one item along p, a ragged group of 8, and the whole of P in a group where it fits.
 function part_prime(smoke)
     println("LAYOUT prime, ms. (a, b, c) along (p, j, q), the first is the package's work group")
     shapes = smoke ? [([11, 5], 2, :row)] :

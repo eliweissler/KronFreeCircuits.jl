@@ -1,4 +1,4 @@
-# Stage 1 of approach C: the zero-pi study's general kernel (GeneralModel of general_rhs.jl, read from the study folder,
+# The zero-pi study's general kernel (GeneralModel of general_rhs.jl, read from the study folder,
 # nothing written there) per density, at m = 10 inputs as the study's table and at m = 1 Hermitian input as the bare
 # Liouvillian sees it, so that its milliseconds compare with one call of drive_liouvillian(...; basis=:bare).
 #   julia --project=<study>/cz_error_budget/bare/speed/env -t 8 bench/master_equation/profile/study_m1.jl <study speed dir> [n]

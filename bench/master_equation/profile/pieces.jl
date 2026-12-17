@@ -1,7 +1,7 @@
-# Stage 1 of approach C: the reference bare Liouvillian per piece, host and GPU.
+# The reference bare Liouvillian per piece, host and GPU.
 #   julia --project=test/quantumtoolbox -t 8 bench/master_equation/profile/pieces.jl --inputs DIR [--models m1,m2]
 #         [--devices cpu,gpu] [--budget S] [--gpuprof]
-# Models: p24 (the packet at N = 576, as rhs_timing.jl), g40 (two given children of 40, complex, N = 1600),
+# Models are p24 (the packet at N = 576, as rhs_timing.jl), g40 (two given children of 40, complex, N = 1600),
 # g3x10 (three given children of 10, complex, N = 1000), g12x30 (two given children of 12 and 30, complex, N = 360, unequal sizes).
 # Every figure is the median of the stated number of calls (GPU synchronized after each). A piece is timed alone, so
 # on the GPU each piece carries its own launch and synchronization, and the pieces add up to more than the call.
