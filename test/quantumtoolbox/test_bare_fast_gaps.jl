@@ -1,5 +1,5 @@
 # ---- kernels=:fast of the bare drive_liouvillian, the nine GAP testsets of the adversary of the merged snapshot a45c3dd
-#      (approach-c-merged-adversary.md), adopted with a drive that rides on a term (item 4) added to them. The oracle
+#      (approach-c-merged-adversary.md), adopted with a drive that rides on a term added to them. The oracle
 #      is built here by hand and not from the suite's helpers (prefix mt_), the Lindblad right-hand side
 #      −i[H, ρ] + Σ (L ρ L† − ½{L†L, ρ}) with H and each L made with `kron` (axis 1 fastest) from the children's energies
 #      and matrices, the tables on the 2k-index array of ρ, the interaction frame by rotating with the frame's
@@ -172,7 +172,7 @@ end
 # the answer separate, −i c [S + iεK, R] = −i c [S, R] + c ε [K, R], and the small part is a product of real matrices
 # that a plain complex product forms without cancellation. `:fast` gives the small part to rounding of its own size on
 # both devices at 4, 64 and 65 levels on the first, middle and last axis, as a drive port alone, as a drive port that
-# rides on a coupling term x ⊗ G (item 4), and as a dense collapse operator. So does `:reference` on the host.
+# rides on a coupling term x ⊗ G, and as a dense collapse operator. So does `:reference` on the host.
 # `:reference` on the device does not at 48 levels and more (BREAK 1 of the adversary, at rounding of the size of the
 # terms, pinned at that measure in test_bare_fast.jl), so it is compared here below 48 levels only.
 const MT_GAP1_DRIVE = _SLOW_FAST ? [([3, 4], 2), ([4, 3], 1), ([3, 64], 2), ([64, 3], 1), ([2, 65, 2], 2), ([3, 65], 2), ([2, 64, 2], 2)] :
@@ -351,7 +351,7 @@ end
 # ---- GAP 6. Terms and drives the fast tests do not have: a joint drive (a key of two and of three ports, one of them
 # diagonal), a purely imaginary port in a term and as a drive, and a term with a complex coefficient (i times a real
 # antisymmetric port times a real symmetric one is Hermitian). The drive on the imaginary port rides on its one-factor
-# term (item 4).
+# term.
 @testset "GAP 6: joint drives, an imaginary port, a complex coefficient" begin
     ns = [3, 4, 2]; rng = MersenneTwister(6)
     Kp(n) = (K = randn(rng, n, n); im * (K - K') / 2); Ra = randn(rng, 3, 3); Ra = (Ra - Ra') / 2

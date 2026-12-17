@@ -189,13 +189,12 @@ end
     _check_fast(sys, dr, node, kw; ts=(0.7, 1e5))
 end
 
-# Review minor 1 of the merge. A local M under the threshold is stored real on every route, a diagonal one (whose
-# damping table is then real) and a single entry as much as a dense one. Over the threshold the table stays complex.
+# A diagonal local M under the threshold is stored real, so its damping table is real. Over the threshold the table
+# stays complex. (A single entry gives a real rate table whatever its phase, so it cannot show the rule here.)
 @testset "bare kernels=:fast: a local operator under the threshold is real on every route" begin
     sys, nm, ch = _gnode([3, 4]); node = sys.root.node; dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
     for (M, T) in ((Matrix(Diagonal(ComplexF64[0.3, 0.3 + 1e-40im, 0.2, 0.5])), Float64),
-                   (Matrix(Diagonal(ComplexF64[0.3, 0.3 + 1e-20im, 0.2, 0.5])), ComplexF64),
-                   (_E(4, 1, 3, 0.4 + 1e-40im), Float64))
+                   (Matrix(Diagonal(ComplexF64[0.3, 0.3 + 1e-20im, 0.2, 0.5])), ComplexF64))
         kw = (; c_ops=Any[2 => M])
         _check_fast(sys, dr, node, kw; ts=(0.7,), want=(0, 0, T))
     end
@@ -333,7 +332,7 @@ const _FZ = (p, t) -> complex(0.01 * cos(0.5t), 0.0)                   # a compl
     end
 end
 
-# Item 4 on the object. Drives off before the first update, copies and in-place updates in both orders, a block
+# Riding drives on the object. Drives off before the first update, copies and in-place updates in both orders, a block
 # refused, on both devices in both frames.
 @testset "bare kernels=:fast: riding drives through updates and copies ($frame on $on)" for frame in (:lab, :interaction), on in _DEVICES
     SMO = QuantumToolbox.SciMLOperators
