@@ -197,7 +197,8 @@ const MT_GAP1_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2, 
         for on in MT_DEVICES
             @test err(:fast, on) <= 1e-13
             F = mt_fast(first(drive_liouvillian(sys, mt_drives(ch, hd); basis=:bare, frame=:lab, on, kernels=:fast)))
-            prog = ride ? [F.H0[findfirst(s -> s.kind == 3, F.H0) - 1]] : F.drives[1]           # the step the drive rides on
+            i = ride ? findfirst(s -> !isempty(s.ks), F.H0) : nothing                         # the step the drive rides on,
+            prog = ride ? [F.H0[findlast(s -> s.src == 0, F.H0[1:i])]] : F.drives[1]          # its term's product from ρr
             @test isempty(F.drives[1]) == ride && !isempty(prog) && all(s -> isempty(s.Gr), prog)   # the factor is complex
         end
         @test err(:reference, Array) <= 1e-13

@@ -396,9 +396,9 @@ The tables and the separable diagonal of `H₀` are applied in the pass that for
 In an operator as given (a port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2` times the largest entry of that operator in magnitude are dropped, and the operator is stored real.
 The sum `M†M` it forms is stored real only when its imaginary parts are exactly zero.
 On the device a real factor is applied with real arithmetic, and on the host as a complex matrix with a zero imaginary part.
-A drive whose port is one factor equal to a factor of a term of `H₀` on the same child shares that term's product and adds only a multiple of it.
+A drive whose port is one factor equal to a factor of a term of `H₀` on the same child may share that term's product, its share folded into the term's second product, where that costs no more.
+A term shares the product of one of its factors, the first that a drive asks for.
 Equal means equal entry by entry as stored, after the rule above, so a port and the same port with imaginary parts under the threshold are equal.
-Any other drive takes products of its own.
 A part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is right to rounding of its own size on the host and in the products `:fast` makes itself, and on the device only to rounding of the size of all terms in the reference path (cuTENSOR forms the product in the Gauss form at some shapes), which `:fast` also takes for a `KronFreeOperator` in `c_ops`.
 An operator stored as global bands on raw axes, and a `KronFreeOperator` given in `c_ops`, it applies as `:reference` does.
 The dressed basis refuses `kernels=:fast`.

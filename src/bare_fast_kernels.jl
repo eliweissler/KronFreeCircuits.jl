@@ -18,13 +18,15 @@
 
 # The fiber kernel, one work item per entry (p, j, q) of Y on a 3-d grid, Y and X as their (P, n, Q) views. An item
 # has its indices from the grid, without a division. The fiber X[p, :, q] is shared through the cache by the items of
-# its work group. G may be real (a real factor on complex X). β == 0 does not read Y. X and Y must not alias.
-@kernel function _bare_fiber_kernel!(Y, @Const(X), @Const(G), α, β, ::Val{n}) where {n}
+# its work group. G may be real (a real factor on complex X). The product is by G + σ I, σ of G's element type and
+# usually zero. β == 0 does not read Y. X and Y must not alias.
+@kernel function _bare_fiber_kernel!(Y, @Const(X), @Const(G), α, β, σ, ::Val{n}) where {n}
     p, j, q = @index(Global, NTuple)
     acc = zero(ComplexF64)
     for k in 1:n
         acc = _bare_fma(@inbounds(X[p, k, q]), @inbounds(G[k, j]), acc)
     end
+    iszero(σ) || (acc = _bare_fma(@inbounds(X[p, j, q]), σ, acc))
     @inbounds Y[p, j, q] = iszero(β) ? α * acc : α * acc + β * Y[p, j, q]
 end
 
@@ -45,16 +47,19 @@ end
 # programs' builder and of the products themselves.
 _bare_fibers(A) = !(get_backend(A) isa KernelAbstractions.CPU)
 
-# Y = α X ×mid G + β Y on (P, n, Q). Off the host the fiber kernel at every n, with a real or a complex G. On the host
+# Y = α X ×mid (G + σ I) + β Y on (P, n, Q), σ zero unless given. Off the host the fiber kernel at every n, with a
+# real or a complex G and σ of its element type. On the host σ must be zero (the caller shifts G itself), and
 # BLAS, one gemm when P == 1 (a left product, G^T X) or Q == 1 (a right product, X G), a gemm per q otherwise. The
 # programs hand the host the complex copy of a factor (`s.G`). A real G gives the same result there, more slowly
 # (`mul!` leaves BLAS for it unless both coefficients are real).
-function _bare_mode!(Y::AbstractMatrix, X::AbstractMatrix, G::AbstractMatrix, P::Int, n::Int, Q::Int, α, β)
+function _bare_mode!(Y::AbstractMatrix, X::AbstractMatrix, G::AbstractMatrix, P::Int, n::Int, Q::Int, α, β, σ=zero(eltype(G)))
     if _bare_fibers(Y)
         backend = get_backend(Y)
-        _bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), Val(n);
+        _bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), eltype(G)(σ), Val(n);
                                      ndrange=(P, n, Q), workgroupsize=_bare_fiber_groups(P, n, Q))
         _density_sync(backend)
+    elseif !iszero(σ)
+        throw(ArgumentError("a shift σ is for the fiber kernel only"))
     elseif P == 1
         mul!(reshape(Y, n, Q), transpose(G), reshape(X, n, Q), α, β)
     elseif Q == 1
@@ -72,19 +77,6 @@ end
 # that BLAS takes it as it is.
 _bare_left!(Y::AbstractMatrix, X::AbstractMatrix, Gt::AbstractMatrix, n::Int, Q::Int, α, β) =
     mul!(reshape(Y, n, Q), Gt, reshape(X, n, Q), α, β)
-
-# Y = α X + β Y on N×N arrays, β = 0 or 1, with β = 0 writing Y whatever it held. BLAS on the host, a broadcast off it.
-function _bare_axpy!(Y::AbstractMatrix, X::AbstractMatrix, α, β)
-    if iszero(β)
-        Y .= α .* X
-    elseif _bare_fibers(Y)
-        Y .+= α .* X
-    else
-        LinearAlgebra.BLAS.axpy!(ComplexF64(α), X, Y)
-    end
-    _density_sync(get_backend(Y))
-    return Y
-end
 
 # Y = X† on N×N arrays (X and Y must not alias).
 @kernel function _bare_dagger_kernel!(Y, @Const(X))

@@ -268,17 +268,18 @@ _steps(F) = [s for prog in (F.H0, F.drives...) if prog !== nothing for s in prog
 # Three rates on a long axis. The oracle takes one dense operator per rate, and a full matrix of 128 levels is 16256 of them.
 _few_rates(n) = (R = zeros(n, n); R[1, n] = 0.04; R[n, 1] = 0.01; R[2, 3] = 0.03; R)
 
-# ---- item 4. A drive port that is one factor equal (as stored) to a factor of a term of H0 rides on that term, which
-#      applies the factor first and adds f_k times that product to Z, instead of a product of its own. Every case
-#      against the dense equation and :reference on both devices in both frames, at t = 0 where the sine drives are
-#      zero, with the output Hermitian to the bit (`_check_fast`).
-_ride_steps(F) = [s for s in something(F.H0, []) if s.kind == 3 || !isempty(s.ks)]
+# ---- Riding drives. A drive port that is one factor equal (as stored) to a factor of a term of H0 rides on that
+#      term, which applies the factor first, where that is free. The drive joins the coefficient of a one-factor term
+#      or folds into the second product of a two-factor term as G + γ I. Every case against the dense equation and :reference on both devices in both frames, at t = 0
+#      where the sine drives are zero, with the output Hermitian to the bit (`_check_fast`).
+_ride_steps(F) = [s for s in something(F.H0, []) if !isempty(s.ks)]
+_ride_kinds(F) = sort([s.fold ? :fold : :join for s in _ride_steps(F)])
 _riders(F) = sort!(reduce(vcat, [s.ks for s in _ride_steps(F)]; init=Int[]))
 _own(F) = [k for k in eachindex(F.drives) if F.drives[k] !== nothing && !isempty(F.drives[k])]
 const _FS = (p, t) -> 0.02 * sin(t)                                    # zero at t = 0
 const _FZ = (p, t) -> complex(0.01 * cos(0.5t), 0.0)                   # a complex value, taken as its real part
 
-@testset "bare kernels=:fast: drives that ride on a coupling term (item 4)" begin
+@testset "bare kernels=:fast: drives that ride on a coupling term" begin
     sops(on) = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
     # several drives on one factor, a drive whose factor is in two terms (the first hosts another factor, so the
     # second takes it), a complex port, a complex coefficient, a coefficient zero at t = 0
@@ -290,7 +291,7 @@ const _FZ = (p, t) -> complex(0.01 * cos(0.5t), 0.0)                   # a compl
     _check_fast(sys, dr, sys.root.node, kw; ts=(0.0, 0.7, -2.1))
     for on in _DEVICES
         F = sops(on)
-        @test _riders(F) == 1:5 && isempty(_own(F)) && count(s -> s.kind == 3, F.H0) == 3
+        @test _riders(F) == 1:5 && isempty(_own(F)) && _ride_kinds(F) == [:fold, :fold, :fold]
         @test sort([length(s.ks) for s in _ride_steps(F)]) == [1, 1, 3]
     end
     # three children, the riding factor on the last axis with its partner in the middle, in the middle with a partner
@@ -303,8 +304,8 @@ const _FZ = (p, t) -> complex(0.01 * cos(0.5t), 0.0)                   # a compl
     _check_fast(sys, dr, sys.root.node, kw; ts=(0.0, 0.7))
     for on in _DEVICES
         F = sops(on)
-        @test _riders(F) == 1:5 && isempty(_own(F))
-        @test count(s -> s.kind == 3, F.H0) == 3 && count(s -> s.kind == 1 && !isempty(s.ks), F.H0) == 1
+        @test _riders(F) == [1, 3, 4, 5] && _own(F) == [2]                     # a three-factor term hosts no drive
+        @test _ride_kinds(F) == [:fold, :fold, :join]
     end
     # the general path. A drive whose only term hosts another factor, and a factor in no term, keep their products
     ns = [3, 4]
@@ -357,6 +358,56 @@ end
     SMO.update_coefficients!(L2, v, p, 0.0)                                         # the sine drive is zero
     @test right(mul!(w, L2, v), ρ, Hd(0.0, p), 0.0) && right(mul!(similar(v), Lf.data, v), ρ, Hd(-2.1, q), -2.1)
     @test_throws DimensionMismatch Lf.data(on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), p, 0.7)
+end
+
+# The forms of a ride on the host and the device. A three-factor term with the factor on axis 1 (the host's left
+# product first, no ride), a term of coefficient zero (no ride, nothing to fold into), a partner that is a diagonal
+# port or the identity (folded), and a term with an imaginary coefficient whose real partner would turn complex on the
+# device (folded on the host, no ride on the device). Each against the dense equation and
+# :reference, both frames and devices, then with Z full of NaN at t = 0, where every drive is zero and its fold
+# a zero shift, and with an out-of-place update.
+@testset "bare kernels=:fast: the forms of a ride" begin
+    SMO = QuantumToolbox.SciMLOperators
+    rng = MersenneTwister(45); Ra = randn(rng, 3, 3); Ra = (Ra - Ra') / 2
+    ex1 = Dict{Symbol,Any}(:id => Matrix(1.0I, 3, 3), :ra => Ra)
+    cases = (
+        ("a three-factor term on axis 1", [3, 4, 2], Any[(0.07, [(1, :x), (2, :x), (3, :y)]), (0.03, [(2, :y), (3, :x)])],
+         Any[(1, :x) => _FS], ([], [])),
+        ("a term of coefficient zero", [3, 4], Any[(0.0, [(1, :x), (2, :x)]), (0.03, [(1, :y), (2, :y)])], Any[(2, :x) => _FS],
+         ([], [])),
+        ("a diagonal and an identity partner", [3, 4], Any[(0.05, [(1, :num), (2, :x)]), (0.04, [(1, :id), (2, :y)])],
+         Any[(2, :x) => _FS, (2, :y) => (p, t) -> 0.03 * sin(2t)], ([:fold, :fold], [:fold, :fold])),
+        ("an imaginary coefficient on a real partner", [3, 4], Any[(0.07im, [(1, :ra), (2, :x)]), (0.03, [(1, :y), (2, :y)])],
+         Any[(2, :x) => _FS], ([:fold], [])))
+    for (label, ns, terms, hd, kinds) in cases
+        @testset "$label" begin
+            sys, nm, ch = _gnode_terms(ns, terms; extra=[k == 1 ? ex1 : Dict{Symbol,Any}() for k in eachindex(ns)])
+            node = sys.root.node; N = prod(ns); dr = _drv(nm, hd); kw = (; c_ops=Any[2 => 0.2 * randn(MersenneTwister(46), ComplexF64, 4, 4)])
+            Cs = _fast_cops(sys, node, kw)
+            _check_fast(sys, dr, node, kw; ts=(0.0, 0.7))
+            ρ = _herm(N; seed=7); p = [0.1]
+            for (on, want) in zip(_DEVICES, kinds), frame in (:lab, :interaction)
+                Lf, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...); F = Lf.data.op
+                @test _ride_kinds(F) == want && _riders(F) == (isempty(want) ? Int[] : collect(eachindex(hd))) && isempty(_own(F)) != isempty(want)
+                Ω = frame === :lab ? Float64[] : fr.ω
+                right(w, t) = (H = _dense_bare_H(sys, dr, node, t); norm(Array(w) - vec(_fast_rhs(H, Cs, ρ, Ω, t))) <= _fast_tol(_fast_size(H, Cs, Ω, ρ), Ω, t))
+                v = on(vec(ρ)); _rhs(Lf, v, 0.7)
+                fill!(F.ref.Z, complex(NaN, NaN))                              # stale Z, then every drive zero
+                w0 = _rhs(Lf, v, 0.0)
+                @test all(isfinite, Array(w0)) && right(w0, 0.0)
+                Lu = SMO.update_coefficients(Lf.data, v, p, 0.7)                 # out of place, with its own coefficients
+                @test right(mul!(similar(v), Lu, v), 0.7)
+                @test Array(mul!(similar(v), Lf.data, v)) == Array(w0)          # the original keeps t = 0
+            end
+        end
+    end
+    # nothing rides when H0 is stored as global bands (raw axes), the drives keep the reference's path
+    spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
+    cl = materialize(Node([:phi_1 => ChargeBasis(5), :phi_2 => ChargeBasis(4)]; solver=Dense(), keep=lowest(10)), spec2, θ2)
+    for on in _DEVICES
+        F = first(drive_liouvillian(cl, [_n(1) => F0, _n(2) => _F2]; basis=:bare, on, kernels=:fast)).data.op
+        @test F.H0 === nothing && isempty(_ride_steps(F)) && all(d -> d === nothing || !isempty(d), F.drives)
+    end
 end
 
 # GAP 1, the sizes the suite does not otherwise reach. One child of 1, 2 and 64 levels (the whole node one product),
@@ -1083,7 +1134,7 @@ end
 # both of its multiply-add forms run on a machine without a GPU too (the host products themselves are BLAS)
 function _fiber_host!(Y, X, G, P, n, Q, α, β)
     backend = KronFreeCircuits.KernelAbstractions.CPU()
-    KronFreeCircuits._bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), Val(n);
+    KronFreeCircuits._bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), zero(eltype(G)), Val(n);
                                                   ndrange=(P, n, Q), workgroupsize=KronFreeCircuits._bare_fiber_groups(P, n, Q))
     KronFreeCircuits.KernelAbstractions.synchronize(backend)
     return Y
