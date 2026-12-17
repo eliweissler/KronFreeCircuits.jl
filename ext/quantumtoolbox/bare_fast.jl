@@ -20,9 +20,11 @@
 # as global bands (raw axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators,
 # are applied as in the reference, into the same Z.
 
-# One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
-# buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the term's runtime multiplier.
-const _MODE = 1; const _ADJOINT = 2
+# One step of a program, a mode product src ×mid G into dst (`_MODE`), dst = src† (`_ADJOINT`, an adjoint pass) or
+# dst += src times a coefficient (`_AXPY`). The buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is
+# α·f + Σ_i αs[i]·f_{ks[i]}, f the program's runtime multiplier and f_k the coefficients of the drives that ride on
+# the step (item 4), none for most steps.
+const _MODE = 1; const _ADJOINT = 2; const _AXPY = 3
 const _RHO = 0; const _Z = 1; const _S1 = 2; const _S2 = 3
 struct _Step{MC,MR}
     kind::Int
@@ -35,6 +37,8 @@ struct _Step{MC,MR}
     n::Int
     Q::Int
     α::ComplexF64
+    ks::Vector{Int}             # the drives that ride on the step
+    αs::Vector{ComplexF64}      # their coefficients before f_k
 end
 
 mutable struct BareFast{B<:BareLiouvillian,S,M,V,T}
@@ -55,14 +59,26 @@ _own_coefficients(F::BareFast) = (B = _shallow(F); B.ref = _own_coefficients(F.r
 
 _fast_buffer(F::BareFast, k::Int) = k == _RHO ? F.ref.ρr : k == _Z ? F.ref.Z : k == _S1 ? F.S1 : F.S2
 
+# The part of a step's coefficient that the drives riding on it give, Σ_i αs[i] f_{ks[i]}.
+function _ride_coefficient(F::BareFast, s)
+    c = zero(ComplexF64)
+    for i in eachindex(s.ks)
+        c += s.αs[i] * F.ref.c[s.ks[i]]
+    end
+    return c
+end
+
 # Run a program, f the runtime multiplier of the steps into Z. Returns whether Z still has to be written first.
 function _fast_run!(F::BareFast, prog, f, fresh::Bool)
     for s in prog
         X = _fast_buffer(F, s.src); Y = _fast_buffer(F, s.dst)
         toz = s.dst == _Z
-        α = toz ? s.α * f : s.α
+        α = toz ? (isempty(s.ks) ? s.α * f : s.α * f + _ride_coefficient(F, s)) : s.α
         β = toz && !fresh ? 1.0 : 0.0
-        if s.kind == _ADJOINT
+        if s.kind == _AXPY
+            iszero(α) && continue                          # every drive on it off, Z untouched
+            KronFreeCircuits._bare_axpy!(Y, X, α, β)
+        elseif s.kind == _ADJOINT
             KronFreeCircuits._bare_dagger!(Y, X)
         elseif s.left
             KronFreeCircuits._bare_left!(Y, X, s.G, s.n, s.Q, α, β)
@@ -141,15 +157,21 @@ function _prod(p::_Plan, src, dst, G, geom, α; exact=false)
     Gc = re ? Matrix{ComplexF64}(real.(G)) : Matrix{ComplexF64}(G)
     left = P == 1 && !p.fiber
     return _Step(_MODE, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
-                 adapt(p.on, re ? Matrix{Float64}(real.(G)) : zeros(0, 0)), P, n, Q, ComplexF64(α))
+                 adapt(p.on, re ? Matrix{Float64}(real.(G)) : zeros(0, 0)), P, n, Q, ComplexF64(α), Int[], ComplexF64[])
 end
 _adj(p::_Plan, src, dst) = _Step(_ADJOINT, src, dst, adapt(p.on, zeros(ComplexF64, 0, 0)), false, adapt(p.on, zeros(0, 0)), 0, 0,
-                                 0, ComplexF64(1))
+                                 0, ComplexF64(1), Int[], ComplexF64[])
+_axpy(p::_Plan, src, ks, αs) = _Step(_AXPY, src, _Z, adapt(p.on, zeros(ComplexF64, 0, 0)), false, adapt(p.on, zeros(0, 0)), 0, 0,
+                                     0, zero(ComplexF64), ks, αs)
+_ridden(s::_Step, ks, αs) = _Step(s.kind, s.src, s.dst, s.G, s.left, s.Gr, s.P, s.n, s.Q, s.α, ks, αs)
 _other(k) = k == _S1 ? _S2 : _S1                # the scratch that is not k
 
 # A term κ ⊗_a F_a applied to ρr, added to Z (through Z + Z†, so its adjoint serves as well). `fs` is [(a, F_a)],
-# axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel.
-function _term_steps(p::_Plan, fs, κ; exact=false)
+# axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel. With `first = j`
+# the factor fs[j] is applied first, from ρr, by the same step that a one-factor term of it takes (item 4). The other
+# products commute with it, so only their order changes.
+function _term_steps(p::_Plan, fs, κ; exact=false, first=0)
+    first == 0 || length(fs) == 1 || return _term_steps_first(p, fs, κ, first)
     steps = []
     if p.fiber
         src = _RHO
@@ -180,6 +202,21 @@ function _term_steps(p::_Plan, fs, κ; exact=false)
     return steps
 end
 
+function _term_steps_first(p::_Plan, fs, κ, j)
+    rest = [fs[k] for k in eachindex(fs) if k != j]
+    p.fiber && return _term_steps(p, [fs[j]; rest], κ)
+    fs[j][1] != 1 && return _term_steps(p, fs[1][1] == 1 ? [fs[1]; fs[j]; rest[2:end]] : [fs[j]; rest], κ)
+    # F_j on axis 1 first, (F_1 ⊗ R) ρr = [(F_1 ρr)† (I ⊗ R†)]†, so the column products follow an adjoint pass
+    steps = Any[_prod(p, _RHO, _S1, transpose(fs[j][2]), _rowgeom(p, 1), 1), _adj(p, _S1, _S2)]
+    src = _S2
+    for (k, (a, F)) in enumerate(rest)
+        dst = k == length(rest) ? _Z : _other(src)
+        push!(steps, _prod(p, src, dst, F', _colgeom(p, a), k == length(rest) ? conj(κ) : 1))
+        src = dst
+    end
+    return steps
+end
+
 # ½ M ρr M† for a dense local M on axis a.
 function _local_steps(p::_Plan, a, M)
     if p.fiber
@@ -195,16 +232,58 @@ end
 # The program of −2πi O (H0, or a drive port before its f_k) with the diagonal it leaves to r, or nothing to apply O as
 # the reference does. That is when O is stored as global bands, when its separable diagonal is not exactly real, and
 # for a drive port with a diagonal (a port is a diagonal only on a raw axis, which is stored as bands).
-function _operator_program(p::_Plan, O::KronFreeOperator, drive::Bool)
+# `rides` maps a term i of O to (j, ks, αs), the drives ks that ride on its factor j with their coefficients αs.
+function _operator_program(p::_Plan, O::KronFreeOperator, drive::Bool, rides=Dict{Int,Any}())
     O.bands === nothing || return nothing, nothing
     d = Array(O.diag)
     all(iszero, d) || (!drive && all(z -> iszero(imag(z)), d)) || return nothing, nothing
     steps = []
-    for t in O.terms
+    for (i, t) in enumerate(O.terms)
         fs = [(a, KronFreeCircuits.dense(op)) for (a, op, _) in t.factors]
-        append!(steps, _term_steps(p, fs, -2π * im * t.coeff))
+        if haskey(rides, i)
+            j, ks, αs = rides[i]
+            ts = _term_steps(p, fs, -2π * im * t.coeff; first=j)
+            s1 = ts[1]
+            if s1.dst == _Z                                # a one-factor term, the drives join its coefficient
+                ts[1] = _ridden(s1, ks, αs)
+            else                                           # S = F_j ρr, Z += (Σ α_k f_k) S before S is overwritten
+                insert!(ts, 2, _axpy(p, s1.dst, ks, αs))
+            end
+            append!(steps, ts)
+        else
+            append!(steps, _term_steps(p, fs, -2π * im * t.coeff))
+        end
     end
     return steps, all(iszero, d) ? nothing : 2π .* real.(d)
+end
+
+# Item 4. A drive port that is one factor B on axis a rides on a term of H0 that has a factor on axis a equal to B. The
+# term then applies that factor first, from ρr, and the drive adds f_k α_k times that product to Z instead of a product
+# of its own. Equal is `==` on the matrices as stored, that is after the eps² rule of `_isrealish` has replaced an
+# operator by its real part, so B and B + 1e-40i X are equal and B and B + 1e-20i X are not. Both then give the same
+# step from ρr. A term hosts the drives of one of its factors, several drives on that factor share one step, and a
+# drive takes the first term in the order of H0 that can host it. A drive with no such term keeps its own program.
+# Returns the rides of `_operator_program` and the drives' programs with an empty one for every drive that rides.
+function _drive_rides(p::_Plan, H0::KronFreeOperator, ops, drv)
+    rides = Dict{Int,Any}()
+    stored(F) = (G = Matrix{ComplexF64}(F); _isrealish(G) ? complex.(real.(G)) : G)
+    tf = [[(a, stored(KronFreeCircuits.dense(op))) for (a, op, _) in t.factors] for t in H0.terms]
+    drv = copy(drv)
+    for (k, O) in enumerate(ops)
+        prog = drv[k]
+        (prog === nothing || length(O.terms) != 1 || length(only(O.terms).factors) != 1 || length(prog) != 1) && continue
+        a, op, _ = only(only(O.terms).factors)
+        B = stored(KronFreeCircuits.dense(op))
+        for (i, fs) in enumerate(tf)
+            j = findfirst(f -> f[1] == a && f[2] == B, fs)
+            (j === nothing || (haskey(rides, i) && rides[i][1] != j)) && continue
+            r = get!(rides, i, (j, Int[], ComplexF64[]))
+            push!(r[2], k); push!(r[3], only(prog).α)
+            drv[k] = empty(prog)
+            break
+        end
+    end
+    return rides, drv
 end
 
 # The fast object over the reference `A` on a node of axis sizes `dims`, stored as `on`. Per-axis matrices are made
@@ -254,8 +333,12 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     end
     p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(A.ρr))
     # the commutator
-    H0prog, h0d = _operator_program(p, A.H0, false)
     drv = [first(_operator_program(p, O, true)) for O in A.ops]
+    H0prog, h0d = _operator_program(p, A.H0, false)
+    if H0prog !== nothing                                  # the drives that ride on a term of H0 (item 4)
+        rides, drv = _drive_rides(p, A.H0, A.ops, drv)
+        isempty(rides) || ((H0prog, h0d) = _operator_program(p, A.H0, false, rides))
+    end
     r = zeros(N); hasr = false
     h0d === nothing || (r .+= h0d; hasr = true)
     A.interaction && (r .-= Array(A.Ω); hasr = true)

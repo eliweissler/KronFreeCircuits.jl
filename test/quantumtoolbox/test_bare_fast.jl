@@ -268,6 +268,97 @@ _steps(F) = [s for prog in (F.H0, F.drives...) if prog !== nothing for s in prog
 # Three rates on a long axis. The oracle takes one dense operator per rate, and a full matrix of 128 levels is 16256 of them.
 _few_rates(n) = (R = zeros(n, n); R[1, n] = 0.04; R[n, 1] = 0.01; R[2, 3] = 0.03; R)
 
+# ---- item 4. A drive port that is one factor equal (as stored) to a factor of a term of H0 rides on that term, which
+#      applies the factor first and adds f_k times that product to Z, instead of a product of its own. Every case
+#      against the dense equation and :reference on both devices in both frames, at t = 0 where the sine drives are
+#      zero, with the output Hermitian to the bit (`_check_fast`).
+_ride_steps(F) = [s for s in something(F.H0, []) if s.kind == 3 || !isempty(s.ks)]
+_riders(F) = sort!(reduce(vcat, [s.ks for s in _ride_steps(F)]; init=Int[]))
+_own(F) = [k for k in eachindex(F.drives) if F.drives[k] !== nothing && !isempty(F.drives[k])]
+const _FS = (p, t) -> 0.02 * sin(t)                                    # zero at t = 0
+const _FZ = (p, t) -> complex(0.01 * cos(0.5t), 0.0)                   # a complex value, taken as its real part
+
+@testset "bare kernels=:fast: drives that ride on a coupling term (item 4)" begin
+    sops(on) = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, kw...)).data.op
+    # several drives on one factor, a drive whose factor is in two terms (the first hosts another factor, so the
+    # second takes it), a complex port, a complex coefficient, a coefficient zero at t = 0
+    ns = [3, 4]
+    terms = Any[(0.07, [(1, :x), (2, :x)]), (0.05, [(1, :y), (2, :x)]), (0.03, [(1, :x), (2, :y)])]
+    sys, nm, ch = _gnode_terms(ns, terms)
+    dr = _drv(nm, Any[(2, :x) => F0, (2, :x) => _FS, (2, :x) => _FZ, (1, :y) => _F2, (1, :x) => _F2])
+    kw = (; c_ops=Any[2 => 0.2 * randn(MersenneTwister(41), ComplexF64, 4, 4)], jumps=[1 => _randR(3, 4)])
+    _check_fast(sys, dr, sys.root.node, kw; ts=(0.0, 0.7, -2.1))
+    for on in _DEVICES
+        F = sops(on)
+        @test _riders(F) == 1:5 && isempty(_own(F)) && count(s -> s.kind == 3, F.H0) == 3
+        @test sort([length(s.ks) for s in _ride_steps(F)]) == [1, 1, 3]
+    end
+    # three children, the riding factor on the last axis with its partner in the middle, in the middle with a partner
+    # on axis 1, on axis 1 with a partner on axis 3, and a one-factor term of H0 that takes the drive into its own step
+    ns = [3, 4, 2]
+    terms = Any[(0.02, [(2, :y)]), (0.07, [(1, :x), (2, :x), (3, :y)]), (0.05, [(2, :y), (3, :x)]), (0.04, [(1, :y), (3, :x)])]
+    sys, nm, ch = _gnode_terms(ns, terms)
+    dr = _drv(nm, Any[(3, :x) => F0, (2, :x) => _F2, (1, :y) => _FS, (2, :y) => _FZ, (3, :x) => _F2])
+    kw = (; c_ops=Any[3 => 0.2 * randn(MersenneTwister(42), ComplexF64, 2, 2)])
+    _check_fast(sys, dr, sys.root.node, kw; ts=(0.0, 0.7))
+    for on in _DEVICES
+        F = sops(on)
+        @test _riders(F) == 1:5 && isempty(_own(F))
+        @test count(s -> s.kind == 3, F.H0) == 3 && count(s -> s.kind == 1 && !isempty(s.ks), F.H0) == 1
+    end
+    # the general path. A drive whose only term hosts another factor, and a factor in no term, keep their products
+    ns = [3, 4]
+    sys, nm, ch = _gnode_terms(ns, Any[(0.07, [(1, :x), (2, :x)])])
+    dr = _drv(nm, Any[(2, :x) => F0, (1, :x) => _FS, (2, :y) => _F2])
+    kw = (;)
+    _check_fast(sys, dr, sys.root.node, kw; ts=(0.0, 0.7))
+    for on in _DEVICES
+        F = sops(on)
+        @test _riders(F) == [1] && _own(F) == [2, 3]
+    end
+    # equal as stored. A term on the real S and a drive on S + 1e-40i K (stored real) share a step either way round,
+    # S + 1e-20i K (stored complex) has a product of its own, and so has S + 1e-40i K against a complex term S + 1e-20i K
+    rng = MersenneTwister(43); S = randn(rng, 4, 4); S = (S + S') / 2; K = randn(rng, 4, 4); K = (K - K') / 2
+    ops = Dict{Symbol,Any}(:s => S, :n => S + 1e-40im * K, :c => S + 1e-20im * K)
+    for (tp, dp, rides) in ((:s, :n, true), (:n, :s, true), (:n, :n, true), (:s, :c, false), (:c, :n, false), (:c, :c, true))
+        sys, nm, ch = _gnode_terms([3, 4], Any[(0.07, [(1, :x), (2, tp)])]; extra=[Dict{Symbol,Any}(), ops])
+        dr = _drv(nm, Any[(2, dp) => F0, (1, :y) => _F2])
+        kw = (;)
+        _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,), frames=(:interaction,))
+        for on in _DEVICES
+            F = sops(on)
+            @test (_riders(F) == [1]) == rides && (1 in _own(F)) == !rides
+        end
+    end
+end
+
+# Item 4 on the object. Drives off before the first update, copies and in-place updates in both orders, a block
+# refused, on both devices in both frames.
+@testset "bare kernels=:fast: riding drives through updates and copies ($frame on $on)" for frame in (:lab, :interaction), on in _DEVICES
+    SMO = QuantumToolbox.SciMLOperators
+    sys, nm, ch = _gnode_terms([3, 4], Any[(0.07, [(1, :x), (2, :x)]), (0.05, [(1, :y), (2, :x)])]); node = sys.root.node; N = 12
+    dr = _drv(nm, Any[(2, :x) => (p, t) -> p[1] * cos(p[2] * t), (1, :y) => (p, t) -> p[1] * sin(t), (2, :x) => _F2])
+    kw = (; c_ops=Any[1 => 0.2 * randn(MersenneTwister(44), ComplexF64, 3, 3)])
+    Cs = _fast_cops(sys, node, kw)
+    Lf, fr = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels=:fast, kw...)
+    @test _riders(Lf.data.op) == 1:3
+    Ω = frame === :lab ? Float64[] : fr.ω
+    right(w, ρ, H, t) = norm(Array(w) - vec(_fast_rhs(H, Cs, ρ, Ω, t))) <= _fast_tol(_fast_size(H, Cs, Ω, ρ), Ω, t)
+    Hd(t, p) = _dense_H(sys, dr, node, t, p); Hoff = _dense_bare_H(sys, Pair[], node, 0.0)
+    ρ = _herm(N; seed=7); v = on(vec(ρ)); w = similar(v); p = [0.05, 1.3]; q = [0.2, 0.4]
+    mul!(w, Lf.data, v); W = reshape(Array(w), N, N); @test right(w, ρ, Hoff, 0.0) && W == W'   # drives off
+    L1 = copy(Lf.data)                                                              # copy, then update
+    SMO.update_coefficients!(Lf.data, v, p, 0.7)
+    @test right(mul!(w, Lf.data, v), ρ, Hd(0.7, p), 0.7) && right(mul!(similar(v), L1, v), ρ, Hoff, 0.0)
+    SMO.update_coefficients!(L1, v, q, 3.0)
+    @test right(mul!(w, L1, v), ρ, Hd(3.0, q), 3.0) && right(mul!(similar(v), Lf.data, v), ρ, Hd(0.7, p), 0.7)
+    SMO.update_coefficients!(Lf.data, v, q, -2.1); L2 = copy(Lf.data)               # update, then copy
+    @test right(mul!(w, L2, v), ρ, Hd(-2.1, q), -2.1)
+    SMO.update_coefficients!(L2, v, p, 0.0)                                         # the sine drive is zero
+    @test right(mul!(w, L2, v), ρ, Hd(0.0, p), 0.0) && right(mul!(similar(v), Lf.data, v), ρ, Hd(-2.1, q), -2.1)
+    @test_throws DimensionMismatch Lf.data(on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), p, 0.7)
+end
+
 # GAP 1, the sizes the suite does not otherwise reach. One child of 1, 2 and 64 levels (the whole node one product),
 # a 34-level axis in the middle of five, two children above 32. The other arrangements are in the slow tier.
 function _gap1(ns)

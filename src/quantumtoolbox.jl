@@ -379,6 +379,9 @@ Keywords
   largest entry of that operator in magnitude are dropped, and the operator is stored real. The sum `M†M` it forms is
   stored real only when its imaginary parts are exactly zero. On the device a real factor is applied with real
   arithmetic, about half the work of a complex one, and on the host as a complex matrix with a zero imaginary part.
+  A drive whose port is one factor equal to a factor of a term of `H₀` on the same child shares that term's product
+  and adds only a multiple of it. Equal means equal entry by entry as stored, after the rule above, so a port and the
+  same port with imaginary parts under the threshold are equal. Any other drive takes products of its own.
   An operator stored as global bands, and a `KronFreeOperator` in `c_ops`, it applies as `:reference` does. The
   dressed basis refuses `:fast`.
 

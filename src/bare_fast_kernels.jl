@@ -73,6 +73,19 @@ end
 _bare_left!(Y::AbstractMatrix, X::AbstractMatrix, Gt::AbstractMatrix, n::Int, Q::Int, α, β) =
     mul!(reshape(Y, n, Q), Gt, reshape(X, n, Q), α, β)
 
+# Y = α X + β Y on N×N arrays, β = 0 or 1, with β = 0 writing Y whatever it held. BLAS on the host, a broadcast off it.
+function _bare_axpy!(Y::AbstractMatrix, X::AbstractMatrix, α, β)
+    if iszero(β)
+        Y .= α .* X
+    elseif _bare_fibers(Y)
+        Y .+= α .* X
+    else
+        LinearAlgebra.BLAS.axpy!(ComplexF64(α), X, Y)
+    end
+    _density_sync(get_backend(Y))
+    return Y
+end
+
 # Y = X† on N×N arrays (X and Y must not alias).
 @kernel function _bare_dagger_kernel!(Y, @Const(X))
     i, j = @index(Global, NTuple)
