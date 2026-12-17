@@ -9,7 +9,8 @@
 # - an M with one nonzero entry c at (l, s), l ≠ s, is a jump of rate |c|² from s to l, a table entry like `jumps`,
 # - every other M is dense. It adds ½ M ρr M† to Z with two mode products, and K_a = Σ M†M of the dense operators of
 #   axis a is summed at build. A diagonal K_a joins the damping table (−½ (k_i + k_j)), any other is one product.
-# `jumps` and `dephasing` join the same table, which the out kernel applies.
+# `jumps` and `dephasing` join the same table, which the out kernel applies. The route is chosen on M as given, and
+# every route then takes M as stored, its real part when its imaginary parts are under the threshold of `_isrealish`.
 #
 # Products. The commutator and every local product are mode products of src/bare_fast_kernels.jl, with no call of the
 # core `mul!`. Off the host a term is a chain of fiber products on its row axes, whatever the sizes of its factors. On
@@ -228,7 +229,8 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     dense = Tuple{Int,Matrix{ComplexF64}}[]
     for C in locals
         a = _local_axis(C); M = _local_matrix(C)
-        kind, l, s = _local_kind(M)
+        kind, l, s = _local_kind(M)                        # the route by the exact zeros of M as given
+        _isrealish(M) && (M = complex.(real.(M)))           # M as stored on every route, and K of it
         if kind === :diagonal
             _add_diagonal_damping!(Da(a), diag(M))
         elseif kind === :jump
@@ -236,7 +238,6 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
             Ra(a)[l, s] += r
             Da(a)[s, :] .-= r / 2; Da(a)[:, s] .-= r / 2
         else
-            _isrealish(M) && (M = complex.(real.(M)))           # M as stored, and K of it
             push!(dense, (a, M))
             Ks[a] = Ks[a] === nothing ? M' * M : Ks[a] + M' * M
         end
