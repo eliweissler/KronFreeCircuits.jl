@@ -533,12 +533,14 @@ const MT_RIDE_SHAPES = (("a fold, the factor on axis 2", [3, 4], c -> Any[(c, [(
                         ("a join", [3, 4], c -> Any[(0.0, [(1, :num)]), (c, [(2, :x)])], (2, :x), :join))
 
 # The coefficient of the term that hosts a ride and the value of the riding drive at the ends of the range. A fold
-# applies κ' S ×mid A + τ S with τ = Σ α_k f_k and divides by nothing, so a hosting coefficient from 1e-300 to 1e300,
-# a subnormal one down to 5e-324 (with the drive off and on, on a fresh object too) and drive values whose product with
-# 2π stays finite (f = 1e150 on c = 1e-200, f = 2e307 on c = 0.07, the density scaled to keep the answer finite) give
-# the answer to rounding of the size of the terms wherever :reference does, in every form on both devices.
+# applies κ' S ×mid A + τ S with τ = Σ α_k f_k and divides by nothing. A hosting coefficient from 1e-300 to 1e300 on
+# a partner of size one (0.07 in the default tier, where the drive's share is of the size of the term), a subnormal
+# one down to 5e-324 (with the drive off and on, on a fresh object too) and one drive whose product with 2π stays
+# finite (f = 1e150 on c = 1e-200, f = 2e307 on c = 0.07, the density scaled to keep the answer finite) give the answer
+# to rounding of the size of the terms, in every form on both devices. Several drives, and partners far from size
+# one, are in the testsets of the top of the range further down.
 @testset "bare kernels=:fast, riding drives, the hosting coefficient from 5e-324 to 1e300 and drive values to 2e307" begin
-    for (label, ns, mk, port, form) in MT_RIDE_SHAPES, c in (_SLOW_FAST ? (1e-300, 1e-200, 1e-30, 1e30, 1e200, 1e300) : (1e300,))
+    for (label, ns, mk, port, form) in MT_RIDE_SHAPES, c in (_SLOW_FAST ? (1e-300, 1e-200, 1e-30, 0.07, 1e30, 1e200, 1e300) : (0.07, 1e300))
         terms = mk(c); sys, ch, _ = mt_gnode(ns; terms); hd = Any[port => MT_F0]
         @test mt_check(sys, ch, terms, hd, (;); ts=(0.0, 0.7), frames=_SLOW_FAST ? (:lab, :interaction) : (:lab,))
         for on in MT_DEVICES
@@ -674,9 +676,9 @@ end
     @test all(on -> get(seen, (on, :fold), 0) >= MT_RANDOM_MIN && get(seen, (on, :join), 0) >= MT_RANDOM_MIN, MT_DEVICES)
 end
 
-# The host buffer of a fold between objects. Out-of-place updates of one object share its programs, and with them the
-# buffer that a fold fills on the host. Five of them with different coefficients applied 200 times in a random order
-# give the bits of five objects built alone, and a deep copy has a buffer of its own. With the slow tests also deep
+# The host buffer of a fold between objects. Out-of-place updates of one object, five of them with different
+# coefficients applied 200 times in a random order, give the bits of five objects built alone, and so do updates of a
+# deep copy. With the slow tests also deep
 # copies with eight different (p, t) on eight tasks repeat their serial bits, and mesolve_map over a sweep of
 # parameters gives the bits of the single solves, on both devices.
 @testset "bare kernels=:fast, riding drives, a folded step shared by out-of-place copies" begin
@@ -688,10 +690,8 @@ end
         solo = [Array(mt_rhs(mt_build(sys, ch, hd, on), v, 0.3; p)) for p in ps]
         rng = MersenneTwister(5)
         @test all(k -> Array(mul!(similar(v), Ls[k], v)) == solo[k], rand(rng, 1:5, 200))
-        if on === Array
-            st = only(s for s in mt_fast(L).H0 if s.fold)
-            @test all(X -> any(s -> s.fold && s.Gs === st.Gs, X.op.H0), Ls) && !any(s -> s.fold && s.Gs === st.Gs, deepcopy(L.data).op.H0)
-        end
+        Ld = deepcopy(L.data)                                                  # a deep copy gives the same bits too
+        @test all(k -> Array(mul!(similar(v), SMO.update_coefficients(Ld, v, ps[k], 0.3), v)) == solo[k], rand(rng, 1:5, 20))
     end
     for on in (_SLOW_FAST ? MT_DEVICES : ())
         ns = [3, 33]; terms = Any[(0.07, [(1, :x), (2, :x)]), (0.03, [(1, :y), (2, :y)])]; sys, ch, _ = mt_gnode(ns; terms); N = 99
@@ -816,6 +816,205 @@ end
             F = mt_fast(mt_build(sys, ch, hd, on))
             @test mt_rides(F) == [(:fold, [1, 2])] && mt_own(F) == [3]
             @test isempty(only(s for s in F.H0 if s.fold).Gr) == cplx                       # the device keeps T real
+        end
+    end
+end
+
+# ---- Riding drives at the top of the floating-point range, against the Lindblad right-hand side in BigFloat (exact for
+#      a coefficient near floatmax and a scaled density) and the size of the terms (the Frobenius norm of 2π H times
+#      the norm of ρ). fv = [(axis, port) => value]. `:fast` forms 2π c, and for drives that share a product the sum of
+#      their shares and on the host κ' A + τ I, before they meet the density (the `kernels` docstring). These testsets
+#      pin the answer inside that range, the refusal at build of a coefficient whose product with 2π is not finite,
+#      and the host fold that declines where κ' max|A| is not finite.
+function mt_exact_big(ch, terms, fv, ρ)
+    setprecision(BigFloat, 1024) do
+        CB = Complex{BigFloat}; dims = mt_dims(ch)
+        ax(a, M) = foldl(kron, reverse([b == a ? Matrix{CB}(M) : Matrix{CB}(I, dims[b], dims[b]) for b in eachindex(dims)]))
+        H = sum(ax(a, Diagonal(big.(ch[a].energies))) for a in eachindex(ch))
+        for (c, fs) in terms
+            H += big(c) * prod(ax(a, ch[a].operators[k]) for (a, k) in fs)
+        end
+        for ((a, k), f) in fv
+            H += big(f) * ax(a, ch[a].operators[k])
+        end
+        H *= 2 * big(π); ρb = Matrix{CB}(ρ)
+        return ComplexF64.(-im * (H * ρb - ρb * H)), Float64(norm(H) * norm(ρb))
+    end
+end
+mt_const(fv) = Any[port => ((p, t) -> f) for (port, f) in fv]
+
+# A hosting coefficient whose product with the partner passes floatmax / 2π (c = 1e298 on x ⊗ (1e10 x)). On the host
+# the fold would form κ' A with entries over floatmax, so the drive keeps its own product there, and the device, which
+# applies κ' after the sum, folds. Both are right, with the drive on and off, directly and after the adjoint pass, and
+# so is c = 2.8e297, where the host folds. Then the diagonal of the host's κ' A + τ I with c = 2.8e307 on x ⊗ x. A drive
+# of either sign is right on the device, and on the host wherever the sum stays finite (the sign that cancels, and
+# f = 1e307). The sign that adds is past the documented range on the host and is not asserted there.
+@testset "bare kernels=:fast, riding drives, a hosting coefficient whose product with the partner passes floatmax / 2π" begin
+    _, ch0, _ = mt_gnode([3, 4]; terms=Any[(0.07, [(1, :x), (2, :x)])])
+    extra = [Dict{Symbol,Any}(:xb => 1e10 .* ch0[1].operators[:x]), Dict{Symbol,Any}(:xb => 1e10 .* ch0[2].operators[:x])]
+    N = 12; ρ = 1e-305 .* mt_herm(N)
+    shapes = ((c -> Any[(c, [(1, :x), (2, :xb)])], (1, :x)), (c -> Any[(c, [(1, :xb), (2, :x)])], (2, :x)))
+    for (mkterms, port) in (_SLOW_FAST ? shapes : shapes[1:1]), c in (_SLOW_FAST ? (2.8e297, 1e298) : (1e298,))
+        terms = mkterms(c); sys, ch, _ = mt_gnode([3, 4]; terms, extra)
+        over = 2π * c * maximum(abs, extra[port[1] == 1 ? 2 : 1][:xb]) > floatmax()
+        @test over == (c == 1e298)
+        for fv in (_SLOW_FAST ? (0.0, 0.05) : (0.05,)), on in MT_DEVICES
+            exact, s = mt_exact_big(ch, terms, [port => fv], ρ); hd = mt_const([port => fv])
+            @test norm(mt_out(mt_build(sys, ch, hd, on; kernels=:reference), on, ρ, N) - exact) <= 1e-13 * s
+            Lf = mt_build(sys, ch, hd, on); W = mt_out(Lf, on, ρ, N)
+            @test mt_rides(mt_fast(Lf)) == (over && on === Array ? Tuple{Symbol,Vector{Int}}[] : [(:fold, [1])])
+            @test norm(W - exact) <= 1e-13 * s && W == W'
+            other = (port[1], :y); exact, s = mt_exact_big(ch, terms, [other => fv], ρ)     # the same term without a ride
+            Ln = mt_build(sys, ch, mt_const([other => fv]), on); W = mt_out(Ln, on, ρ, N)
+            @test isempty(mt_rides(mt_fast(Ln))) && norm(W - exact) <= 1e-13 * s && W == W'
+        end
+    end
+    terms = Any[(2.8e307, [(1, :x), (2, :x)])]; sys, ch, _ = mt_gnode([3, 4]; terms); ρ = 1e-306 .* mt_herm(N)
+    @test all(>(0), real.(diag(ch[2].operators[:x]))) && all(<(0), real.(diag(ch[1].operators[:x])))
+    cases = (((1, :x), 2.8e307, true), ((1, :x), -2.8e307, false), ((2, :x), -2.8e307, true), ((2, :x), 2.8e307, false), ((2, :x), 1e307, false))
+    for (port, fv, adds) in (_SLOW_FAST ? cases : cases[[1, 2]]), on in MT_DEVICES
+        exact, s = mt_exact_big(ch, terms, [port => fv], ρ); hd = mt_const([port => fv])
+        @test norm(mt_out(mt_build(sys, ch, hd, on; kernels=:reference), on, ρ, N) - exact) <= 1e-13 * s
+        Lf = mt_build(sys, ch, hd, on); W = mt_out(Lf, on, ρ, N)
+        @test mt_rides(mt_fast(Lf)) == [(:fold, [1])]
+        adds && on === Array && continue                                           # past the documented range on the host
+        @test norm(W - exact) <= 1e-13 * s && W == W'
+    end
+end
+
+# Several riders. The shares are summed before they meet the density, on both devices, in a fold and in a join (where
+# the sum joins the term's coefficient). Inside the documented range the answer is right. One rider of 2.8e307, two
+# of 1.4e307 (their 2π sum still finite), two that cancel exactly (the bits of the drives off), and the same drives on
+# a port that does not ride. Two riders of 1.5e307 each are past it, their 2π sum is not finite.
+@testset "bare kernels=:fast, riding drives, riders whose 2π sum stays finite" begin
+    N = 12; ρ = 1e-305 .* mt_herm(N)
+    shapes = (("fold, axis 2", Any[(0.07, [(1, :x), (2, :x)])], (2, :x), :fold), ("fold, axis 1", Any[(0.07, [(1, :x), (2, :x)])], (1, :x), :fold),
+              ("join", Any[(0.0, [(1, :num)]), (0.07, [(2, :x)])], (2, :x), :join))
+    for (label, terms, port, form) in (_SLOW_FAST ? shapes : shapes[[1, 3]]), on in MT_DEVICES
+        sys, ch, _ = mt_gnode([3, 4]; terms)
+        out(pt, f1, f2; kernels=:fast) = (L = mt_build(sys, ch, mt_const([pt => f1, pt => f2]), on; kernels); (mt_out(L, on, ρ, N), L))
+        for (f1, f2) in (_SLOW_FAST ? ((1.4e307, 1.4e307), (2.8e307, 0.0), (2e307, -2e307)) : ((1.4e307, 1.4e307), (2e307, -2e307)))
+            exact, s = mt_exact_big(ch, terms, [port => f1, port => f2], ρ)
+            s = max(s, 2π * ((abs(f1) + abs(f2)) * 1e-305))                                 # the size of the terms, not of their sum
+            @test norm(first(out(port, f1, f2; kernels=:reference)) - exact) <= 1e-13 * s
+            W, Lf = out(port, f1, f2)
+            @test mt_rides(mt_fast(Lf)) == [(form, [1, 2])] && norm(W - exact) <= 1e-13 * s && W == W'
+            other = (port[1], :y); exact, s2 = mt_exact_big(ch, terms, [other => f1, other => f2], ρ)
+            W, Ln = out(other, f1, f2)                                                      # no ride, one product per drive
+            @test isempty(mt_rides(mt_fast(Ln))) && norm(W - exact) <= 1e-13 * max(s, s2) && W == W'
+        end
+        @test first(out(port, 2e307, -2e307)) == first(out(port, 0.0, 0.0))                 # τ = 0 exactly, the bits of the drives off
+    end
+end
+
+# τ between calls. One object through drive values that take τ to zero and back (the two compiled variants of the
+# device kernel, the plain and the shifted product of the host), through −0.0, subnormal values, 1e300, NaN and ±Inf.
+# Every call gives the bits of a fresh object at that value (nothing of the last call stays in the host buffer or in
+# Z), agrees with :reference, is Hermitian to the bit, and NaN and Inf are not masked. Then two riders that cancel
+# exactly, almost, and with a NaN in one of them. Every form, both frames and devices with the slow tests, a fold and
+# a join in the lab frame by default.
+@testset "bare kernels=:fast, riding drives, one object through τ = 0, −0.0, subnormal, huge, NaN and Inf" begin
+    vals = Any[[0.05], [0.0], [-0.0], [5e-324], [0.0], [1e-300], [-0.05], [NaN], [0.05], [Inf], [0.0], [-Inf], [0.05], [1e300], [1e-18], [0.05]]
+    two = Any[[0.05, -0.05], [0.05, 0.0], [0.05, -0.05 * (1 + 2.0^-40)], [NaN, 0.05], [0.05, 0.05], [0.0, NaN], [0.0, 0.0], [Inf, -Inf], [3.0, -3.0 + 1e-15],
+              [5e-324, -5e-324], [0.05, 0.02]]
+    for (label, ns, mk, port, form) in MT_RIDE_SHAPES[_SLOW_FAST ? (1:5) : [1, 5]], (ports, plist) in (([port], vals), ([port, port], two)), frame in (:lab, :interaction), on in MT_DEVICES
+        _SLOW_FAST || (length(ports) == 1 && frame === :lab) || continue
+        terms = mk(0.07); sys, ch, _ = mt_gnode(ns; terms); N = prod(ns); ρ = mt_herm(N); v = on(vec(ρ))
+        hd = Any[pt => ((p, t) -> p[i]) for (i, pt) in enumerate(ports)]; dr = mt_drives(ch, hd)
+        build(kernels) = drive_liouvillian(sys, dr; basis=:bare, frame, on, kernels)
+        (Lf, fr) = build(:fast); Lr = first(build(:reference)); Ω = frame === :lab ? Float64[] : fr.ω
+        @test mt_rides(mt_fast(Lf)) == [(form, collect(eachindex(ports)))]
+        ok = true; bn = opnorm(Matrix{ComplexF64}(ch[port[1]].operators[port[2]])); h0 = mt_normH(mt_H(ch, terms, Any[], 0.3))
+        for p in plist
+            W = reshape(Array(mt_rhs(Lf, v, 0.3; p)), N, N); Wr = reshape(Array(mt_rhs(Lr, v, 0.3; p)), N, N)
+            ok &= isequal(W, reshape(Array(mt_rhs(first(build(:fast)), v, 0.3; p)), N, N))
+            if all(isfinite, p)
+                s = (h0 + 2π * sum(abs, p) * bn + maximum(abs, Ω; init=0.0)) * norm(ρ)
+                ok &= all(isfinite, W) && W == W' && norm(W - Wr) <= mt_tol(s, Ω, 0.3)
+            else
+                ok &= count(!isfinite, W) == N^2 == count(!isfinite, Wr)
+            end
+        end
+        @test ok
+    end
+end
+
+# A small share next to a term of size one. With f = 1e-6 on a hosting coefficient of 1 the drive's part of the answer,
+# L(f) − L(0) on one object, is its exact part −2πi f [B, ρ] to 1e-8 of its own size (rounding of the size of the
+# terms is 1e-10 of it), in every form on both devices. So a small nonzero τ is never taken as zero. And where the term
+# gives exactly zero on the density (the partner acts on empty levels), the answer is right to rounding of its own size
+# next to a hosting coefficient of 1e12 and of 1e300.
+@testset "bare kernels=:fast, riding drives, a drive of 1e-6 riding on a term of size one keeps its part of the answer" begin
+    f = 1e-6
+    for (label, ns, mk, port, form) in MT_RIDE_SHAPES, on in MT_DEVICES
+        terms = mk(1.0); sys, ch, _ = mt_gnode(ns; terms); N = prod(ns); ρ = mt_herm(N); v = on(vec(ρ))
+        L = mt_build(sys, ch, Any[port => (p, t) -> p[1]], on)
+        @test mt_rides(mt_fast(L)) == [(form, [1])]
+        B = mt_onaxis(mt_dims(ch), port[1], ch[port[1]].operators[port[2]]); d = -2π * im * f * (B * ρ - ρ * B)
+        D = reshape(Array(mt_rhs(L, v, 0.3; p=[f])) - Array(mt_rhs(L, v, 0.3; p=[0.0])), N, N)
+        @test norm(D - d) <= 1e-8 * norm(d)
+    end
+    blk = zeros(4, 4); blk[3, 4] = blk[4, 3] = 1.0
+    ρ = kron(Matrix(Diagonal([0.6, 0.4, 0.0, 0.0])), mt_herm(3)); ρ = (ρ + ρ') / 2
+    for c in (1e12, 1e300), on in MT_DEVICES
+        terms = Any[(c, [(1, :x), (2, :blk)])]; sys, ch, _ = mt_gnode([3, 4]; terms, extra=[Dict{Symbol,Any}(), Dict{Symbol,Any}(:blk => blk)])
+        exact, _ = mt_exact_big(ch, terms, [(1, :x) => f], ρ)
+        L = mt_build(sys, ch, mt_const([(1, :x) => f]), on); W = mt_out(L, on, ρ, 12)
+        @test mt_rides(mt_fast(L)) == [(:fold, [1])] && norm(W - exact) <= 1e-14 * norm(exact) && W == W'
+    end
+end
+
+# The bytes of a call with a ride on the device. A ride passes τ to the fiber kernel as a number or as `nothing` (two
+# compiled variants). A call with a ride allocates no more than a call of the same node without one, with the drive on
+# and off, in every form. The smallest of nine calls.
+@testset "bare kernels=:fast, riding drives, on the device a call with a ride allocates no more than one without" begin
+    if MT_GPU
+        bytes(L, w, v, p) = (D = L.data; D(w, v, v, p, 0.3); minimum((@allocated D(w, v, v, p, 0.3)) for _ in 1:9))
+        for (label, ns, mk, port, form) in MT_RIDE_SHAPES
+            terms = mk(0.07); sys, ch, _ = mt_gnode(ns; terms); v = CuArray(vec(mt_herm(prod(ns)))); w = similar(v)
+            Lf = mt_build(sys, ch, Any[port => (p, t) -> p[1]], CuArray); Ln = mt_build(sys, ch, Any[(port[1], :y) => (p, t) -> p[1]], CuArray)
+            @test mt_rides(mt_fast(Lf)) == [(form, [1])] && isempty(mt_rides(mt_fast(Ln)))
+            on_ = bytes(Lf, w, v, [0.05]); off = bytes(Lf, w, v, [0.0]); base = bytes(Ln, w, v, [0.05]); base0 = bytes(Ln, w, v, [0.0])
+            @test off <= on_ <= base && off <= base0
+        end
+    end
+end
+
+# A term coefficient at and above floatmax / 2π = 2.86e307. :fast stores κ = −2πi c in its programs, so above it the
+# build refuses the node with an ArgumentError that names the term, with a ride, without one and with no drive at
+# all. :reference takes it and is right. Both kernels are right at c = 2.8e307.
+@testset "bare kernels=:fast, a term coefficient at and above floatmax / 2π" begin
+    N = 12; ρ = 1e-306 .* mt_herm(N); two = c -> Any[(c, [(1, :x), (2, :x)])]; one = c -> Any[(0.0, [(1, :num)]), (c, [(2, :x)])]
+    cases = ((two, Any[]), (two, Any[(2, :x) => 0.05]), (two, Any[(2, :y) => 0.05]), (one, Any[(2, :x) => 0.05]))
+    for (mkterms, fv) in (_SLOW_FAST ? cases : cases[[2, 4]]), c in (2.8e307, 3.0e307), on in MT_DEVICES
+        terms = mkterms(c); sys, ch, _ = mt_gnode([3, 4]; terms); exact, s = mt_exact_big(ch, terms, fv, ρ); hd = mt_const(fv)
+        @test norm(mt_out(mt_build(sys, ch, hd, on; kernels=:reference), on, ρ, N) - exact) <= 1e-13 * s
+        if c > floatmax() / 2π
+            m = mt_msg(() -> mt_build(sys, ch, hd, on))
+            @test startswith(m, "ArgumentError: kernels=:fast cannot take term") && occursin("of H₀", m) && occursin("product with 2π is not finite", m)
+        else
+            W = mt_out(mt_build(sys, ch, hd, on), on, ρ, N)
+            @test norm(W - exact) <= 1e-13 * s && W == W'
+        end
+    end
+end
+
+# A hosting coefficient of exactly zero. In an H0 with a complex port the term is kept with its zero coefficient and
+# hosts, 0·(S ×mid G) + τ S, on both devices, directly and after the adjoint pass. In an H0 of real ports alone the
+# term is dropped when the node is built, and the drive keeps its own product. Either way the answer is right against
+# the oracle and :reference, and the drive's part L(f) − L(0) on one object is its exact part to rounding.
+@testset "bare kernels=:fast, riding drives, a hosting coefficient of exactly zero" begin
+    f = 0.05; N = 12; ρ = mt_herm(N)
+    for (terms, port, hosts) in ((Any[(0.0, [(1, :x), (2, :y)])], (1, :x), true), (Any[(0.0, [(1, :y), (2, :x)])], (2, :x), true),
+                                 (Any[(0.0, [(1, :x), (2, :x)]), (0.03, [(1, :y), (2, :y)])], (2, :x), true), (Any[(0.0, [(1, :x), (2, :x)])], (2, :x), false))
+        sys, ch, _ = mt_gnode([3, 4]; terms)
+        @test mt_check(sys, ch, terms, Any[port => MT_F0], (;); ts=(0.0, 0.7))
+        B = mt_onaxis(mt_dims(ch), port[1], ch[port[1]].operators[port[2]]); d = -2π * im * f * (B * ρ - ρ * B)
+        for on in MT_DEVICES
+            L = mt_build(sys, ch, Any[port => (p, t) -> p[1]], on); F = mt_fast(L); v = on(vec(ρ))
+            @test (mt_rides(F) == [(:fold, [1])]) == hosts && isempty(mt_own(F)) == hosts
+            D = reshape(Array(mt_rhs(L, v, 0.3; p=[f])) - Array(mt_rhs(L, v, 0.3; p=[0.0])), N, N)
+            @test norm(D - d) <= 1e-12 * norm(d)
         end
     end
 end
