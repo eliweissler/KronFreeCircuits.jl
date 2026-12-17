@@ -999,6 +999,36 @@ end
     end
 end
 
+# The two other refusals of `_check_finite`. A separable diagonal of H0 whose product with 2π is not finite (an energy
+# of 3e307 on axis 1) is refused by :fast at build and taken by :reference, and 2.8e307 is taken by both. A drive's
+# port reaches the build as one term of coefficient one, the size of the port in its factor, so a port of entries
+# 3e307 is taken by both kernels, and the refusal of a port's term is checked on that operator with its coefficient
+# set to 3e307 by hand.
+@testset "bare kernels=:fast, the diagonal of H0 and a drive port's term whose product with 2π is not finite" begin
+    terms = Any[(0.07, [(1, :x), (2, :x)])]
+    for E in (2.8e307, 3e307), on in MT_DEVICES
+        sys, ch, _ = mt_gnode([3, 4]; terms, energies=[[0.0, 1.0, E], [0.0, 2.0, 3.0, 4.0]])
+        m = mt_msg(() -> mt_build(sys, ch, Any[], on))
+        @test m == (E > floatmax() / 2π ? "ArgumentError: kernels=:fast cannot take the diagonal of H₀. Its product with 2π is not finite. " *
+                                          "kernels=:reference takes it" : "ACCEPTED")
+        @test mt_msg(() -> mt_build(sys, ch, Any[], on; kernels=:reference)) == "ACCEPTED"
+    end
+    _, ch0, _ = mt_gnode([3, 4]; terms)
+    xh = 3e307 .* ch0[2].operators[:x] ./ maximum(abs, ch0[2].operators[:x])
+    sys, ch, _ = mt_gnode([3, 4]; terms, extra=[Dict{Symbol,Any}(), Dict{Symbol,Any}(:xh => xh)])
+    O = port_operator(sys, mt_key(ch, (2, :xh)))
+    @test only(O.terms).coeff == 1.0
+    for on in MT_DEVICES
+        @test mt_msg(() -> mt_build(sys, ch, Any[(2, :xh) => (p, t) -> 0.05], on)) == "ACCEPTED"
+        @test mt_msg(() -> mt_build(sys, ch, Any[(2, :xh) => (p, t) -> 0.05], on; kernels=:reference)) == "ACCEPTED"
+    end
+    Oh = MT_KF.KronFreeOperator(O.dims, [MT_KF.AxisTerm(3e307, [(a, op) for (a, op, _) in only(O.terms).factors])])
+    @test mt_msg(() -> MT_QTExt._check_finite(Oh, "the port of drive 1")) ==
+          "ArgumentError: kernels=:fast cannot take term 1 of the port of drive 1, of coefficient 3.0e307. Its product with 2π is not finite. " *
+          "kernels=:reference takes it"
+    @test mt_msg(() -> MT_QTExt._check_finite(O, "the port of drive 1")) == "ACCEPTED"
+end
+
 # A hosting coefficient of exactly zero. In an H0 with a complex port the term is kept with its zero coefficient and
 # hosts, 0·(S ×mid G) + τ S, on both devices, directly and after the adjoint pass. In an H0 of real ports alone the
 # term is dropped when the node is built, and the drive keeps its own product. Either way the answer is right against
