@@ -388,7 +388,10 @@ Each jump of the dressed table acts on its own and does not, so less of that coh
 
 The bare basis has two sets of kernels, chosen with `kernels`.
 The default `:reference` is the one described above and stays the oracle for the other.
-`kernels=:fast` gives the same equation to rounding and takes every input `:reference` takes.
+`kernels=:fast` gives the same equation to rounding.
+It forms 2π times each coefficient, and for drives that share a product the sum of their coefficients and, on the host, that sum added to the diagonal of the shared factor times its term's coefficient, all before they meet the density.
+These must stay finite, where `:reference` can stay finite for a density small enough.
+A term whose coefficient times 2π is not finite is refused by `:fast` at build with an `ArgumentError`, and no drive shares a host product whose coefficient times its factor is not finite.
 It reads each local operator by the exact zeros of its matrix in double precision.
 A diagonal one, or one with a single nonzero entry off the diagonal, joins the per-child tables, and any other costs two products along its axis, with the `M†M` of all of them summed per axis at build and applied once.
 It applies the Hamiltonian and the local operators factor by factor along their axes, with BLAS on the host and with a kernel of its own on the device, at every size of a factor.

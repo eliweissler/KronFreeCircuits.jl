@@ -256,17 +256,36 @@ end
 # drives add τ = Σ α_k f_k to the term's coefficient, α_k the coefficient of a drive's own step. `:fold` for two
 # factors, where the second step, Z += κ' S ×mid A for the partner A, becomes Z += κ' S ×mid A + τ S. S is the first
 # product (F_j ρr) read directly, or S1† after an adjoint pass, ρr being Hermitian, and then τ = Σ conj(α_k) f_k. Nothing
-# is divided, so every coefficient and every f_k that the reference takes gives a finite share, and the same holds on
-# both devices for a real and a complex A. Three factors or more give `:none`, the drive keeps its own product since
-# any other form costs at least the product it saves. The third value says whether the shares are conjugated.
+# is divided. The shares are summed before they meet the density, and the host forms κ' A + τ I entry by entry, so these
+# must stay finite where the reference, which applies one drive after the other, can stay finite for a small density.
+# A host fold whose κ' max|A| is not finite does not ride, which the build can tell. Three factors or more give `:none`,
+# the drive keeps its own product since any other form costs at least the product it saves. The third value says
+# whether the shares are conjugated.
 function _ride_form(p::_Plan, t, j)
     fs = [(a, KronFreeCircuits.dense(op)) for (a, op, _) in t.factors]
     ts = _term_steps(p, fs, -2π * im * t.coeff; lead=j)
     length(ts) == 1 && return ts, :join, false
     s1 = ts[1]; L = ts[end]
+    p.fiber || isfinite(abs(L.α) * maximum(abs, L.G; init=0.0)) || return ts, :none, false
     length(ts) == 2 && L.src == s1.dst && return ts, :fold, false
     length(ts) == 3 && ts[2].kind == _ADJOINT && ts[2].src == s1.dst && L.src == ts[2].dst && return ts, :fold, true
     return ts, :none, false
+end
+
+# The programs store −2πi c for each term of coefficient c, and 2π times the diagonal of H0. Where that is not finite
+# `:fast` refuses O at build, naming it, since its answer would be NaN. `:reference` forms these products later and
+# takes such an O.
+function _check_finite(O::KronFreeOperator, what)
+    for (i, t) in enumerate(O.terms)
+        isfinite(-2π * im * t.coeff) ||
+            throw(ArgumentError("kernels=:fast cannot take term $i of $what, of coefficient $(t.coeff). Its product with 2π is " *
+                                "not finite. kernels=:reference takes it"))
+    end
+    d = Array(O.diag)
+    all(z -> isfinite(2π * real(z)), d) ||
+        throw(ArgumentError("kernels=:fast cannot take the diagonal of $what. Its product with 2π is not finite. " *
+                            "kernels=:reference takes it"))
+    return nothing
 end
 
 # The program of −2πi O (H0, or a drive port before its f_k) with the diagonal it leaves to r, or nothing to apply O as
@@ -367,6 +386,10 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     end
     p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(A.ρr))
     # the commutator
+    for (k, O) in enumerate(A.ops)
+        _has_program(O, true) && _check_finite(O, "the port of drive $k")
+    end
+    _has_program(A.H0, false) && _check_finite(A.H0, "H₀")
     drv = [first(_operator_program(p, O, true)) for O in A.ops]
     rides = Dict{Int,Any}()                                # the drives that ride on a term of H0
     _has_program(A.H0, false) && ((rides, drv) = _drive_rides(p, A.H0, A.ops, drv))
