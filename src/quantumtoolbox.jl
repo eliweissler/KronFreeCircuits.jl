@@ -369,12 +369,14 @@ Keywords
 - `on = CuArray` (with `using CUDA, cuTENSOR`) keeps `L` on the device, in either basis. Give `ρ0` there too. The
   type is given without element type or dimension. `L` writes complex output and refuses a real output vector.
 - `kernels = :reference` (the default) or `:fast` chooses how a bare `L` is applied. Both give the same equation to
-  rounding. `:fast` forms 2π times each coefficient, and for drives that share a product the sum of their
-  coefficients, with the coefficient of a one-factor term they join, and on the host that sum added to the diagonal of
-  the shared factor times its term's coefficient, all before they meet the density. These must stay finite, where `:reference` can stay finite for a density small
-  enough. A term whose coefficient times 2π is not finite is refused by `:fast` at build with an `ArgumentError`, and
-  no drive shares a host product whose coefficient times its factor is not finite. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a
-  single nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
+  rounding. `:fast` forms 2π times each coefficient. Where drives share the product of a term of `H₀`, it adds their
+  coefficients times their values at `t`, with the coefficient of a one-factor term they join, into one sum, and on
+  the host it forms the term's other factor times the term's coefficient plus that sum on the diagonal, all before
+  they meet the density. These must stay finite, where `:reference` can stay finite for a density small enough. A term
+  of `H₀` or of a drive's port, or the diagonal of `H₀`, whose coefficient times 2π is not finite is refused by
+  `:fast` at build with an `ArgumentError`, and no drive shares a host product whose coefficient times the term's
+  other factor is not finite. `:fast` takes a local operator `child => M` whose matrix is diagonal, or has a single
+  nonzero entry off the diagonal, into the per-child tables, and applies every other local operator with two
   products along its axis, with the `M†M` of each axis summed once at build. Both are decided on the exact zeros of
   `M` after its conversion to double precision. It applies `H(t)` and the local operators factor by factor along
   their axes, with BLAS on the host and with a kernel of its own on the device, at every size of a factor. The
