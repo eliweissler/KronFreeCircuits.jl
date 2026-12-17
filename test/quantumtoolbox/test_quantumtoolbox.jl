@@ -295,6 +295,12 @@ end
 end
 
 const P0 = QuantumToolbox.NullParameters()
+# The bytes one call allocates, as the smallest of nine calls. A single `@allocated` reads a counter of the whole
+# process and now and then catches a few hundred bytes to a few kB that are not the call's (17 in 53240 identical
+# warm calls in the adversary's count), so a bound or an equality on one measurement fails with nothing wrong.
+macro min_allocated(ex)
+    return :(minimum((@allocated $(esc(ex))) for _ in 1:9))
+end
 const F0 = (p, t) -> 0.05 * cos(t)                                         # 0.05 GHz at t = 0
 # H(t) x of a matrix-free QobjEvo, in place, as sesolve applies it
 apply_at(H, x, t) = (w = similar(x); H.data(w, x, x, P0, t); w)
@@ -343,7 +349,7 @@ end
         L(w5, v, v, P0, t, 2.0, -0.5)
         @test w5 ≈ 2 * M * v - 0.5 * w0
         @test L(v, v, P0, t) ≈ M * v                                       # out of place
-        @test (@allocated L(w, v, v, P0, t)) < 256                         # no n×m buffer per call
+        @test (@min_allocated L(w, v, v, P0, t)) < 256                         # no n×m buffer per call
     end
     @test all(isconcretetype, fieldtypes(typeof(L)))
 end

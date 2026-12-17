@@ -388,7 +388,7 @@ end
     more = [k2 => (p, t) -> 0.01, k1 => (p, t) -> 0.01 * t, k2 => (p, t) -> _aw(p)[1] * sin(t), k1 => (p, t) -> 0.02 * cos(3t),
             k2 => (p, t) -> 0.001, k1 => (p, t) -> 0.002, k2 => _FP, k1 => (p, t) -> complex(0.01 * t)]   # the last complex, real valued
     ψ = qt_ket(sys, (2, 1); basis=:bare).data; ρ = vec(test_density(36).data)
-    allocs(F, x, p) = (_SMO.update_coefficients!(F, x, p, 0.7); @allocated _SMO.update_coefficients!(F, x, p, 0.7))
+    allocs(F, x, p) = (_SMO.update_coefficients!(F, x, p, 0.7); @min_allocated _SMO.update_coefficients!(F, x, p, 0.7))
     for extra in ([], more), (make, x) in ((d -> drive_hamiltonian(sys, d; basis=:bare), ψ),
                                             (d -> drive_hamiltonian(sys, d; basis=:bare, frame=:interaction), ψ),
                                             (d -> drive_hamiltonian(sys, d; n=36, frame=:interaction), ψ),

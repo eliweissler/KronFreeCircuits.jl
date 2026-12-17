@@ -362,7 +362,7 @@ end
                      (; c_ops=dense_cops(n; count=10), jumps=R, dephasing=g))) do kw
             F = first(drive_liouvillian(sys, drives; n, frame, kw...)).data
             apply!(F, w, v, 0.7)
-            @allocated apply!(F, w, v, 0.7)
+            @min_allocated apply!(F, w, v, 0.7)
         end
         @test all(<(1024), bytes)                                   # no n×n temporary, with headroom
         @test bytes[3] == bytes[2]                                  # independent of the number of operators

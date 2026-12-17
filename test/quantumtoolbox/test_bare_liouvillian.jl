@@ -71,7 +71,7 @@ end
 _bare_atol(H, ρ, Ω=Float64[]) = 1e-13 * (norm(H) + maximum(abs, Ω; init=0.0)) * norm(ρ)
 _bare_close(a, b, H, ρ, Ω=Float64[]) = norm(Array(a) - Array(b)) <= 1e-12 * norm(b) + _bare_atol(H, ρ, Ω)
 # The allocations of one block apply of O, after a first one
-_alloc_mul(y, O, x) = (mul!(y, O, x); @allocated mul!(y, O, x))
+_alloc_mul(y, O, x) = (mul!(y, O, x); @min_allocated mul!(y, O, x))
 
 # One application at t ≠ 0 against the dense Liouvillian, so that operator error is seen apart from solver error
 @testset "bare drive_liouvillian applied once ($kind)" for (kind, sys) in SYSTEMS
@@ -110,8 +110,8 @@ _alloc_mul(y, O, x) = (mul!(y, O, x); @allocated mul!(y, O, x))
         core += _alloc_mul(similar(x), O, x)
     end
     Ll.data(w, v, v, P0, t); Li.data(w, vI, vI, P0, t)
-    @test (@allocated Ll.data(w, v, v, P0, t)) <= core + 1024
-    @test (@allocated Li.data(w, vI, vI, P0, t)) <= core + 1024
+    @test (@min_allocated Ll.data(w, v, v, P0, t)) <= core + 1024
+    @test (@min_allocated Li.data(w, vI, vI, P0, t)) <= core + 1024
 end
 
 @testset "bare drive_liouvillian on a leaf node ($kind)" for (kind, sys) in SYSTEMS
@@ -621,7 +621,7 @@ end
         core += _alloc_mul(similar(x), O, x)
     end
     L.data(w, ρ, ρ, P0, t)
-    @test (@allocated L.data(w, ρ, ρ, P0, t)) <= core + 1024
+    @test (@min_allocated L.data(w, ρ, ρ, P0, t)) <= core + 1024
 end
 
 @testset "bare c_ops: a KronFreeOperator and a scaled one ($kind)" for (kind, sys) in SYSTEMS
@@ -1211,7 +1211,7 @@ end
         core += _alloc_mul(similar(x), X, x)
     end
     L.data(w, v, v, P0, t)
-    @test (@allocated L.data(w, v, v, P0, t)) <= core + 1024
+    @test (@min_allocated L.data(w, v, v, P0, t)) <= core + 1024
     if kind === :real                                                                  # on 12 × 12 given children, N = 144
         g = materialize(Node([_given(:a, 12, 1), _given(:b, 12, 2)]; solver=Dense(), keep=lowest(144)), [Term(Coefficient(0.1), [_fx(:a), _fx(:b)])], (;))
         size_of(n) = Base.summarysize(first(drive_liouvillian(g, [_gx(:a) => F0]; basis=:bare, c_ops=[(1 + k % 2) => _seeded_cop(12, k + 1) for k in 0:n-1])).data.op)
@@ -1708,7 +1708,7 @@ end
         @test all(f -> size(getfield(A, f)) == size(getfield(A0, f)), fields)        # no buffers of the size of ρ
         @test Base.summarysize(A.cops) <= 16 * 2 * 2 * 6^2 + 4 * 2 * N + 1024             # two tables per axis, the axis indices
         w = similar(v); L.data(w, v, v, P0, t); L0.data(w, v, v, P0, t)
-        @test (@allocated L.data(w, v, v, P0, t)) <= (@allocated L0.data(w, v, v, P0, t)) + 1024
+        @test (@min_allocated L.data(w, v, v, P0, t)) <= (@min_allocated L0.data(w, v, v, P0, t)) + 1024
         @test (@inferred QTExt._apply!(A, w, v, true, false)) === w
         L2 = QuantumToolbox.SciMLOperators.update_coefficients(L.data, v, P0, t)         # the copy shares the tables
         w2 = similar(v); mul!(w2, L2, v)
