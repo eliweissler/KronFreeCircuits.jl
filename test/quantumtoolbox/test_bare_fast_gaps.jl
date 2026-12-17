@@ -1373,4 +1373,57 @@ end
     end
 end
 
+# ---- a local operator whose square is not finite. Its entries are finite and |m|² is not (|m| > sqrt(floatmax) =
+# 1.34e154), so both kernels refuse it at build, as a single entry off the diagonal, as a diagonal entry and as a dense
+# matrix. At 1e150 both take it and are right against the Lindblad form in BigFloat. At 1.3e154 the single and the
+# diagonal entry are taken and right, and the dense matrix, whose M†M sums four squares, is refused.
+@testset "bare, a local operator whose M†M is not finite is refused at build" begin
+    terms = Any[(0.07, [(1, :x), (2, :x)])]; sys, ch, _ = mt_gnode([3, 4]; terms); N = 12; dims = [3, 4]
+    dr = mt_drives(ch, Any[(1, :y) => (p, t) -> 0.05]); ρ0 = mt_herm(N)
+    Dn = randn(MersenneTwister(3), ComplexF64, 4, 4); Dn ./= maximum(abs, Dn)
+    function exact(M, ρ)
+        setprecision(BigFloat, 2048) do
+            CB = Complex{BigFloat}
+            ax(b, X) = foldl(kron, reverse([c == b ? Matrix{CB}(X) : Matrix{CB}(I, dims[c], dims[c]) for c in eachindex(dims)]))
+            H = 2 * big(π) * (Matrix{CB}(mt_H0(ch, terms)) + big(0.05) * ax(1, ch[1].operators[:y]))
+            L = ax(2, M); ρb = Matrix{CB}(ρ)
+            R = -im * (H * ρb - ρb * H) + L * ρb * L' - (L' * L * ρb + ρb * L' * L) / 2
+            return ComplexF64.(R), Float64(norm(L)^2 * norm(ρb) + norm(H) * norm(ρb))
+        end
+    end
+    shapes = (:single => c -> mt_E(4, 1, 3, c), :diagonal => c -> Matrix(Diagonal(ComplexF64[c, 0, 0, 0])), :dense => c -> c .* Dn)
+    for (what, mk) in shapes, c in (1.0e150, 1.3e154, 1.4e154, 1.0e200)
+        M = mk(c); refused = c > 1.3e154 || (what === :dense && c > 1e150)
+        @test refused == !all(isfinite, M' * M)
+        ρ = max(1e8 / c^2, 1e-300) .* ρ0; ρ = (ρ + ρ') / 2
+        refused || (ex = exact(M, ρ))
+        for kern in (:fast, :reference), on in MT_DEVICES
+            build() = first(drive_liouvillian(sys, dr; basis=:bare, frame=:lab, on, kernels=kern, c_ops=Any[2 => M]))
+            if refused
+                @test mt_msg(build) == "ArgumentError: c_ops[1] is a local operator whose square M†M is not finite"
+            else
+                W = mt_out(build(), on, ρ, N); _, s = ex
+                @test norm(W - ex[1]) <= 1e-13 * s
+            end
+        end
+    end
+end
+
+# The sums kernels=:fast forms per child from local operators each finite with a finite square. Two equal dense
+# operators whose M†M is 0.8 floatmax at its largest sum to a square that is not finite, and two equal single entries
+# of |m|² = 0.8 floatmax to a rate that is not finite. kernels=:fast refuses both at build and kernels=:reference,
+# which applies the operators one by one, takes them.
+@testset "bare kernels=:fast, a sum over the local operators of a child that is not finite" begin
+    sys, ch, _ = mt_gnode([3, 4]); dr = mt_drives(ch, Any[(1, :y) => (p, t) -> 0.05])
+    Dn = randn(MersenneTwister(3), ComplexF64, 4, 4); Dn .*= sqrt(0.8 * floatmax() / maximum(abs, Dn' * Dn))
+    E = mt_E(4, 1, 3, sqrt(0.8 * floatmax()))
+    for M in (Dn, E), on in MT_DEVICES
+        @test all(isfinite, M' * M) && !all(isfinite, 2 .* (M' * M))
+        build(kernels) = first(drive_liouvillian(sys, dr; basis=:bare, on, kernels, c_ops=Any[2 => M, 2 => copy(M)]))
+        @test mt_msg(() -> build(:fast)) == "ArgumentError: kernels=:fast cannot take the local operators of c_ops on axis 2. " *
+                                            "The damping, rates or sum of M†M it forms from them is not finite. kernels=:reference takes them"
+        @test mt_msg(() -> build(:reference)) == "ACCEPTED"
+    end
+end
+
 println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])

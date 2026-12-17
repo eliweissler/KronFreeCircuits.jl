@@ -374,6 +374,12 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
         Da(a) .-= (k .+ transpose(k)) ./ 2
         Ks[a] = nothing
     end
+    for a in 1:na                                          # the sums over the local operators of an axis
+        ok = (D[a] === nothing || all(isfinite, D[a])) && (R[a] === nothing || all(isfinite, R[a])) &&
+             (Ks[a] === nothing || all(isfinite, Ks[a]))
+        ok || throw(ArgumentError("kernels=:fast cannot take the local operators of c_ops on axis $a. The damping, rates or " *
+                                  "sum of M†M it forms from them is not finite. kernels=:reference takes them"))
+    end
     for a in 1:na                                          # an axis whose table is exactly zero has none
         D[a] !== nothing && all(iszero, D[a]) && (D[a] = nothing)
         R[a] !== nothing && all(iszero, R[a]) && (R[a] = nothing)

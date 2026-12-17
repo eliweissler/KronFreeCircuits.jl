@@ -305,7 +305,9 @@ function _bare_cop(node::Node, mn::MaterializedNode, c, k::Int, on)
         M = _dressed_cop(c.second, k, mn.dims[a])
         local_op(X) = KronFreeOperator(mn.dims, [KronFreeCircuits.AxisTerm(1.0, [(a, KronFreeCircuits.DenseOp(X))])];
                                        on, hermitian=false)
-        return LocalCollapse(local_op(M), local_op(M' * M))
+        K = M' * M
+        all(isfinite, K) || throw(ArgumentError("c_ops[$k] is a local operator whose square M†M is not finite"))
+        return LocalCollapse(local_op(M), local_op(K))
     elseif c isa KronFreeOperator
         return _operator_collapse(c, 1.0, k, mn, on)
     elseif c isa Tuple && length(c) == 2 && c[1] isa KronFreeOperator && c[2] isa Number
