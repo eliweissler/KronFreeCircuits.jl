@@ -1,5 +1,5 @@
-# ---- kernels=:fast of the bare drive_liouvillian, the nine GAP testsets of the adversary of the merged snapshot a45c3dd
-#      (approach-c-merged-adversary.md), adopted with a drive that rides on a term added to them. The oracle
+# ---- kernels=:fast of the bare drive_liouvillian against an oracle of its own, with a drive that rides on a term of
+#      H0 in most testsets and the riding drives in every form at the end. The oracle
 #      is built here by hand and not from the suite's helpers (prefix mt_), the Lindblad right-hand side
 #      −i[H, ρ] + Σ (L ρ L† − ½{L†L, ρ}) with H and each L made with `kron` (axis 1 fastest) from the children's energies
 #      and matrices, the tables on the 2k-index array of ρ, the interaction frame by rotating with the frame's
@@ -16,7 +16,7 @@ const MT_DEVICES = _DEVICES
 const MT_WORST = Ref(0.0)                                                  # the largest ‖fast − oracle‖ / (size of the terms)
 
 # ---- systems. Given systems as `_gnode` of test_bare_liouvillian.jl, with the terms as data so that the oracle is
-#      written from the same list: terms = [(coefficient, [(axis, port), ...]), ...]
+#      written from the same list, terms = [(coefficient, [(axis, port), ...]), ...]
 mt_seeded(n, seed; s=1.0) = (M = randn(MersenneTwister(1000 + seed), ComplexF64, n, n); s * M / opnorm(M))
 mt_energies(n, seed) = [0.9 * k^1.1 + 0.1 * seed for k in 0:n-1]
 function mt_given(name, n, seed; energies=mt_energies(n, seed), extra=Dict{Symbol,Any}())
@@ -84,7 +84,7 @@ function mt_cops(dims, kw)
     end
     return Ls
 end
-# The tables on the 2k-index array of ρ: for child a the collapse operators √R[l, s] |l⟩⟨s| and √(2 g[l]) |l⟩⟨l|.
+# The tables on the 2k-index array of ρ, for child a the collapse operators √R[l, s] |l⟩⟨s| and √(2 g[l]) |l⟩⟨l|.
 # Returns the function ρ -> Σ (L ρ L† − ½{L†L, ρ}) and the size Σ ‖L‖².
 function mt_tables(dims, kw)
     J = collect(something(get(kw, :jumps, nothing), ())); G = collect(something(get(kw, :dephasing, nothing), ()))
@@ -115,7 +115,7 @@ mt_randR(n, seed; s=0.05) = (R = s .* rand(MersenneTwister(seed), n, n); R[diagi
 mt_randg(n, seed; s=0.03) = s .* rand(MersenneTwister(seed + 100), n)
 mt_lower(n) = diagm(1 => sqrt.(1.0:n-1))
 mt_size(H, Ls, Ω, ρ; tabsize=0.0) = (opnorm(H) + sum(L -> opnorm(L)^2, Ls; init=0.0) + tabsize + maximum(abs, Ω; init=0.0)) * norm(ρ)
-# the same size without a singular value decomposition of a large matrix: ‖H‖₂ of a Hermitian H from its eigenvalues,
+# the same size without a singular value decomposition of a large matrix, ‖H‖₂ of a Hermitian H from its eigenvalues,
 # and ‖M on one axis‖₂ = ‖M‖₂
 mt_normH(H) = maximum(abs, eigvals(Hermitian(H)))
 mt_normsq(kw) = sum(c -> c isa Pair ? opnorm(Matrix{ComplexF64}(Array(c.second)))^2 : c isa Tuple ? abs2(c[2]) * opnorm(mt_dense(c[1]))^2 : opnorm(mt_dense(c))^2,
@@ -124,14 +124,19 @@ mt_normsq(kw) = sum(c -> c isa Pair ? opnorm(Matrix{ComplexF64}(Array(c.second))
 mt_tol(s, Ω, t) = 1e-13 * s + 4eps() * maximum(abs, Ω; init=0.0) * abs(t) * s
 mt_relerr(x, y) = norm(x - y) / norm(y)
 mt_msg(f) = try f(); "ACCEPTED" catch e; String(first(split(sprint(showerror, e), '\n'))) end
-# the steps of the fast object as text: L n a left product, r n and c n a real and a complex factor, † the adjoint pass
+# the steps of the fast object as text, L n a left product, r n and c n a real and a complex factor, † the adjoint pass
 function mt_steps(prog)
     prog === nothing && return "ref"
     return join((s.kind == 2 ? "†" : s.left ? "L$(s.n)" : (isempty(s.Gr) ? "c" : "r") * "$(s.n)" for s in prog), ",")
 end
 mt_fast(L) = L.data.op::MT_QTExt.BareFast
+# the rides of a fast object as (form, the drives) per ridden step in the order of H0, the drives with a program of
+# their own, and an object built from the keys of `hd`
+mt_rides(F) = [(s.fold ? :fold : :join, copy(s.ks)) for s in something(F.H0, []) if !isempty(s.ks)]
+mt_own(F) = [k for k in eachindex(F.drives) if F.drives[k] !== nothing && !isempty(F.drives[k])]
+mt_build(sys, ch, hd, on; kernels=:fast, frame=:lab, kw...) = first(drive_liouvillian(sys, mt_drives(ch, hd); basis=:bare, frame, on, kernels, kw...))
 
-# One node of given systems: :fast against the oracle and :reference in both frames at each t on each device, the
+# One node of given systems, :fast against the oracle and :reference in both frames at each t on each device, the
 # output Hermitian to the bit with zero trace, no local or table collapse operator left to the reference path.
 function mt_check(sys, ch, terms, hd, kw; ts=(0.7, 1e5), ons=MT_DEVICES, ref=true, frames=(:lab, :interaction))
     dims = mt_dims(ch); N = prod(dims); dr = mt_drives(ch, hd)
@@ -168,18 +173,18 @@ function mt_imag_exact(ns, a, Mr, Mi, R)
     return (Lb * R * La' - La * R * Lb') - (X * R + R * X) / 2
 end
 
-# ---- GAP 1. A complex factor with a tiny imaginary or a tiny real part. With ρ = R real symmetric the two parts of
+# ---- A complex factor with a tiny imaginary or a tiny real part. With ρ = R real symmetric the two parts of
 # the answer separate, −i c [S + iεK, R] = −i c [S, R] + c ε [K, R], and the small part is a product of real matrices
 # that a plain complex product forms without cancellation. `:fast` gives the small part to rounding of its own size on
 # both devices at 4, 64 and 65 levels on the first, middle and last axis, as a drive port alone, as a drive port that
 # rides on a coupling term x ⊗ G, and as a dense collapse operator. So does `:reference` on the host.
-# `:reference` on the device does not at 48 levels and more (BREAK 1 of the adversary, at rounding of the size of the
+# `:reference` on the device does not at 48 levels and more (the reference path on the device, at rounding of the size of the
 # terms, pinned at that measure in test_bare_fast.jl), so it is compared here below 48 levels only.
-const MT_GAP1_DRIVE = _SLOW_FAST ? [([3, 4], 2), ([4, 3], 1), ([3, 64], 2), ([64, 3], 1), ([2, 65, 2], 2), ([3, 65], 2), ([2, 64, 2], 2)] :
+const MT_SMALL_DRIVE = _SLOW_FAST ? [([3, 4], 2), ([4, 3], 1), ([3, 64], 2), ([64, 3], 1), ([2, 65, 2], 2), ([3, 65], 2), ([2, 64, 2], 2)] :
                                    [([4, 3], 1), ([2, 64, 2], 2), ([3, 65], 2)]
-const MT_GAP1_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2, 64, 2], 2)] : [([3, 4], 2), ([65, 2], 1)]
-@testset "GAP 1: a complex factor with a tiny imaginary or real part keeps the small part of the answer" begin
-    for (ns, a) in MT_GAP1_DRIVE, kind in (:tinyimag, :tinyreal), ε in (_SLOW_FAST ? (1e-8, 1e-25) : (1e-25,)), ride in (false, true)
+const MT_SMALL_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2, 64, 2], 2)] : [([3, 4], 2), ([65, 2], 1)]
+@testset "bare kernels=:fast, own oracle, a complex factor with a tiny imaginary or real part keeps the small part of the answer" begin
+    for (ns, a) in MT_SMALL_DRIVE, kind in (:tinyimag, :tinyreal), ε in (_SLOW_FAST ? (1e-8, 1e-25) : (1e-25,)), ride in (false, true)
         n = ns[a]; N = prod(ns); rng = MersenneTwister(n + 7); b = a == 1 ? 2 : 1
         S = randn(rng, n, n); S = (S + S') / 2; S ./= maximum(abs, S)
         K = randn(rng, n, n); K = (K - K') / 2; K ./= maximum(abs, K)
@@ -205,7 +210,7 @@ const MT_GAP1_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2, 
         MT_GPU && n < 48 && @test err(:reference, CuArray) <= 1e-13
     end
     # the same through a dense collapse operator A + iεB and εA + iB, the imaginary part of the answer
-    for (ns, a) in MT_GAP1_COP, kind in (:tinyimag, :tinyreal), ε in (_SLOW_FAST ? (1e-8, 1e-25) : (1e-25,))
+    for (ns, a) in MT_SMALL_COP, kind in (:tinyimag, :tinyreal), ε in (_SLOW_FAST ? (1e-8, 1e-25) : (1e-25,))
         n = ns[a]; N = prod(ns); rng = MersenneTwister(n + 17)
         A = randn(rng, n, n); A ./= maximum(abs, A); B = randn(rng, n, n); B ./= maximum(abs, B)
         Mr, Mi = kind === :tinyimag ? (A, ε * B) : (ε * A, B)
@@ -238,17 +243,21 @@ const MT_GAP1_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2, 
     end
 end
 
-# ---- GAP 2. The real-factor rule by route. Every local M passes the eps² rule as given (review M1 of the merge), so
+# ---- The real-factor rule by route. Every local M passes the eps² rule as given, so
 # imaginary parts of 1e-40 on a diagonal M are dropped and its damping table is real, as they are on a dense M, and
 # the object is the one of real(M) to the bit. Imaginary parts of 1e-20 are kept on either route and the imaginary
-# part of the answer is right to rounding of its own size.
-@testset "GAP 2: tiny imaginary parts of a local M by route, kept over the threshold, dropped under it" begin
+# part of the answer is right to rounding of its own size. The storage and the bits are pinned again with a drive that
+# folds into a coupling x ⊗ x. Its commutator is imaginary on a real R, so the small imaginary part is checked without.
+@testset "bare kernels=:fast, own oracle, tiny imaginary parts of a local M by route, kept over the threshold, dropped under it" begin
     for (ns, a) in (([3, 4], 2), ([3, 64], 2)), ε in (1e-20, 1e-40)
         n = ns[a]; N = prod(ns); rng = MersenneTwister(n + 27)
         d = 0.5 .+ rand(rng, n); e = randn(rng, n); R = mt_sym(rng, N)
         sys, ch, terms = mt_gnode(ns; terms=mt_zero_terms(ns), energies=mt_zeroE(ns))
         Md = Matrix(Diagonal(d .+ im .* ε .* e)); Mx = copy(Md); Mx[1, 2] = 1e-3
         out(M, on) = mt_out(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, c_ops=Any[a => M])), on, R, N)
+        rterms = Any[mt_zero_terms(ns)..., (0.07, [(1, :x), (2, :x)])]; rsys, rch, _ = mt_gnode(ns; terms=rterms, energies=mt_zeroE(ns))
+        rbuild(M, on) = mt_build(rsys, rch, Any[(2, :x) => MT_F0], on; c_ops=Any[a => M])
+        rout(M, on) = mt_out(rbuild(M, on), on, R, N)
         for on in MT_DEVICES
             kept = ε > eps()^2 * maximum(abs, Md)
             F = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, c_ops=Any[a => Md])))
@@ -258,6 +267,9 @@ end
             else
                 @test out(Md, on) == out(real(Md), on)
             end
+            Fr = mt_fast(rbuild(Md, on))
+            @test mt_rides(Fr) == [(:fold, [1])] && Fr.ndense == 0 && eltype(Fr.tab.dtab) == (kept ? ComplexF64 : Float64)
+            kept || @test rout(Md, on) == rout(real(Md), on)
             Fx = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, c_ops=Any[a => Mx])))
             @test Fx.ndense == 1 && isempty(first(Fx.noise).Gr) == (ε > eps()^2 * maximum(abs, Mx))
             if ε > eps()^2 * maximum(abs, Mx)
@@ -269,11 +281,12 @@ end
     end
 end
 
-# ---- GAP 3. Where the rule bites (documented, pinned from both sides). c|1⟩⟨1| + iB as a collapse operator on a state
+# ---- Where the rule bites (documented, pinned from both sides). c|1⟩⟨1| + iB as a collapse operator on a state
 # with no weight on level 1. The exact answer is the dissipator of B. While c eps² is under the smallest imaginary
 # entry of B the answer is exact (the suite goes to c = 1e25), once it is over the largest one B is dropped whole and
-# the answer is zero where `:reference` is exact. The boundary depends on the entries of B, not on c alone.
-@testset "GAP 3: one entry far larger than the imaginary parts, both sides of the documented threshold" begin
+# the answer is zero where `:reference` is exact. The boundary depends on the entries of B, not on c alone. Then again
+# with a drive that folds into a coupling x ⊗ x, where the loss leaves the commutator alone.
+@testset "bare kernels=:fast, own oracle, one entry far larger than the imaginary parts, both sides of the documented threshold" begin
     for n in (3, 34), on in MT_DEVICES
         ns = [2, n]; N = 2n; rng = MersenneTwister(77)
         P = mt_onaxis(ns, 2, Diagonal([0.0; ones(n - 1)])); ρ = P * mt_herm(N) * P; ρ = (ρ + ρ') / 2
@@ -284,16 +297,23 @@ end
         cbelow = 0.09 / eps()^2; cabove = 0.31 / eps()^2                                 # 1.8e30 and 6.3e30
         @test mt_relerr(res(cbelow, :fast), exact) <= 1e-13 && mt_relerr(res(cbelow, :reference), exact) <= 1e-13
         @test mt_relerr(res(cabove, :reference), exact) <= 1e-13
-        @test norm(res(cabove, :fast)) <= 1e-13 * norm(exact)                            # the documented loss: B is dropped, the answer is zero
+        @test norm(res(cabove, :fast)) <= 1e-13 * norm(exact)                            # the documented loss, B is dropped, the answer is zero
+        rterms = Any[mt_zero_terms(ns)..., (0.07, [(1, :x), (2, :x)])]; rsys, rch, _ = mt_gnode(ns; terms=rterms, energies=mt_zeroE(ns))
+        hd = Any[(2, :x) => MT_F0]; H = mt_H(rch, rterms, hd, 0.3)
+        comm = mt_lind(H, Matrix{ComplexF64}[], ρ); full = mt_lind(H, [LB], ρ)
+        rres(c, kern) = (M = copy(B); M[1, 1] = c; mt_out(mt_build(rsys, rch, hd, on; kernels=kern, c_ops=Any[2 => M]), on, ρ, N))
+        @test mt_rides(mt_fast(mt_build(rsys, rch, hd, on))) == [(:fold, [1])]
+        @test mt_relerr(rres(cbelow, :fast), full) <= 1e-13 && mt_relerr(rres(cabove, :reference), full) <= 1e-13
+        @test mt_relerr(rres(cabove, :fast), comm) <= 1e-13                              # B dropped, the commutator kept
     end
 end
 
-# ---- GAP 4. Child sizes and arrangements the suite does not reach in either tier: very unequal children, a prime
+# ---- Child sizes and arrangements the suite does not reach in either tier, very unequal children, a prime
 # axis, a one-level child between others, seven children, 127 levels in front. Coherent and with a dense complex and a
 # dense real operator on the largest child, a diagonal one in the middle, dense ones on the first and last child, a
 # rate table and dephasing, three drives, the one on axis 1 riding on the coupling term x ⊗ x. Against the oracle and
 # `:reference`, both frames, both devices. [5, 1, 3] in the default tier.
-@testset "GAP 4: awkward child sizes on both devices" begin
+@testset "bare kernels=:fast, own oracle, awkward child sizes on both devices" begin
     for ns in (_SLOW_FAST ? ([2, 200], [5, 1, 3], [2, 37, 2], [3, 2, 5, 2], [2, 2, 2, 2, 2, 2, 2], [127, 3]) : ([5, 1, 3],))
         sys, ch, terms = mt_gnode(ns); n = length(ns); big = argmax(ns); rng = MersenneTwister(sum(ns)); mid = (n + 1) ÷ 2
         hd = Any[(1, :x) => MT_F0, (n, :y) => MT_F2, (mid, :y) => MT_F3]
@@ -307,27 +327,27 @@ end
     end
 end
 
-# ---- GAP 5. The mode product on the device over the branches of the work-group rule, run and not only counted. The
+# ---- The mode product on the device over the branches of the work-group rule, run and not only counted. The
 # suite's default tier runs three shapes and checks the rule by arithmetic. Here n = 1 to 127 (primes, 31, 33, 64, 65),
 # P = 1, 7, 8, 9, a prime under 256, 256, a prime above it, 1021, and Q = 1 to 1000, a real and a complex factor
-# (a third of the shapes in the default tier).
+# (a third of the shapes in the default tier), and on the device the share τ X of a riding drive, real and complex.
 # One NaN or Inf in X reaches only its own fiber, and X of size 1e-310 or 1e290 gives the dense product.
 function mt_mode_ref(Y0, X, G, P, n, Q, α, β)
     T = reshape(reshape(permutedims(reshape(X, P, n, Q), (1, 3, 2)), P * Q, n) * G, P, Q, n)
     return reshape(α .* permutedims(T, (1, 3, 2)) .+ β .* reshape(Y0, P, n, Q), size(X))
 end
-@testset "GAP 5: the mode product at awkward (P, n, Q) on the device, and non-finite entries" begin
+@testset "bare kernels=:fast, own oracle, the mode product at awkward (P, n, Q) on the device, and non-finite entries" begin
     rng = MersenneTwister(1); worst = 0.0; count_ = 0
     for n in (1, 2, 3, 31, 33, 64, 65, 127), P in (1, 7, 8, 9, 251, 256, 257, 1021), Q in (1, 3, 64, 65, 1000)
         P * n * Q <= 150_000 || continue
         _SLOW_FAST || (n + P + Q) % 3 == 0 || continue
         X = randn(rng, ComplexF64, P * n, Q); Y0 = randn(rng, ComplexF64, P * n, Q)
         for (G, α, β) in ((randn(rng, n, n), 0.3 - 0.7im, 1.0), (randn(rng, ComplexF64, n, n), -0.5, 0.25 - 0.5im))
-            ref = mt_mode_ref(Y0, X, G, P, n, Q, α, β); scale = abs(α) * norm(X) * norm(G) + abs(β) * norm(Y0)
-            for on in MT_DEVICES
-                Y = on(copy(Y0)); MT_KF._bare_mode!(Y, on(X), on === Array ? complex.(G) : on(G), P, n, Q, α, β)
+            for on in MT_DEVICES, τ in (on === Array ? (0.0,) : (0.0, 0.4, 0.3 - 0.2im))
+                ref = mt_mode_ref(Y0, X, G, P, n, Q, α, β) + τ * X; scale = abs(α) * norm(X) * norm(G) + abs(τ) * norm(X) + abs(β) * norm(Y0)
+                Y = on(copy(Y0)); MT_KF._bare_mode!(Y, on(X), on === Array ? complex.(G) : on(G), P, n, Q, α, β, τ)
                 e = norm(Array(Y) - ref) / scale; worst = max(worst, e); count_ += 1
-                e <= 1e-13 || @test (P, n, Q, eltype(G), on) === nothing            # names the failing case
+                e <= 1e-13 || @test (P, n, Q, eltype(G), on, τ) === nothing         # names the failing case
             end
         end
     end
@@ -348,11 +368,11 @@ end
     end
 end
 
-# ---- GAP 6. Terms and drives the fast tests do not have: a joint drive (a key of two and of three ports, one of them
+# ---- Terms and drives the fast tests do not have, a joint drive (a key of two and of three ports, one of them
 # diagonal), a purely imaginary port in a term and as a drive, and a term with a complex coefficient (i times a real
 # antisymmetric port times a real symmetric one is Hermitian). The drive on the imaginary port rides on its one-factor
 # term.
-@testset "GAP 6: joint drives, an imaginary port, a complex coefficient" begin
+@testset "bare kernels=:fast, own oracle, joint drives, an imaginary port, a complex coefficient" begin
     ns = [3, 4, 2]; rng = MersenneTwister(6)
     Kp(n) = (K = randn(rng, n, n); im * (K - K') / 2); Ra = randn(rng, 3, 3); Ra = (Ra - Ra') / 2
     extra = [Dict{Symbol,Any}(:k => Kp(3)), Dict{Symbol,Any}(:k => Kp(4)), Dict{Symbol,Any}(:k => Kp(2))]
@@ -379,8 +399,8 @@ end
     end
 end
 
-# ---- GAP 7. State between calls. Objects of the same and of different dims, on the host and on the device, :fast and
-# :reference, applied in a random order with different (p, t): every application gives the bits of its first. The
+# ---- State between calls. Objects of the same and of different dims, on the host and on the device, :fast and
+# :reference, applied in a random order with different (p, t), and every application gives the bits of its first. The
 # suite applies one object at a time (copies of one object apart). A host object used right after a device object of
 # the same dims is in the list. Then four distinct objects, and four deep copies of one, applied from four tasks. The
 # drive x on axis 1 rides on the term x ⊗ x wherever there are two children. Fewer objects and calls in the default tier.
@@ -389,7 +409,7 @@ mt_noisy(ns, rng) = (n = length(ns); (; c_ops=Any[n => 0.2 * randn(rng, ComplexF
                                       jumps=[n => mt_few_rates(ns[n])], dephasing=[1 => mt_randg(ns[1], 3)]))
 mt_pdrv(n) = Any[(1, :x) => (p, t) -> p[1] * cos(p[2] * t), (n, :y) => (p, t) -> p[1] * 0.4 * sin(t) + 0.01]
 mt_call(L, v, t, p) = (w = similar(v); L.data(w, v, v, p, t); Array(w))
-@testset "GAP 7: objects interleaved on both devices, and on tasks, repeat their bits" begin
+@testset "bare kernels=:fast, own oracle, objects interleaved on both devices, and on tasks, repeat their bits" begin
     rng = MersenneTwister(1); objs = Any[]
     specs = Any[([3, 4], Array, :lab, :fast), ([3, 4], CuArray, :interaction, :fast), ([4, 3], Array, :interaction, :fast), ([3, 33], CuArray, :interaction, :fast),
                 ([3, 33], Array, :lab, :fast), ([3, 4], Array, :interaction, :reference), ([3, 4], CuArray, :lab, :fast), ([12], CuArray, :interaction, :fast),
@@ -440,10 +460,10 @@ mt_call(L, v, t, p) = (w = similar(v); L.data(w, v, v, p, t); Array(w))
     end
 end
 
-# ---- GAP 8. Densities far from size one. The equation is linear, so the result for c ρ is c times the result for ρ
+# ---- Densities far from size one. The equation is linear, so the result for c ρ is c times the result for ρ
 # (to rounding) for c from 1e-300 to 1e290, Hermitian to the bit. A NaN or an Inf in ρ shows in the output of both
 # kernels on both devices (it is not masked), and the object gives the bits of before on the next clean input.
-@testset "GAP 8: tiny, huge and non-finite densities" begin
+@testset "bare kernels=:fast, own oracle, tiny, huge and non-finite densities" begin
     for ns in (_SLOW_FAST ? ([3, 4, 2], [3, 33]) : ([3, 4, 2],)), frame in (:lab, :interaction), on in MT_DEVICES
         sys, ch, terms = mt_gnode(ns); N = prod(ns); n = length(ns); ρ = mt_herm(N)
         L = first(drive_liouvillian(sys, mt_drives(ch, Any[(1, :x) => MT_F0, (n, :y) => MT_F2]); basis=:bare, frame, on, kernels=:fast, mt_noisy(ns, MersenneTwister(3))...))
@@ -460,10 +480,10 @@ end
     end
 end
 
-# ---- GAP 9. A solve from start to end in the default tier against a Liouvillian written here as one dense matrix per
+# ---- A solve from start to end in the default tier against a Liouvillian written here as one dense matrix per
 # coefficient (spre, spost and the dissipators by `kron`, nothing of the package), coherent and with every kind of
 # noise, both frames, both devices, :fast and :reference. The suite has such a solve for :fast in the slow tier only
-# (the default tier compares :fast with :reference over one short interval). Pinned: the lab state against the dense
+# (the default tier compares :fast with :reference over one short interval). Pinned are the lab state against the dense
 # solve, the solver's states Hermitian to the bit for :fast, the trace. The drive x on axis 1 rides on x ⊗ x. In the
 # default tier the noisy [3, 4] with :fast, and :reference on the host.
 mt_spre(A) = kron(Matrix{ComplexF64}(I, size(A)...), A)
@@ -472,7 +492,7 @@ mt_superH(H) = -im * (mt_spre(H) - mt_spost(H))
 mt_superD(L) = kron(conj(L), L) - (mt_spre(L' * L) + mt_spost(L' * L)) / 2
 mt_sop(S, N) = Qobj(sparse(S); type=SuperOperator(), dims=MT_QTExt._liouville_dims(N))
 mt_tight(L, ρ0, tl; kw...) = mesolve(L, ρ0, tl; reltol=1e-11, abstol=1e-13, progress_bar=Val(false), kw...)
-@testset "GAP 9: mesolve against a dense Liouvillian built here" begin
+@testset "bare kernels=:fast, own oracle, mesolve against a dense Liouvillian built here" begin
     for ns in ([3, 4], [2, 3, 2]), noise in (false, true)
         _SLOW_FAST || (ns == [3, 4] && noise) || continue
         sys, ch, terms = mt_gnode(ns); N = prod(ns); n = length(ns); rng = MersenneTwister(N)
@@ -504,12 +524,8 @@ mt_tight(L, ρ0, tl; kw...) = mesolve(L, ρ0, tl; reltol=1e-11, abstol=1e-13, pr
         end
     end
 end
-# ---- Riding drives against the oracle of this file. The rides of a fast object as (form, the drives) per ridden step
-#      in the order of H0, the drives with a program of their own, and the shapes of a ride for a coefficient c of the
-#      hosting term (the terms, the riding drive and its form).
-mt_rides(F) = [(s.fold ? :fold : :join, copy(s.ks)) for s in something(F.H0, []) if !isempty(s.ks)]
-mt_own(F) = [k for k in eachindex(F.drives) if F.drives[k] !== nothing && !isempty(F.drives[k])]
-mt_build(sys, ch, hd, on; kernels=:fast, frame=:lab, kw...) = first(drive_liouvillian(sys, mt_drives(ch, hd); basis=:bare, frame, on, kernels, kw...))
+# ---- Riding drives against the oracle of this file. The shapes of a ride for a coefficient c of the hosting term
+#      (the terms, the riding drive and its form).
 const MT_RIDE_SHAPES = (("a fold, the factor on axis 2", [3, 4], c -> Any[(c, [(1, :x), (2, :x)])], (2, :x), :fold),
                         ("a fold, the factor on axis 1", [3, 4], c -> Any[(c, [(1, :x), (2, :x)])], (1, :x), :fold),
                         ("a fold on axes 2 and 3", [2, 3, 4], c -> Any[(0.0, [(1, :num)]), (c, [(2, :x), (3, :x)])], (3, :x), :fold),
@@ -804,4 +820,4 @@ end
     end
 end
 
-println("kernels=:fast, the adopted GAP testsets, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])
+println("kernels=:fast against the oracle of test_bare_fast_gaps.jl, the largest ‖fast − oracle‖ / (size of the terms) in mt_check: ", MT_WORST[])

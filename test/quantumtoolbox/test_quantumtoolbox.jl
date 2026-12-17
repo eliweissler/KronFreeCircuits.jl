@@ -309,7 +309,7 @@ end
 const P0 = QuantumToolbox.NullParameters()
 # The bytes one call allocates, as the smallest of nine calls. A single `@allocated` reads a counter of the whole
 # process and now and then catches a few hundred bytes to a few kB that are not the call's (17 in 53240 identical
-# warm calls in the adversary's count), so a bound or an equality on one measurement fails with nothing wrong.
+# warm calls of one count), so a bound or an equality on one measurement fails with nothing wrong.
 macro min_allocated(ex)
     return :(minimum((@allocated $(esc(ex))) for _ in 1:9))
 end

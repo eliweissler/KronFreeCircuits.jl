@@ -343,7 +343,7 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     for C in locals
         a = _local_axis(C); M = _local_matrix(C)
         kind, l, s = _local_kind(M)                        # the route by the exact zeros of M as given
-        _isrealish(M) && (M = complex.(real.(M)))           # M as stored on every route, and K of it
+        M = _stored(M)                                     # M as stored on every route, and K of it
         if kind === :diagonal
             _add_diagonal_damping!(Da(a), diag(M))
         elseif kind === :jump

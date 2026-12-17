@@ -240,8 +240,8 @@ end
     _check_fast(sys, dr, node, kw; ts=(0.7, 1e5), want=(0, 0, ComplexF64))
 end
 
-# ---- the adversary's cases for items 2 and 3 (approach-c items 2 and 3 fix round). The first part runs in the default
-#      tier, the rest behind KRONFREE_SLOW_TESTS=1 further down.
+# ---- Sizes, shapes, values and inputs at the edges. The first part runs in the default tier, the rest behind
+#      KRONFREE_SLOW_TESTS=1 further down.
 
 # A node of given children with terms [(coefficient, [(axis, port), ...]), ...] and extra ports per child. The suite's
 # `_gnode` has its terms fixed. `_adv_terms` are its terms, with a term on the single child of a one-child node.
@@ -363,8 +363,8 @@ end
 # product first, no ride), a term of coefficient zero (folded, the drive's share alone), a partner that is a diagonal
 # port or the identity (folded), and a term with an imaginary coefficient on a real partner (folded on both devices,
 # the device keeps the partner real and adds the complex share). Each against the dense equation and
-# :reference, both frames and devices, then with Z full of NaN at t = 0, where every drive is zero and its fold
-# a zero shift, and with an out-of-place update.
+# :reference, both frames and devices, then with Z full of NaN before the first apply and again
+# before one at t = 0, where every drive is zero, and with an out-of-place update.
 @testset "bare kernels=:fast: the forms of a ride" begin
     SMO = QuantumToolbox.SciMLOperators
     rng = MersenneTwister(45); Ra = randn(rng, 3, 3); Ra = (Ra - Ra') / 2
@@ -390,8 +390,10 @@ end
                 @test _ride_kinds(F) == want && _riders(F) == (isempty(want) ? Int[] : collect(eachindex(hd))) && isempty(_own(F)) != isempty(want)
                 Ω = frame === :lab ? Float64[] : fr.ω
                 right(w, t) = (H = _dense_bare_H(sys, dr, node, t); norm(Array(w) - vec(_fast_rhs(H, Cs, ρ, Ω, t))) <= _fast_tol(_fast_size(H, Cs, Ω, ρ), Ω, t))
-                v = on(vec(ρ)); _rhs(Lf, v, 0.7)
-                fill!(F.ref.Z, complex(NaN, NaN))                              # stale Z, then every drive zero
+                v = on(vec(ρ))
+                fill!(F.ref.Z, complex(NaN, NaN))                              # Z full of NaN before the first apply
+                @test right(_rhs(Lf, v, 0.7), 0.7)
+                fill!(F.ref.Z, complex(NaN, NaN))                              # and again, then every drive zero
                 w0 = _rhs(Lf, v, 0.0)
                 @test all(isfinite, Array(w0)) && right(w0, 0.0)
                 Lu = SMO.update_coefficients(Lf.data, v, p, 0.7)                 # out of place, with its own coefficients
@@ -444,7 +446,7 @@ end
     end
 end
 
-# GAP 1, the sizes the suite does not otherwise reach. One child of 1, 2 and 64 levels (the whole node one product),
+# the sizes the suite does not otherwise reach. One child of 1, 2 and 64 levels (the whole node one product),
 # a 34-level axis in the middle of five, two children above 32. The other arrangements are in the slow tier.
 function _gap1(ns)
     sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); n = length(ns); big = argmax(ns); rng = MersenneTwister(sum(ns))
@@ -456,14 +458,14 @@ function _gap1(ns)
     prod(ns) <= 100 && _check_fast(sys, dr, sys.root.node, (;); ts=(0.7,))
     _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,))
 end
-@testset "bare kernels=:fast: child sizes and arrangements (GAP 1)" begin
+@testset "bare kernels=:fast: child sizes and arrangements" begin
     for ns in ([1], [2], [64], [2, 2, 34, 2, 2], [33, 34])
         _gap1(ns)
     end
 end
 
-# GAP 2, terms of one to five factors, a drive on every child, two drives on one port and a diagonal port as a drive
-@testset "bare kernels=:fast: terms of one to five factors and many drives (GAP 2)" begin
+# terms of one to five factors, a drive on every child, two drives on one port and a diagonal port as a drive
+@testset "bare kernels=:fast: terms of one to five factors and many drives" begin
     ns = [4, 3, 2, 3, 2]; n = length(ns); rng = MersenneTwister(sum(ns))
     terms = _adv_terms(ns)
     push!(terms, (0.021, [(n, :y)]), (0.013, [(1, :num)]), (0.017, [(1, :y), (2, :x), (n, :y)]), (0.019, [(2, :y), (3, :y)]),
@@ -476,10 +478,10 @@ end
     _check_fast(sys, _drv(nm, hd), sys.root.node, kw; ts=(0.7,))
 end
 
-# GAP 3. A port of a child (in a coupling term with a real and a complex partner, alone, and as a drive) at 4 and at
+# A port of a child (in a coupling term with a real and a complex partner, alone, and as a drive) at 4 and at
 # 34 levels is stored real when its imaginary parts are at most eps² times its largest entry. Imaginary parts of 1e-33
 # beside entries of order one (the charge operators of the CZ packet) are dropped, 1e-20 are kept.
-@testset "bare kernels=:fast: real ports at the threshold, 4 and 34 levels (GAP 3)" begin
+@testset "bare kernels=:fast: real ports at the threshold, 4 and 34 levels" begin
     th = eps(Float64)^2
     for n in (4, 34)
         rng = MersenneTwister(900 + n); S = randn(rng, n, n); S = (S + S') / 2; S ./= maximum(abs, S)
@@ -500,11 +502,11 @@ end
     end
 end
 
-# The adversary's BREAK 1. A threshold of eps² on K = M†M dropped the imaginary parts of K for a collapse operator
+# A threshold of eps² on K = M†M dropped the imaginary parts of K for a collapse operator
 # M = c|1⟩⟨1| + B with c ≥ 3e15. K is now real only when exactly real. With H = 0 and a state with no weight on level 1
 # the exact answer is that of B alone, of size one, and so for a port c|1⟩⟨1| + iK'. 3 and 34 levels, c = 1e16 and
 # 1e25, both devices. From c ≈ 1e31 the imaginary parts fall under the threshold on M itself, as documented.
-@testset "bare kernels=:fast: imaginary parts beside a much larger entry are kept (BREAK 1)" begin
+@testset "bare kernels=:fast: imaginary parts beside a much larger entry are kept" begin
     for n in (3, 34), c in (1e16, 1e25), on in _DEVICES
         sys, nm, ch = _gnode_terms([2, n], _zero_terms([2, n]); energies=[zeros(2), zeros(n)])
         dims = [2, n]; N = 2n; P = _on_axis(dims, 2, Diagonal([0.0; ones(n - 1)]))
@@ -527,11 +529,11 @@ end
     end
 end
 
-# GAP 4, energies at the extremes in the fused out pass. No dispersion, gaps of 200 GHz, an offset of 1e6 GHz, gaps of
+# energies at the extremes in the fused out pass. No dispersion, gaps of 200 GHz, an offset of 1e6 GHz, gaps of
 # 1e-9 GHz, a negative large time, and H = 0, which must give exactly zero in both kernels. With the offset both kernels
 # form H0 − E₀ from energies of 1e6 and differ from the dense oracle by a few eps of those (2e-11 of the size of H,
-# the same at every t), so the size of the terms counts the energies as given, as the adversary's oracle did.
-@testset "bare kernels=:fast: energies at the extremes (GAP 4)" begin
+# the same at every t), so the size of the terms counts the energies as given, as an oracle built by hand does.
+@testset "bare kernels=:fast: energies at the extremes" begin
     rng = MersenneTwister(404)
     noise = (; c_ops=Any[1 => 0.3 * randn(rng, ComplexF64, 3, 3), 2 => _E(4, 1, 3, 0.4 - 0.2im), 2 => Matrix(Diagonal(randn(rng, ComplexF64, 4))),
                          3 => _E(2, 1, 2, 0.35im)], jumps=[2 => _randR(4, 2)], dephasing=[1 => [0.01, 0.0, 0.02]])
@@ -550,10 +552,10 @@ end
     end
 end
 
-# GAP 7, one object across calls. Each drive on, off and on again, so the scratch of the terms is written or left from
+# one object across calls. Each drive on, off and on again, so the scratch of the terms is written or left from
 # call to call, with H0 coupled or not, beside nothing, a table, or a KronFreeOperator and a local operator. Then the
 # copies, the out-of-place update and two objects in turn on a node with a 34-level child. The node [3, 4] is slow.
-@testset "bare kernels=:fast: one object across calls (GAP 7)" begin
+@testset "bare kernels=:fast: one object across calls" begin
     f1 = (p, t) -> t < 1 ? 0.05 : 0.0; f2 = (p, t) -> t > 2 ? 0.04 : 0.0
     for ns in (_SLOW_FAST ? ([3, 4], [3, 34]) : ([3, 34],)), terms in (_adv_terms(ns), Any[(0.01, [(1, :num)]), (0.0, [(2, :num)])])
         sys, nm, ch = _gnode_terms(ns, terms); node = sys.root.node; N = prod(ns); dr = _drv(nm, Any[(1, :x) => f1, (2, :y) => f2])
@@ -598,10 +600,10 @@ end
     end
 end
 
-# GAP 8, what a drive coefficient may return. Real numbers of any type and complex ones with a zero imaginary part are
+# what a drive coefficient may return. Real numbers of any type and complex ones with a zero imaginary part are
 # taken, anything else is refused with the message of :reference, a NaN poisons that call and not the next, and the
 # type may change from call to call.
-@testset "bare kernels=:fast: the values of a drive coefficient (GAP 8)" begin
+@testset "bare kernels=:fast: the values of a drive coefficient" begin
     ns = [3, 34]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); node = sys.root.node; N = prod(ns); ρ = _herm(N; seed=7)
     kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)], jumps=[1 => _randR(3, 1)]); Cs = _fast_cops(sys, node, kw)
     oracle(x, t) = (H = _dense_bare_H(sys, _drv(nm, Any[(1, :x) => (p, t) -> x, (2, :y) => _F2]), node, t);
@@ -633,10 +635,10 @@ end
     end
 end
 
-# GAP 9, views, other element types and wrong shapes. A view, a reshaped or a strided vector, a real or a
+# views, other element types and wrong shapes. A view, a reshaped or a strided vector, a real or a
 # single-precision input give the bits of the plain call on the same values. A matrix, a block of two columns and a
 # wrong length are refused with the message of :reference, and the object still gives the bits it gave before.
-@testset "bare kernels=:fast: views, element types and wrong shapes (GAP 9)" begin
+@testset "bare kernels=:fast: views, element types and wrong shapes" begin
     ns = [3, 34]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); N = prod(ns); ρ = _herm(N; seed=7); dr = _drv(nm, Any[(1, :x) => F0, (2, :y) => _F2])
     kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)], jumps=[1 => _randR(3, 1)])
     msg(g) = try g(); "ACCEPTED" catch e; String(first(split(sprint(showerror, e), '\n'))) end
@@ -662,8 +664,8 @@ end
     end
 end
 
-# GAP 10, the `on` keyword. :fast refuses and accepts what :reference does, with the same message.
-@testset "bare kernels=:fast: the on keyword (GAP 10)" begin
+# the `on` keyword. :fast refuses and accepts what :reference does, with the same message.
+@testset "bare kernels=:fast: the on keyword" begin
     sys, nm, ch = _gnode_terms([3, 34], _adv_terms([3, 34])); dr = _drv(nm, Any[(1, :x) => F0]); kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)])
     ons = Any[Matrix, Vector, Array{ComplexF64}, Array{Float32}, :gpu, "CuArray", nothing, AbstractArray, SparseMatrixCSC]
     CuArray in _DEVICES && push!(ons, CuMatrix)
@@ -679,7 +681,7 @@ end
     end
 end
 
-# GAP 12, a child of 128 levels on the device (once cuBLAS's Gauss form, now the fiber kernel in every product). One
+# a child of 128 levels on the device (once cuBLAS's Gauss form, now the fiber kernel in every product). One
 # case here, the rest in the slow tier.
 function _gap12(ns; noise=true)
     sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); n = length(ns); a = argmax(ns); rng = MersenneTwister(128 + n)
@@ -689,7 +691,7 @@ function _gap12(ns; noise=true)
     _check_fast(sys, dr, sys.root.node, (;); ts=(0.7,), ons=(CuArray,))
     noise && _check_fast(sys, dr, sys.root.node, kw; ts=(0.7,), ons=(CuArray,), frames=(:interaction,))
 end
-@testset "bare kernels=:fast: a child of 128 levels on the device (GAP 12)" begin
+@testset "bare kernels=:fast: a child of 128 levels on the device" begin
     CuArray in _DEVICES && _gap12([2, 128, 2])
 end
 
@@ -1045,26 +1047,26 @@ end
 
 end # _SLOW_FAST
 
-# ---- the adversary's cases for items 2 and 3 that cost more, behind KRONFREE_SLOW_TESTS=1
+# ---- the edge cases that cost more, behind KRONFREE_SLOW_TESTS=1
 if _SLOW_FAST
 
-@testset "bare kernels=:fast: more child sizes and arrangements (GAP 1)" begin
+@testset "bare kernels=:fast: more child sizes and arrangements" begin
     for ns in ([3, 64], [64, 3], [2, 64, 2], [50, 2, 1, 3])
         _gap1(ns)
     end
 end
 
-@testset "bare kernels=:fast: more children of 128 levels on the device (GAP 12)" begin
+@testset "bare kernels=:fast: more children of 128 levels on the device" begin
     if CuArray in _DEVICES
         _gap12([128]; noise=true); _gap12([128, 2]; noise=false); _gap12([2, 128]; noise=false)
     end
 end
 
-# GAP 5, the jump kernel and the damping tables axis by axis. Rates on the first, a middle and the last axis alone
+# the jump kernel and the damping tables axis by axis. Rates on the first, a middle and the last axis alone
 # among four, a single rate, dephasing alone, tables of zeros, complex damping with user tables on one child, rates on
 # axes 1, 3 and 5 of five, a full rate matrix on a 40-level axis first and in the middle, and one kind of noise alone
 # on an uncoupled node (nothing writes the scratch of the terms).
-@testset "bare kernels=:fast: the jump kernel and the damping tables axis by axis (GAP 5)" begin
+@testset "bare kernels=:fast: the jump kernel and the damping tables axis by axis" begin
     ns = [3, 4, 2, 3]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); dr = _drv(nm, Any[(1, :x) => F0, (3, :y) => _F2])
     Dph(n, s) = Matrix(Diagonal(randn(MersenneTwister(s), ComplexF64, n))); full(n, s) = _randR(n, s; s=0.2)
     single(n, l, s, r) = (R = zeros(n, n); R[l, s] = r; R)
@@ -1091,10 +1093,10 @@ end
     end
 end
 
-# GAP 6, raw axes. Two raw periodic grids alone (H0 has too many offsets for bands, so it gets a fast program on raw
+# raw axes. Two raw periodic grids alone (H0 has too many offsets for bands, so it gets a fast program on raw
 # axes while its ports stay global bands), a raw axis of 34 and of 64 points beside node children, a raw axis in the
 # middle of two node children, and a 34-level node child beside a raw axis.
-@testset "bare kernels=:fast: raw axes of 34 to 64 points (GAP 6)" begin
+@testset "bare kernels=:fast: raw axes of 34 to 64 points" begin
     spec2 = load_spec(fixture("two_transmons.json")); θ2 = two_transmons_params(g=0.3)
     spec3 = load_spec(fixture("three_transmons.json")); θ3 = three_transmons_params(g=0.3)
     sys = materialize(Node([:phi_1 => PeriodicGrid(34), :phi_2 => PeriodicGrid(9)]; solver=Dense(), keep=lowest(10)), spec2, θ2)
@@ -1121,10 +1123,10 @@ end
     end
 end
 
-# GAP 11, a constant drive over a gate length of 20 ns against the exact propagator exp(L T) of a Liouvillian built
+# a constant drive over a gate length of 20 ns against the exact propagator exp(L T) of a Liouvillian built
 # here, in both frames, the solve restarted from its middle state, and the same over 0.2 ns with one child of 34 levels
 # on the host and on the device.
-@testset "bare kernels=:fast: a gate-length solve against the exact propagator (GAP 11)" begin
+@testset "bare kernels=:fast: a gate-length solve against the exact propagator" begin
     solve(L, ρ0, tl) = mesolve(L, ρ0, tl; reltol=1e-12, abstol=1e-14, progress_bar=Val(false))
     few(n) = (R = zeros(n, n); R[1, 2] = 0.05; R[2, 3] = 0.03; R[n, 1] = 0.01; R[n, n-1] = 0.02; R)
     for (ns, T, ons, tol) in (([3, 4], 20.0, (Array,), 1e-9), ([34], 0.2, _DEVICES, 1e-8))
@@ -1251,7 +1253,7 @@ end
     end
 end
 
-# A real factor keeps the real and the imaginary part of the density apart (found by the adversary of items 2 and 3
+# A real factor keeps the real and the imaginary part of the density apart (found
 # on the device, where a real factor above 32 levels once went through cuBLAS's Gauss form of the complex product,
 # which mixes them). One real drive x alone, energies zero, ρ = 1/N + i ε A / N with A real and antisymmetric. The
 # exact right-hand side is (ε/N) [H, A], a commutator of real matrices, far below the rounding of the real part of ρ.
@@ -1275,7 +1277,7 @@ end
     end
 end
 
-# BREAK 1 of the adversary of the merge, at the suite's measure. Children [3, 64], energies and terms zero, S + iεK on
+# The reference path on the device at the suite's measure. Children [3, 64], energies and terms zero, S + iεK on
 # child 2 (ε = 1e-10 and 1e-25) as a drive port and, through the port's KronFreeOperator, as a collapse operator,
 # ρ = R real symmetric. On the device `:reference` loses the small part of the answer through this complex factor, and
 # so does `:fast` for the KronFreeOperator (which it applies as `:reference` does), while the whole answer stays right
