@@ -427,3 +427,72 @@ end
     A = first(drive_hamiltonian(sys, drives; basis=:bare, frame=:interaction)).data.op
     @test all(isconcretetype, fieldtypes(typeof(A)))
 end
+
+# ---- a state on the other device. `Hd` is a Hamiltonian object on the device and `Hh` the same on the host, on N
+# states and on blocks of columns when `batch`. Each refuses an input or an output on the other device with the
+# ArgumentError of drive_liouvillian, which names both devices, in three- and five-argument products. On the right
+# device each gives what its callable gives without the check, to the bit, and allocates what the callable allocates.
+const _QTX = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
+_place(x) = x isa CuArray ? "the device (CuArray)" : "the host (Array)"
+_devmsg(S, what, x) = "the operator is on $(_place(S)) and its $what is on $(_place(x)). Give the state on the operator's device"
+# α H(t) v + β w into w by the callable alone, past the checks of mul!
+function _unchecked!(H, w, v, t, α=true, β=false)
+    L = H.data
+    L isa _QTX.DressedInteraction || return L.op(w, v, v, P0, t, α, β)
+    QuantumToolbox.SciMLOperators.update_coefficients!(L, v, P0, t)
+    return _QTX._dressed_apply!(w, L, v, α, β)
+end
+_alloc_checked(H, w, v) = @min_allocated mul!(w, H.data, v)
+_alloc_unchecked(H, w, v) = (L = H.data; L isa _QTX.DressedInteraction ? (@min_allocated _QTX._dressed_apply!(w, L, v, true, false)) :
+                                                                       (@min_allocated _QTX._apply!(L.op, w, v, true, false)))
+function device_refusals(Hd, Hh, N, batch; t=0.37)
+    states = Any[ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:N]]
+    batch && push!(states, ComplexF64[cis(0.3i + j) / (1 + (i + j) % 4) for i in 1:N, j in 1:3])
+    for x in states, (H, on) in ((Hd, CuArray), (Hh, Array))
+        H === nothing && continue
+        here(y) = on === CuArray ? CuArray(y) : Array(y)
+        there(y) = on === CuArray ? Array(y) : CuArray(y)
+        S = here(x)
+        for (w, v, what) in ((here(zero(x)), there(x), "input"), (there(zero(x)), here(x), "output"), (there(zero(x)), there(x), "input"))
+            for args in ((), (0.5 - 0.2im, 0.3))
+                e = try H.data(w, v, v, P0, t, args...); nothing catch err; err end
+                @test e isa ArgumentError && e.msg == _devmsg(S, what, what == "input" ? v : w)
+            end
+            e = try mul!(w, H.data, v, 0.5, 0.3); nothing catch err; err end
+            @test e isa ArgumentError && e.msg == _devmsg(S, what, what == "input" ? v : w)
+        end
+        w1 = here(zero(x)); H.data(w1, S, S, P0, t)
+        w2 = here(zero(x)); _unchecked!(H, w2, S, t)
+        @test Array(w1) == Array(w2)
+        y = here(reshape(ComplexF64[cis(1.1i) for i in eachindex(x)], size(x))); w1 = copy(y); w2 = copy(y)
+        H.data(w1, S, S, P0, t, 0.5 - 0.2im, 0.3); _unchecked!(H, w2, S, t, 0.5 - 0.2im, 0.3)
+        @test Array(w1) == Array(w2)
+        _alloc_checked(H, w1, S); _alloc_unchecked(H, w1, S)
+        @test _alloc_checked(H, w1, S) == _alloc_unchecked(H, w1, S)
+    end
+end
+
+@testset "Hamiltonian objects refuse a state on the other device ($kind)" for (kind, sys) in SYSTEMS
+    if !CUDA.functional()
+        @test_skip "no functional CUDA device"
+    else
+        drives = [(:phi_1, nport()) => F0]; N = 36
+        for batch in (false, true)
+            device_refusals(qt_hamiltonian(sys; basis=:bare, on=CuArray, batch), qt_hamiltonian(sys; basis=:bare, batch), N, batch)
+            for frame in (:lab, :interaction)
+                device_refusals(first(drive_hamiltonian(sys, drives; basis=:bare, frame, on=CuArray, batch)),
+                                first(drive_hamiltonian(sys, drives; basis=:bare, frame, batch)), N, batch)
+            end
+            # the dressed basis lives on the host, and its interaction frame is an object of this package
+            device_refusals(nothing, first(drive_hamiltonian(sys, drives; frame=:interaction, n=N, batch)), N, true)
+        end
+        # sesolve with a state on the other device ends in the same refusal
+        Hg, _ = drive_hamiltonian(sys, drives; basis=:bare, frame=:interaction, on=CuArray)
+        Hh, _ = drive_hamiltonian(sys, drives; basis=:bare, frame=:interaction)
+        solve(H, ψ) = sesolve(H, ψ, [0.0, 0.1]; progress_bar=Val(false))
+        for (H, ψ) in ((Hg, qt_ket(sys, (2, 1); basis=:bare)), (Hh, qt_ket(sys, (2, 1); basis=:bare, on=CuArray)))
+            e = try solve(H, ψ); nothing catch err; err end
+            @test e isa ArgumentError && occursin("Give the state on the operator's device", e.msg)
+        end
+    end
+end

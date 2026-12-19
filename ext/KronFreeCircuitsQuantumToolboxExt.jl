@@ -202,10 +202,12 @@ end
 _host(x) = (p = parent(x); p === x ? x isa Array : _host(p))
 _realok(A) = A isa KronFreeApply && eltype(A.H) <: Real
 
-# A Liouvillian applied to a state on the other device (host or GPU) is refused before any kernel runs, since a kernel
+# An operator applied to a state on the other device (host or GPU) is refused before any kernel runs, since a kernel
 # would fail there with a compiler error that does not name the cause. `_op_storage` gives an array of the object
-# (`nothing` for an object without the check), and the input and output must be on its device.
+# (`nothing` for an object without the check), and the input and output must be on its device. The check reads the
+# backend of three arrays and allocates nothing.
 _op_storage(A) = nothing
+_op_storage(A::KronFreeApply) = A.H.diag
 _on_host(x) = get_backend(x) isa KernelAbstractions.CPU
 function _check_device(A, w, v)
     S = _op_storage(A)
@@ -478,6 +480,7 @@ mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
     c::Vector{ComplexF64}    # f_k at the last update
     t::Float64               # the time of the last update
 end
+_op_storage(A::InteractionApply) = _op_storage(A.H0)
 
 function _update!(A::InteractionApply, p, t)
     A.t = t
@@ -619,8 +622,9 @@ function _dressed_apply!(w, L::DressedInteraction, v, α, β)
 end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β) =
-    (_check_output(w, v); _dressed_apply!(w, L, v, α, β))
-Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = _dressed_apply!(similar(v, ComplexF64), L, v, true, false)
+    (_check_output(w, v); _check_device(L, w, v); _dressed_apply!(w, L, v, α, β))
+Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), L, v)
+_op_storage(L::DressedInteraction) = L.ph
 Base.copy(L::DressedInteraction) = deepcopy(L)
 
 # transpose(H_I) = D† (Σ_k f_k 2π P_kᵀ) D and conj(H_I) = D† (Σ_k conj(f_k) 2π conj(P_k)) D, so each is a
