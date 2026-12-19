@@ -174,7 +174,10 @@ diagonal `Qobj` of the first `n` kept energies. With `basis = :bare` it is a `Qo
 `KronFreeOperator` on `node`'s product basis, on `on`, with `batch` as for [`drive_hamiltonian`](@ref). The bare
 object is an observable in `e_ops` and `expect`, as the bare [`qt_operator`](@ref) is. The dressed static
 Hamiltonian is an ordinary `Qobj` of a host matrix and behaves as any QuantumToolbox object does. This package does not
-refuse a state on the device for it, and it holds no work buffers of this package.
+refuse a state on the device for it, and it holds no work buffers of this package. A bare object serves one task
+at a time. A call that overlaps another on the same object throws an `ArgumentError`, and `copy(H)` gives a task its
+own. `sesolve_map` and `mesolve_map` copy it per trajectory. A threaded `mcsolve` shares its observables between
+trajectories, so a bare object in its `e_ops` needs `ensemblealg = EnsembleSerial()` or the dense matrix.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -286,9 +289,9 @@ for densities and `mesolve`.
 Keywords
 - `basis` is `:dressed` (dense, on the host) or `:bare` (matrix free, on `on`). A bare drive needs its port formed by
   the child that owns the mode. A dressed drive uses `node`'s own port if it has one, and otherwise projects the
-  children's ports onto the kept states. The dressed `H` of `frame = :lab` is an ordinary `QobjEvo` of host matrices
-  and behaves as any QuantumToolbox object does. This package does not refuse a state on the device for it, and it
-  holds no work buffers of this package.
+  children's ports onto the kept states.
+  The dressed `H` of `frame = :lab` is an ordinary `QobjEvo` of host matrices and behaves as any QuantumToolbox object
+  does. This package does not refuse a state on the device for it, and it holds no work buffers of this package.
 - `frame = :lab` returns `H(t)` itself. `frame = :interaction` returns `H_I(t) = e^{iΩt} (H(t) − diag Ω) e^{−iΩt}`. In
   the dressed basis Ω is the diagonal of `2π (H0 − E₀)`, so H0 drops out. In the bare basis Ω is the subsystem frame,
   the frame of the individual subsystems and not of the coupled H0. The frequency of a product state is the sum of
@@ -332,8 +335,9 @@ interaction-frame `H` runs and is in general wrong with no error, since QuantumT
 operators.
 Give densities with noise to [`drive_liouvillian`](@ref).
 
-One object keeps its scratch inside, so it is not safe to apply from several threads at once. `sesolve_map` copies the
-whole object per trajectory, which costs memory, and is not tested on the GPU.
+An object of this package (bare, or dressed in the interaction frame) keeps its scratch inside and serves one task at
+a time. A call that overlaps another on the same object throws an `ArgumentError`, `copy(H)` gives a task its own,
+and QuantumToolbox's ensemble solves such as `sesolve_map` copy it per trajectory, which costs memory.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -514,8 +518,9 @@ The lab frame needs tighter `reltol` and `abstol` than the interaction frame for
 
 A freshly built `L` has its drives off until the solver first updates it. To apply it at a given time call
 `L(operator_to_vector(ρ), p, t)`. `L(p, t)` throws a `MethodError`, since the Liouvillian is never formed.
-These objects have no inverse, and `\\` and `ldiv!` throw an error. One object keeps its scratch inside, so it is not
-safe to apply from several threads at once. `mesolve_map` copies the whole object per trajectory, which costs memory.
+These objects have no inverse, and `\\` and `ldiv!` throw an error. One object keeps its scratch inside and serves one
+task at a time. A call that overlaps another on the same object throws an `ArgumentError`, `copy(L)` gives a task its
+own, and QuantumToolbox's ensemble solves such as `mesolve_map` copy it per trajectory, which costs memory.
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """

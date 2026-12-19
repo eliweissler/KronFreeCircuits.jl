@@ -443,6 +443,21 @@ function _unchecked!(H, w, v, t, α=true, β=false)
     return _QTX._dressed_apply!(w, L, v, α, β)
 end
 _alloc_checked(H, w, v) = @min_allocated mul!(w, H.data, v)
+# What mul! does around the callable, the flag and the checks, alone.
+function _checks!(L, w, v)
+    _QTX._take!(L.busy)
+    try
+        if L isa _QTX.DressedInteraction
+            _QTX._check_output(w, v); _QTX._check_device(L, w, v)
+        else
+            _QTX._check_shapes(L, w, v); _QTX._check_output(w, v, _QTX._realok(L.op)); _QTX._check_device(L.op, w, v)
+        end
+    finally
+        _QTX._give!(L.busy)
+    end
+    return nothing
+end
+_alloc_checks(H, w, v) = (L = H.data; @min_allocated _checks!(L, w, v))
 _alloc_unchecked(H, w, v) = (L = H.data; L isa _QTX.DressedInteraction ? (@min_allocated _QTX._dressed_apply!(w, L, v, true, false)) :
                                                                        (@min_allocated _QTX._apply!(L.op, w, v, true, false)))
 function device_refusals(Hd, Hh, N, batch; t=0.37)
@@ -467,8 +482,22 @@ function device_refusals(Hd, Hh, N, batch; t=0.37)
         y = here(reshape(ComplexF64[cis(1.1i) for i in eachindex(x)], size(x))); w1 = copy(y); w2 = copy(y)
         H.data(w1, S, S, P0, t, 0.5 - 0.2im, 0.3); _unchecked!(H, w2, S, t, 0.5 - 0.2im, 0.3)
         @test Array(w1) == Array(w2)
-        _alloc_checked(H, w1, S); _alloc_unchecked(H, w1, S)
-        @test _alloc_checked(H, w1, S) == _alloc_unchecked(H, w1, S)
+        # The checks add no allocation. The flag and the checks alone allocate nothing on either device. On the host a
+        # call allocates the same bytes every time, so the whole call and the callable alone are compared exactly. On the
+        # device the launches of the interaction frame allocate a few hundred bytes more or less from call to call, and
+        # now and then a few KiB (the minimum of 9 samples differed by up to 4336 bytes between two runs of the same
+        # call), with the same floor for both, so there the minima of 30 interleaved samples agree within that jitter.
+        _alloc_checked(H, w1, S); _alloc_unchecked(H, w1, S); _alloc_checks(H, w1, S)
+        @test _alloc_checks(H, w1, S) == 0
+        if on === Array
+            @test _alloc_checked(H, w1, S) == _alloc_unchecked(H, w1, S)
+        else
+            c = typemax(Int); u = typemax(Int)
+            for _ in 1:30
+                c = min(c, @allocated mul!(w1, H.data, S)); u = min(u, @allocated _QTX._apply!(H.data.op, w1, S, true, false))
+            end
+            @test abs(c - u) <= 8192
+        end
     end
 end
 
@@ -521,4 +550,142 @@ end
             @test e isa ArgumentError && occursin("Give the state on the operator's device", e.msg)
         end
     end
+end
+
+# ---- more entries on the other device, on the real and the complex system. The static objects (bare, a port that is
+# not Hermitian) and the driven bare Hamiltonians in both frames. Each object is on `on` and the state is on the other
+# device unless said.
+_refusal(e) = e isa ArgumentError && occursin("Give the state on the operator's device", e.msg)
+_root(e) = e isa TaskFailedException ? _root(e.task.exception) : e isa CompositeException ? _root(first(e.exceptions)) : e
+_refused(f) = (e = try f(); nothing catch err; err end; e !== nothing && _refusal(_root(e)))
+_held(L) = _QTX._taken(_QTX._busy(L))
+_onname(on) = on === Array ? "host" : "device"
+function static_objects(sys, on)
+    return [("static bare Hamiltonian", qt_hamiltonian(sys; basis=:bare, on)),
+            ("bare port, not Hermitian", qt_operator(sys, (:phi_1, arithmetic(sys) === :real ? exp2pin(0.1) : expiphi(1)); basis=:bare, on))]
+end
+function driven_objects(sys, on)
+    dr = [(:phi_1, nport()) => F0]
+    return [("bare, lab frame", first(drive_hamiltonian(sys, dr; basis=:bare, on))),
+            ("bare, interaction frame", first(drive_hamiltonian(sys, dr; basis=:bare, frame=:interaction, on)))]
+end
+# Without a functional device one case that only shows a skip.
+_dev_cases(f) = CUDA.functional() ? [(kind, sys, on, name, O) for (kind, sys) in SYSTEMS for on in (Array, CuArray) for (name, O) in f(sys, on)] :
+                [(:none, nothing, nothing, "no functional CUDA device", nothing)]
+
+# dot(x, L, y) with x alone on the other device, and with y alone, is refused, and gives the flag back.
+@testset "dot(x, L, y) with one vector on the other device is refused ($kind, $name, object on the $(_onname(on)))" for (kind, sys, on, name, O) in _dev_cases(static_objects)
+    if O === nothing
+        @test_skip "no functional CUDA device"
+        continue
+    end
+    L = O.data; n = size(L, 1); v = ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:n]
+    near = on === Array ? v : CuArray(v); far = on === Array ? CuArray(v) : v
+    @test _refused(() -> dot(far, L, near))
+    @test _refused(() -> dot(near, L, far))
+    @test !_held(L)
+    @test dot(near, L, near) ≈ dot(v, Matrix(reshape(Array(QuantumToolbox.mat2vec(L)), n, n)) * v)
+end
+
+# expect of a density under a lazy wrapper (an adjoint, a Hermitian view) on the other device is refused before any
+# copy, both ways. On the right device the wrapped density gives the value of the plain one.
+@testset "expect of a wrapped density on the other device is refused ($kind, $name, object on the $(_onname(on)))" for (kind, sys, on, name, O) in _dev_cases(static_objects)
+    if O === nothing
+        @test_skip "no functional CUDA device"
+        continue
+    end
+    n = size(O, 1); v = normalize(ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:n]); ρ = v * v'
+    here(y) = on === Array ? y : CuArray(y); there(y) = on === Array ? CuArray(y) : y
+    @test _refused(() -> expect(O, Qobj(there(ρ); type=Operator(), dims=n)))
+    @test _refused(() -> expect(O, Qobj(there(ρ); type=Operator(), dims=n)'))
+    @test _refused(() -> expect(O, Qobj(Hermitian(there(ρ)); type=Operator(), dims=n)))
+    @test !_held(O.data)
+    e = expect(O, Qobj(here(ρ); type=Operator(), dims=n))
+    @test expect(O, Qobj(here(ρ); type=Operator(), dims=n)') ≈ expect(O, Qobj(here(collect(ρ')); type=Operator(), dims=n))
+    @test expect(O, Qobj(Hermitian(here(ρ)); type=Operator(), dims=n)) ≈ e
+    # a Diagonal, a view of a larger array and a reshaped vector, judged by the array they wrap
+    p = abs2.(v); big = zeros(ComplexF64, n + 1, n + 1); big[1:n, 1:n] = ρ
+    wrapped(f) = (Diagonal(f(ComplexF64.(p))), view(f(big), 1:n, 1:n), Base.ReshapedArray(f(vec(ρ)), (n, n), ()))
+    for (x, y) in zip(wrapped(there), (Diagonal(p), ρ, ρ))
+        @test _refused(() -> expect(O, Qobj(x; type=Operator(), dims=n)))
+    end
+    for (x, y) in zip(wrapped(here), (Diagonal(p), ρ, ρ))
+        @test expect(O, Qobj(x; type=Operator(), dims=n)) ≈ expect(O, Qobj(here(Matrix{ComplexF64}(y)); type=Operator(), dims=n))
+    end
+    @test !_held(O.data)
+end
+
+# mesolve with a static object on the device in e_ops and a state on the host ends in an error and not in numbers.
+# QuantumToolbox forms the vector of the observable with mat2vec, which has no state to check, and its save callback
+# then meets CUDA's dot of a device and a host vector, a MethodError of dotc. The Hamiltonian is dense, since mesolve
+# with a bare Hamiltonian object and a density stops earlier at a DimensionMismatch. The same solve with the host
+# observable runs.
+@testset "mesolve with a device observable and a host state ends in an error ($kind)" for (kind, sys) in SYSTEMS
+    if !CUDA.functional()
+        @test_skip "no functional CUDA device"
+    else
+        Od = qt_hamiltonian(sys; basis=:bare, on=CuArray); Hb = qt_hamiltonian(sys; basis=:bare); n = size(Hb, 1)
+        H = Qobj(Matrix(reshape(Array(QuantumToolbox.mat2vec(Hb.data)), n, n)); dims=n)
+        ρ = Qobj(ComplexF64.(Matrix(Diagonal([1.0; zeros(n - 1)]))); type=Operator(), dims=n)
+        solve(O) = mesolve(H, ρ, [0.0, 0.1], [Qobj(0.1 * Matrix{ComplexF64}(I, n, n); dims=n)]; e_ops=[O], progress_bar=Val(false))
+        e = try solve(Od); nothing catch err; err end
+        @test e isa MethodError && nameof(e.f) === :dotc
+        @test !_held(Od.data)
+        @test all(isfinite, solve(Hb).expect)
+    end
+end
+
+# The adjoint of the dressed Hamiltonian of the interaction frame lives on the host with it and refuses a device state
+# as the object itself does, in mul! and in the call of the solvers, inside the flag of the object. On the host it
+# gives the bits it gave before the check.
+@testset "the adjoint of the dressed interaction Hamiltonian refuses a device state ($kind)" for (kind, sys) in SYSTEMS
+    if !CUDA.functional()
+        @test_skip "no functional CUDA device"
+    else
+        H = first(drive_hamiltonian(sys, [(:phi_1, nport()) => F0]; frame=:interaction)); L = H.data; n = size(L, 1)
+        QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, P0, 0.3)
+        x = ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:n]; v = CuArray(x)
+        e = try mul!(similar(v), L, v); nothing catch err; err end
+        @test _refusal(e)
+        for f in (() -> mul!(similar(v), L', v), () -> mul!(similar(v), L', v, 0.5, 0.2), () -> L'(similar(v), v, v, P0, 0.3),
+                  () -> L'(similar(v), v, v, P0, 0.3, 0.5, 0.2))
+            r = try f(); nothing catch err; err end
+            @test r isa ArgumentError && r.msg == e.msg
+            @test !_held(L)
+        end
+        for f in (() -> mul!(similar(x), L', v), () -> mul!(similar(v), L', x), () -> L' * v)
+            @test _refused(f)
+            @test !_held(L)
+        end
+        M = convert(AbstractMatrix, L)
+        @test mul!(similar(x), L', x) == M' * x
+        y = ComplexF64[cis(1.1i) for i in 1:n]
+        @test mul!(copy(y), L', x, 0.5 - 0.2im, 0.3) == mul!(copy(y), M', x, 0.5 - 0.2im, 0.3)
+        _QTX._take!(L.busy)
+        @test try mul!(similar(x), L', x); false catch err; err isa ArgumentError && occursin("already inside a call", err.msg) end
+        _QTX._give!(L.busy)
+    end
+end
+
+# The other entries that hand a state on to the object. The adjoint, views and reshapes of the state, the product with
+# `*`, a scaled object, the call of the solvers, the Qobj call and the solves of QuantumToolbox. No call leaves the flag
+# taken, and the object then applies as before.
+@testset "Hamiltonian objects refuse a state on the other device, further entries ($kind, $name, object on the $(_onname(on)))" for (kind, sys, on, name, O) in _dev_cases((s, on) -> vcat(static_objects(s, on), driven_objects(s, on)))
+    if O === nothing
+        @test_skip "no functional CUDA device"
+        continue
+    end
+    L = O.data; n = size(L, 1); v = normalize(ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:n])
+    near = on === Array ? v : CuArray(v); far = on === Array ? CuArray(v) : v
+    ψf = Qobj(far; type=Ket(), dims=n)
+    QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, P0, 0.3); ref = Array(mul!(similar(near), L, near))
+    for f in (() -> mul!(similar(far), L', far), () -> L' * far, () -> L * far, () -> mul!(similar(near), L, view(far, 1:n)),
+              () -> mul!(view(similar(far, n + 1), 1:n), L, near), () -> mul!(similar(near), L, vec(reshape(far, n, 1))),
+              () -> mul!(similar(far), -1im * L, far), () -> L(far, far, P0, 0.1), () -> O(ψf, P0, 0.1),
+              () -> sesolve(O, ψf, [0.0, 0.1]; progress_bar=Val(false)), () -> sesolve_map(O, [ψf, ψf], [0.0, 0.1]; progress_bar=Val(false)))
+        @test _refused(f)
+        @test !_held(L)
+    end
+    QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, P0, 0.3)
+    @test Array(mul!(similar(near), L, near)) == ref
 end

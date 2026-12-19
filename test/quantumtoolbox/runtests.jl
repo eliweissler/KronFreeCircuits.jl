@@ -18,4 +18,5 @@ include("../helpers.jl")
     include("test_node_levels_gaps.jl")
     include("test_cross_basis.jl")
     include("test_bare_by_hand.jl")
+    include("test_one_task.jl")
 end

@@ -426,6 +426,22 @@ To get a channel or a process matrix, evolve Hermitian inputs (four for a qubit)
     For two-time correlations use `drive_hamiltonian(sys, drives, node; basis=:dressed, frame=:lab)` with dense collapse operators and let QuantumToolbox build the full Liouvillian.
     That is fine to a few tens of levels. Tables must first be written out as dense collapse operators.
 
+## One task at a time
+
+An object of this package keeps its work buffers, its coefficients and its time inside, so that a call does not allocate them again, and it serves one task at a time.
+Every call that applies or updates it takes a flag on entry and gives it back on exit, and a call that finds the flag taken throws an `ArgumentError` before it writes anything.
+So two tasks that apply one object at the same moment end in that error and not in wrong numbers, and so does a coefficient function that applies the object it belongs to.
+`copy(L)` gives a task its own object.
+`sesolve_map` and `mesolve_map` copy the operator for every trajectory, so they run threaded as they are.
+`mcsolve` copies the Hamiltonian for every trajectory and nothing else, so a threaded `mcsolve` runs as it is with dense observables and dense collapse operators.
+An object of this package given to it as an observable or as a constant collapse operator is shared between the trajectories. As an observable it usually ends in the error, as a collapse operator it can, and a serial ensemble (`ensemblealg = EnsembleSerial()`) or a dense operator is the way out.
+With a `prob_func` of your own QuantumToolbox copies the problem before it calls your function, under its default `safetycopy`, so that runs threaded too.
+One object for every trajectory with `safetycopy = false` is not supported. The solve usually ends in the error, and otherwise in an error of QuantumToolbox's own shared callbacks.
+The flag sees calls that overlap and not tasks that take turns.
+One task that updates the time while another applies, each call alone, is not caught, though over a solve of many calls an overlap is all but certain.
+A copy made with `serialize` while another call holds the flag keeps the flag taken and refuses every call, so serialize an object while no call runs on it.
+With `basis=:dressed` the static Hamiltonian and the lab-frame driven one are ordinary `Qobj` and `QobjEvo` of host matrices, so they behave as any QuantumToolbox object does. This package does not refuse a state on the device for them, they hold no work buffers of this package, and they have no flag.
+
 ## What is not supported
 
 - `mesolve` with a bare Hamiltonian from `drive_hamiltonian` and a density or `c_ops` throws a `DimensionMismatch` inside QuantumToolbox. Use `drive_liouvillian` for densities and noise. With a ket and no `c_ops` it runs, since QuantumToolbox hands it to `sesolve`.
@@ -433,8 +449,7 @@ To get a channel or a process matrix, evolve Hermitian inputs (four for a qubit)
   To apply an object at a time, use `H(ψ, p, t)`, or `L(operator_to_vector(ρ), p, t)` for a Liouvillian.
   A freshly built object has its drives off until its first update.
 - These operators have no inverse. `\` and `ldiv!` on them throw an error.
-- One operator object keeps its scratch inside and is not safe to apply from several threads at once.
-  `sesolve_map` and `mesolve_map` copy the whole operator per trajectory, which costs memory, and `sesolve_map` is not tested on the GPU.
+- Two tasks on one operator object, as above. `sesolve_map` and `mesolve_map` copy the whole operator per trajectory, which costs memory, and `sesolve_map` is not tested on the GPU.
 - A driven Hamiltonian as an observable. Only the static `qt_operator` and `qt_hamiltonian` are.
 - Two-time correlation functions and spectra with `drive_liouvillian` objects, as above.
 - Tables in one basis applied in the other. The dressed basis refuses per-child tables, and the bare basis takes only per-child ones.

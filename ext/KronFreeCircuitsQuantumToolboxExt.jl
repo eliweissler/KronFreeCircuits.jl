@@ -133,6 +133,33 @@ function _apply!(A::KronFreeApply, w, v, α, β)
 end
 _update!(A::KronFreeApply, p, t) = A                          # no coefficients
 
+# ---- one application at a time. An object owns its work buffers, its stored coefficients and its time, so that a
+# call does not allocate them again, and two calls that overlap would write over each other. Each object carries a
+# `Busy` flag, taken with one atomic compare-and-swap on entry to every call that reads or writes that state (an apply,
+# an update, an observable) and given back on exit, also when the call throws. A call that finds the flag taken throws
+# before it has written anything. Objects that share buffers (an adjoint over the same scratch, an out-of-place update)
+# share the flag. Inside a call the parts of an object are applied through `_apply!`, which takes no flag. A copy or
+# deepcopy gets a free flag of its own, so `copy(L)` gives a task its own object. The flag sees two calls that overlap,
+# and not two tasks that take turns.
+mutable struct Busy
+    @atomic taken::Bool
+end
+Busy() = Busy(false)
+# a copy is free whatever the state of the original, and one flag shared inside the original stays shared in the copy
+Base.deepcopy_internal(b::Busy, d::IdDict) = haskey(d, b) ? d[b]::Busy : (d[b] = Busy())
+
+@noinline _overlap() =
+    throw(ArgumentError("the operator is already inside a call, from another task or from inside its own coefficient " *
+                        "function, and its work buffers serve one call at a time. copy(L) gives a task its own " *
+                        "object. In a threaded mcsolve the observables and the constant collapse operators are " *
+                        "shared between trajectories, so there use ensemblealg = EnsembleSerial() or a dense operator"))
+@inline function _take!(b::Busy)
+    (@atomicreplace :acquire_release :monotonic b.taken false => true).success || _overlap()
+    return nothing
+end
+@inline _give!(b::Busy) = (@atomic :release b.taken = false; nothing)
+_taken(b::Busy) = @atomic :acquire b.taken
+
 # ---- the SciMLOperator around each callable of this extension (KronFreeApply, InteractionApply, DressedLiouvillian,
 # DressedCollapse, BareLiouvillian). The solver hands its parameters to `update_coefficients!`, where `_update!`
 # evaluates the coefficients f_k(p, t) and keeps them with t in the callable, so `p` may be of any type and is never
@@ -144,7 +171,11 @@ struct KronFreeSciMLOperator{A} <: SMO.AbstractSciMLOperator{ComplexF64}
     batch::Bool          # acts on N×m blocks (and N-vectors), else on N-vectors only
     hermitian::Bool
     constant::Bool
+    busy::Busy           # taken while a call runs, shared with the objects over the same buffers
 end
+KronFreeSciMLOperator(op, N::Int, batch::Bool, hermitian::Bool, constant::Bool) =
+    KronFreeSciMLOperator(op, N, batch, hermitian, constant, Busy())
+_busy(L::KronFreeSciMLOperator) = L.busy
 
 Base.size(L::KronFreeSciMLOperator) = (L.N, L.N)
 SMO.getops(::KronFreeSciMLOperator) = ()
@@ -154,23 +185,33 @@ SMO.isconvertible(::KronFreeSciMLOperator) = false
 SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian || L.op isa Union{KronFreeApply,InteractionApply}
 LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
 # The adjoint of a static object is the static object of the adjoint operator, scale (H† − shift) with scale and shift
-# real, so it applies and forms its matrix like any other. That of a driven bare Hamiltonian is the driven Hamiltonian of
-# the adjoint ports and the conjugate coefficients in the same frame. The Liouvillians get SciMLOperators' lazy wrapper.
+# real, so it applies and forms its matrix like any other, with buffers and a flag of its own. That of a driven bare
+# Hamiltonian is the driven Hamiltonian of the adjoint ports and the conjugate coefficients in the same frame, which
+# shares H0 with `L` and so its flag. The Liouvillians get SciMLOperators' lazy wrapper, which applies `L` itself.
 Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : _adjoint(L.op, L)
 _adjoint(A::KronFreeApply, L) =
     KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch, false, L.constant)
 _adjoint(A, L) = SMO.AdjointOperator(L)
 
 function SMO.update_coefficients!(L::KronFreeSciMLOperator, u, p, t; kwargs...)
-    _update!(L.op, p, t)
+    _take!(L.busy)
+    try
+        _update!(L.op, p, t)
+    finally
+        _give!(L.busy)
+    end
     return nothing
 end
 # The out-of-place update leaves `L` as it was. The new operator holds a shallow copy of the callable with coefficients
-# and time of its own, and shares the buffers (scratch of one apply) with `L`.
+# and time of its own, and shares the buffers (scratch of one apply) and the flag with `L`.
 function SMO.update_coefficients(L::KronFreeSciMLOperator, u, p, t; kwargs...)
-    op = _own_coefficients(L.op)
-    _update!(op, p, t)
-    return KronFreeSciMLOperator(op, L.N, L.batch, L.hermitian, L.constant)
+    _take!(L.busy)
+    op = try
+        _update!(_own_coefficients(L.op), p, t)
+    finally
+        _give!(L.busy)
+    end
+    return KronFreeSciMLOperator(op, L.N, L.batch, L.hermitian, L.constant, L.busy)
 end
 
 # A copy of the callable `A` that shares every field but the kept coefficients `c` (and the time, a plain field).
@@ -221,10 +262,16 @@ function _check_device(A, w, v)
 end
 
 function LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat, α, β)
-    _check_shapes(L, w, v)
-    _check_output(w, v, _realok(L.op))
-    _check_device(L.op, w, v)
-    return _apply!(L.op, w, v, α, β)
+    _take!(L.busy)
+    try
+        _check_shapes(L, w, v)
+        _check_output(w, v, _realok(L.op))
+        _check_device(L.op, w, v)
+        _apply!(L.op, w, v, α, β)
+    finally
+        _give!(L.busy)
+    end
+    return w
 end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
 Base.:*(L::KronFreeSciMLOperator, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), L, v)     # complex for a real v
@@ -253,15 +300,27 @@ function _dense(L::KronFreeSciMLOperator)
     A = _static(L)
     X = similar(A.H.diag, ComplexF64, L.N, L.N)
     copyto!(X, Matrix{ComplexF64}(I, L.N, L.N))
-    return _apply!(A, similar(X), X, true, false)
+    _take!(L.busy)
+    try
+        return _apply!(A, similar(X), X, true, false)
+    finally
+        _give!(L.busy)
+    end
 end
 QuantumToolbox.mat2vec(L::KronFreeSciMLOperator) = vec(_dense(L))
 # ⟨x, L y⟩, what sesolve, mcsolve and ssesolve take of an e_op. Only a static object is an observable.
 function LinearAlgebra.dot(x::AbstractVector, L::KronFreeSciMLOperator, y::AbstractVector)
     A = _static(L)
     w = similar(y, ComplexF64)
-    _check_device(A, w, y)
-    return dot(x, _apply!(A, w, y, true, false))
+    _take!(L.busy)
+    try
+        _check_device(A, w, y)
+        _check_device(A, w, x)
+        _apply!(A, w, y, true, false)
+    finally
+        _give!(L.busy)
+    end
+    return dot(x, w)
 end
 
 const _BareObservable = QuantumObjectEvolution{Operator,<:Any,<:KronFreeSciMLOperator}
@@ -269,12 +328,23 @@ function _observe(O::_BareObservable, x::AbstractVecOrMat)
     A = _static(O.data)
     size(x, 1) == O.data.N ||
         throw(DimensionMismatch("expect: the operator acts on $(O.data.N) states, the state has $(size(x, 1)) rows"))
-    # A structured density (Diagonal, Hermitian, sparse, a lazy adjoint) is copied into the storage of the operator
-    y = x isa DenseArray ? x : copyto!(similar(A.H.diag, eltype(x), size(x)), x)
-    w = similar(A.H.diag, ComplexF64, size(y))
-    _check_device(A, w, y)
-    return _apply!(A, w, y, true, false)
+    w = similar(A.H.diag, ComplexF64, size(x))
+    _take!(O.data.busy)
+    try
+        # A structured density (Diagonal, Hermitian, sparse, a lazy adjoint) is judged by the array under its wrappers
+        # and then formed in the storage of the operator
+        _check_device(A, w, _innermost(x))
+        _apply!(A, w, _dense_state(A.H.diag, x), true, false)
+    finally
+        _give!(O.data.busy)
+    end
+    return w
 end
+_innermost(x) = (p = parent(x); p === x ? x : _innermost(p))
+_dense_state(S, x::DenseArray) = x
+_dense_state(S, x) = copyto!(similar(S, eltype(x), size(x)), x)
+# CUDA has no copyto! from a Hermitian or Symmetric wrapper of a device array, a broadcast forms it
+_dense_state(S, x::Union{Hermitian,Symmetric}) = similar(S, eltype(x), size(x)) .= x
 QuantumToolbox.expect(O::_BareObservable, ψ::QuantumObject{Ket}) = ComplexF64(dot(ψ.data, _observe(O, ψ.data)))
 function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})
     size(ρ.data, 2) == size(ρ.data, 1) ||
@@ -494,13 +564,13 @@ function _update!(A::InteractionApply, p, t)
 end
 
 # H† = 2π(H0 − E₀) + Σ_k conj(f_k) 2π O_k† in the same frame (H0 and Ω are real), with the kept values conjugated. It
-# shares H0, Ω and the time with `A` and has buffers of its own.
+# shares H0, Ω, the Hermitian ports and so the flag of `L`, and has the other buffers of its own.
 function _adjoint(A::InteractionApply, L)
     ops = map(O -> ishermitian(O.H) ? O : KronFreeApply(O.H', O.scale, O.shift), A.ops)
     X0 = similar(A.X, size(A.X, 1), 0)
     B = InteractionApply(A.Ω, A.interaction, similar(A.ph), A.H0, ops, map(ConjugateCoefficient, A.fs), X0, similar(X0),
                          conj.(A.c), A.t)
-    return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant)
+    return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant, L.busy)
 end
 
 _add_drives!(acc, X, ::Tuple{}, c, k) = acc
@@ -556,13 +626,15 @@ mutable struct DressedInteraction{O<:Tuple,F<:Tuple} <: SMO.AbstractSciMLOperato
     acc::Matrix{ComplexF64}  # Σ_k f_k 2π P_k X
     xr::Matrix{Float64}      # [Re X | Im X]
     yr::Matrix{Float64}      # a real port applied to xr
+    busy::Busy               # taken while a call runs
 end
 
 function DressedInteraction(Ω::Vector{Float64}, ops::Tuple, fs::Tuple)
     n = length(Ω)
     return DressedInteraction(Ω, ops, fs, zeros(ComplexF64, length(ops)), ones(ComplexF64, n), zeros(ComplexF64, n, 0),
-                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0))
+                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0), Busy())
 end
+_busy(L::DressedInteraction) = L.busy
 
 Base.size(L::DressedInteraction) = (n = length(L.Ω); (n, n))
 SMO.getops(::DressedInteraction) = ()
@@ -573,20 +645,32 @@ SMO.has_adjoint(::DressedInteraction) = false
 LinearAlgebra.ishermitian(L::DressedInteraction) = false     # f_k(t) may be complex
 
 function SMO.update_coefficients!(L::DressedInteraction, u, p, t; kwargs...)
-    L.ph .= cis.(L.Ω .* t)
-    _coefficients!(L.c, L.fs, p, t, 1, nothing)
+    _take!(L.busy)
+    try
+        L.ph .= cis.(L.Ω .* t)
+        _coefficients!(L.c, L.fs, p, t, 1, nothing)
+    finally
+        _give!(L.busy)
+    end
     return nothing
 end
+# A new object with buffers and a flag of its own. It reads only what no call writes (Ω, the ports, the drives).
 function SMO.update_coefficients(L::DressedInteraction, u, p, t; kwargs...)
     L2 = DressedInteraction(L.Ω, L.ops, L.fs)
     SMO.update_coefficients!(L2, u, p, t; kwargs...)
     return L2
 end
 
+# H_I(t) at the last update. It reads the coefficients and phases an update writes, so it takes the flag.
 function Base.convert(::Type{AbstractMatrix}, L::DressedInteraction)
     M = zeros(ComplexF64, size(L))
-    for (c, P) in zip(L.c, L.ops)
-        M .+= c .* L.ph .* P .* L.ph'
+    _take!(L.busy)
+    try
+        for (c, P) in zip(L.c, L.ops)
+            M .+= c .* L.ph .* P .* L.ph'
+        end
+    finally
+        _give!(L.busy)
     end
     return M
 end
@@ -626,8 +710,17 @@ function _dressed_apply!(w, L::DressedInteraction, v, α, β)
     return w
 end
 LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
-LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β) =
-    (_check_output(w, v); _check_device(L, w, v); _dressed_apply!(w, L, v, α, β))
+function LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β)
+    _take!(L.busy)
+    try
+        _check_output(w, v)
+        _check_device(L, w, v)
+        _dressed_apply!(w, L, v, α, β)
+    finally
+        _give!(L.busy)
+    end
+    return w
+end
 Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), L, v)
 _op_storage(L::DressedInteraction) = L.ph
 Base.copy(L::DressedInteraction) = deepcopy(L)
@@ -640,14 +733,31 @@ struct ConjugateCoefficient{F}
 end
 (g::ConjugateCoefficient)(p, t) = conj(g.f(p, t))
 
-function _mirrored(L::DressedInteraction, ops::Tuple, fs::Tuple, c)
+# The coefficients (mapped by `fc`) and the phases of `L` are read under its flag, as an update writes them.
+function _mirrored(L::DressedInteraction, ops::Tuple, fs::Tuple, fc)
     M = DressedInteraction(-L.Ω, ops, fs)
-    M.c .= c
-    M.ph .= conj.(L.ph)
+    _take!(L.busy)
+    try
+        M.c .= fc.(L.c)
+        M.ph .= conj.(L.ph)
+    finally
+        _give!(L.busy)
+    end
     return M
 end
-Base.transpose(L::DressedInteraction) = _mirrored(L, map(permutedims, L.ops), L.fs, L.c)
-Base.conj(L::DressedInteraction) = _mirrored(L, map(conj, L.ops), map(ConjugateCoefficient, L.fs), conj.(L.c))
+Base.transpose(L::DressedInteraction) = _mirrored(L, map(permutedims, L.ops), L.fs, identity)
+Base.conj(L::DressedInteraction) = _mirrored(L, map(conj, L.ops), map(ConjugateCoefficient, L.fs), conj)
+
+# The adjoint is SciMLOperators' lazy wrapper, applied through the matrix of `L` at its last update (`convert` takes the
+# flag of `L`). Its products refuse a state on the other device as `L` does.
+const _DressedAdjoint = SMO.AdjointOperator{<:Any,<:DressedInteraction}
+function LinearAlgebra.mul!(w::AbstractVecOrMat, A::_DressedAdjoint, v::AbstractVecOrMat, α, β)
+    _check_output(w, v)
+    _check_device(A.L, w, v)
+    return mul!(w, SMO.concretize(A), v, α, β)
+end
+LinearAlgebra.mul!(w::AbstractVecOrMat, A::_DressedAdjoint, v::AbstractVecOrMat) = mul!(w, A, v, true, false)
+Base.:*(A::_DressedAdjoint, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), A, v)
 
 Base.show(io::IO, L::DressedInteraction) = print(io, "DressedInteraction(", size(L, 1), "×", size(L, 2), ")")
 Base.show(io::IO, ::MIME"text/plain", L::DressedInteraction) = show(io, L)
@@ -883,7 +993,9 @@ function _liouville_dims(n::Int)
     return QuantumToolbox.Dimensions(S, S)
 end
 
-# The callables as functions of (w, v, u, p, t[, α, β]) and (v, u, p, t), as SciMLOperators calls an operator.
+# The callables as functions of (w, v, u, p, t[, α, β]) and (v, u, p, t), as SciMLOperators calls an operator. They are
+# internal entries past every check and the flag, reached only through the field `op` of the operator. The solvers call
+# the operator, whose update and apply take the flag.
 for T in (:KronFreeApply, :InteractionApply, :DressedLiouvillian, :DressedCollapse, :BareLiouvillian, :BareFast)
     @eval begin
         (A::$T)(w, v, u, p, t) = (_update!(A, p, t); _apply!(A, w, v, true, false))
