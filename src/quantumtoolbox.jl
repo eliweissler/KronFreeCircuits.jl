@@ -172,7 +172,9 @@ const _QT_NODE = "`node` is the root of `sys` (the default) or one of the root's
 `node`'s static Hamiltonian `2π (H0 − E₀)` in rad/ns as a QuantumToolbox object. With `basis = :dressed` it is a
 diagonal `Qobj` of the first `n` kept energies. With `basis = :bare` it is a `QobjEvo` around the matrix-free
 `KronFreeOperator` on `node`'s product basis, on `on`, with `batch` as for [`drive_hamiltonian`](@ref). The bare
-object is an observable in `e_ops` and `expect`, as the bare [`qt_operator`](@ref) is.
+object is an observable in `e_ops` and `expect`, as the bare [`qt_operator`](@ref) is. The dressed static
+Hamiltonian is an ordinary `Qobj` of a host matrix and behaves as any QuantumToolbox object does. This package does not
+refuse a state on the device for it, and it holds no work buffers of this package.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -284,7 +286,9 @@ for densities and `mesolve`.
 Keywords
 - `basis` is `:dressed` (dense, on the host) or `:bare` (matrix free, on `on`). A bare drive needs its port formed by
   the child that owns the mode. A dressed drive uses `node`'s own port if it has one, and otherwise projects the
-  children's ports onto the kept states.
+  children's ports onto the kept states. The dressed `H` of `frame = :lab` is an ordinary `QobjEvo` of host matrices
+  and behaves as any QuantumToolbox object does. This package does not refuse a state on the device for it, and it
+  holds no work buffers of this package.
 - `frame = :lab` returns `H(t)` itself. `frame = :interaction` returns `H_I(t) = e^{iΩt} (H(t) − diag Ω) e^{−iΩt}`. In
   the dressed basis Ω is the diagonal of `2π (H0 − E₀)`, so H0 drops out. In the bare basis Ω is the subsystem frame,
   the frame of the individual subsystems and not of the coupled H0. The frequency of a product state is the sum of

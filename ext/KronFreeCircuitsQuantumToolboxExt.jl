@@ -237,7 +237,8 @@ Base.show(io::IO, ::MIME"text/plain", L::KronFreeSciMLOperator) = show(io, L)
 
 # ---- the static bare objects as observables. `mesolve` takes an e_op as `mat2vec` of its adjoint, one vector of N²
 # entries, the size of ρ, formed here once by applying the operator to the identity (nothing N²×N²). `expect` applies
-# the operator to the state, a ket or a density as an N×N block, matrix free.
+# the operator to the state, a ket or a density as an N×N block, matrix free. `expect` and `dot` refuse a state on the
+# other device as `mul!` does.
 function _static(L::KronFreeSciMLOperator)
     L.op isa KronFreeApply && L.constant && return L.op
     L.op isa Union{KronFreeApply,InteractionApply} && _time_dependent(L)
@@ -258,7 +259,9 @@ QuantumToolbox.mat2vec(L::KronFreeSciMLOperator) = vec(_dense(L))
 # ⟨x, L y⟩, what sesolve, mcsolve and ssesolve take of an e_op. Only a static object is an observable.
 function LinearAlgebra.dot(x::AbstractVector, L::KronFreeSciMLOperator, y::AbstractVector)
     A = _static(L)
-    return dot(x, _apply!(A, similar(y, ComplexF64), y, true, false))
+    w = similar(y, ComplexF64)
+    _check_device(A, w, y)
+    return dot(x, _apply!(A, w, y, true, false))
 end
 
 const _BareObservable = QuantumObjectEvolution{Operator,<:Any,<:KronFreeSciMLOperator}
@@ -268,7 +271,9 @@ function _observe(O::_BareObservable, x::AbstractVecOrMat)
         throw(DimensionMismatch("expect: the operator acts on $(O.data.N) states, the state has $(size(x, 1)) rows"))
     # A structured density (Diagonal, Hermitian, sparse, a lazy adjoint) is copied into the storage of the operator
     y = x isa DenseArray ? x : copyto!(similar(A.H.diag, eltype(x), size(x)), x)
-    return _apply!(A, similar(A.H.diag, ComplexF64, size(y)), y, true, false)
+    w = similar(A.H.diag, ComplexF64, size(y))
+    _check_device(A, w, y)
+    return _apply!(A, w, y, true, false)
 end
 QuantumToolbox.expect(O::_BareObservable, ψ::QuantumObject{Ket}) = ComplexF64(dot(ψ.data, _observe(O, ψ.data)))
 function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})

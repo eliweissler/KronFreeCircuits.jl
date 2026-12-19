@@ -472,6 +472,28 @@ function device_refusals(Hd, Hh, N, batch; t=0.37)
     end
 end
 
+# A static object on one device as an observable of a state on the other, through `expect` of a ket and of a density,
+# `dot` (the e_ops call of the solvers) and `sesolve` with the object in e_ops, refused with the same ArgumentError.
+# `Od` is on the device and `Oh` the same on the host, on N states, and `H` a host Hamiltonian on N states for the solve.
+function observable_refusals(Od, Oh, N, H)
+    x = ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:N]; x ./= norm(x)
+    ρ = x * x'
+    for (O, on) in ((Od, CuArray), (Oh, Array))
+        there(y) = on === CuArray ? Array(y) : CuArray(y)
+        S = on === CuArray ? CuArray(x) : x
+        for (f, y) in ((() -> expect(O, Qobj(there(x); type=Ket(), dims=N)), there(x)),
+                       (() -> expect(O, Qobj(there(ρ); type=Operator(), dims=N)), there(ρ)),
+                       (() -> dot(there(x), O.data, there(x)), there(x)))
+            e = try f(); nothing catch err; err end
+            @test e isa ArgumentError && e.msg == _devmsg(S, "input", y)
+        end
+        @test expect(O, Qobj(on === CuArray ? CuArray(x) : x; type=Ket(), dims=N)) ≈ expect(Oh, Qobj(x; type=Ket(), dims=N))
+    end
+    e = try sesolve(H, Qobj(x; type=Ket(), dims=N), [0.0, 0.1]; e_ops=[Od], progress_bar=Val(false)); nothing catch err; err end
+    @test e isa ArgumentError && occursin("Give the state on the operator's device", e.msg)
+    return nothing
+end
+
 @testset "Hamiltonian objects refuse a state on the other device ($kind)" for (kind, sys) in SYSTEMS
     if !CUDA.functional()
         @test_skip "no functional CUDA device"
@@ -486,6 +508,10 @@ end
             # the dressed basis lives on the host, and its interaction frame is an object of this package
             device_refusals(nothing, first(drive_hamiltonian(sys, drives; frame=:interaction, n=N, batch)), N, true)
         end
+        observable_refusals(qt_hamiltonian(sys; basis=:bare, on=CuArray), qt_hamiltonian(sys; basis=:bare), N,
+                            qt_hamiltonian(sys; basis=:bare))
+        observable_refusals(qt_operator(sys, (:phi_1, nport()); basis=:bare, on=CuArray),
+                            qt_operator(sys, (:phi_1, nport()); basis=:bare), N, qt_hamiltonian(sys; basis=:bare))
         # sesolve with a state on the other device ends in the same refusal
         Hg, _ = drive_hamiltonian(sys, drives; basis=:bare, frame=:interaction, on=CuArray)
         Hh, _ = drive_hamiltonian(sys, drives; basis=:bare, frame=:interaction)
