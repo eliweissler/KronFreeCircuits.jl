@@ -35,6 +35,7 @@ makedocs(;
             "Two tunable transmons" => "examples/two_transmons_zz.md",
             "A soft zero-pi qubit" => "examples/soft_zero_pi.md",
             "Two coupled soft zero-pi qubits" => "examples/two_zero_pi.md",
+            "Time evolution of two transmons" => "examples/time_evolution.md",
         ],
         "Extending" => "extending.md",
         "Experimental" => "experimental.md",

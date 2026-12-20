@@ -7,6 +7,7 @@
 `using QuantumToolbox` loads an extension that turns a materialized `System` into QuantumToolbox objects.
 `drive_hamiltonian` gives a Hamiltonian for `sesolve`, and `drive_liouvillian` gives a master equation for `mesolve`.
 Both work in either of two bases of a node of the tree.
+[Time evolution of two transmons](@ref) runs each workflow once, from a π pulse to a noisy CZ gate, and this page gives the rules behind them.
 
 ## Bases and nodes
 
