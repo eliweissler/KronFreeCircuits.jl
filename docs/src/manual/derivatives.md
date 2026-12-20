@@ -60,6 +60,7 @@ Near degeneracies are reported, not hidden.
 Derivatives need the eigenvectors of states that were computed but not kept, so nodes retain them by default (`retain`, see [`Node`](@ref)).
 A retaining `Dense` node computes its full decomposition, which costs time and makes stored sweeps larger.
 `retain = :never` turns retention off, and a `Dense` node without it is re-diagonalized by the derivative pass.
+Within an exactly degenerate pair of kept states the two can pick different rotations (see [Limitations and pitfalls](@ref)).
 
 [Limitations and pitfalls](@ref) lists what derivatives do not support yet.
 

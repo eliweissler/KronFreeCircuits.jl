@@ -36,7 +36,7 @@ For other settings, pass the solver explicitly.
 It warns above about 10 000 states.
 
 **`ShiftInvert()`** is the CPU leaf solver with a completeness check.
-It raises an error rather than miss a state, including on exactly degenerate levels (see [Limitations and pitfalls](@ref)).
+By default it raises an error rather than miss a state, including on exactly degenerate levels (see [Limitations and pitfalls](@ref)).
 
 **`ChebyshevFilter(; on=Array)`** is the default solver for a large coupled leaf, on the CPU or a GPU.
 It has no completeness check, so it can miss a state with no error (see [Limitations and pitfalls](@ref)).

@@ -29,14 +29,16 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error.** Collapse operators given to `mesolve` are not rotated into the interaction frame.
   Give them to `drive_liouvillian`, or use QuantumToolbox's own route with a lab-frame dressed `H`.
 - **No error.** Per-child rate tables in the bare basis are local noise, a different model from dressed tables even without coupling.
-  The two agree on populations only, since a local jump carries the other subsystems' coherences along and a dressed jump does not.
+  Without coupling the two agree on populations only, since a local jump carries the other subsystems' coherences along and a dressed jump does not.
+  With coupling the populations differ too.
 - **No error.** `drive_liouvillian` objects assume a Hermitian density and do not check.
   To build a channel or a process matrix, evolve Hermitian inputs and combine them, rather than evolving `|i⟩⟨j|`.
 - **No error.** QuantumToolbox's two-time correlation functions and spectra evolve `A ρ`, which is not Hermitian, and return wrong numbers with these objects.
   Use a lab-frame dressed `H` from `drive_hamiltonian` with dense collapse operators, which works up to a few tens of levels.
 - **No error.** On a child node that keeps fewer states than its children's product, the dressed solve is the truncated model and the bare solve is not, so they drift apart as the drive reaches the dropped states.
   A `qt_ket` label there can return a poor match, and `dressed_index` warns when the overlap is below one half.
-- **No error, sometimes.** One object used by two tasks at once usually throws an `ArgumentError`, but not every overlap is caught.
+- **No error, sometimes.** One object used by two tasks at once usually throws an `ArgumentError`.
+  Two tasks that take turns, one updating the object's time while the other applies it, are not caught.
   Give each task its own `copy(L)`, and give a threaded `mcsolve` dense observables and collapse operators or run it with `ensemblealg=EnsembleSerial()`.
 - The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 - Only the root and its direct children can be evolved.
@@ -50,8 +52,9 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error.** `Lanczos()` can return too few copies of an exactly degenerate level.
   Use `Dense()` or a block solver for degenerate levels.
 - **No error.** `LOBPCG(guard=0)` drops the columns that guard against a missed lower state.
-- `ShiftInvert()` raises an error on exactly degenerate levels rather than miss one.
+- By default `ShiftInvert()` raises an error on exactly degenerate levels rather than miss one.
   Use `Dense()` or `ChebyshevFilter()` on such a leaf.
+- **No error.** `ShiftInvert(certify=false)` skips the completeness check and can undercount a degenerate level.
 - `LOBPCG()` works poorly on phase-grid leaves, whose diagonal it relies on.
 - `Dense()` warns above about 10 000 states.
 
@@ -78,6 +81,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
 
 - **No error.** Derivatives are of the calculation as performed, with the kept states, bases, frame, solvers, arithmetic and phase convention held fixed.
 - **No error.** For second derivatives use `derivatives(...; order=2)`, not the ChainRules rule differentiated twice.
+- **No error.** With retention, the rotation inside an exactly degenerate pair of kept states can differ from the one without it.
 - Kept states that mix strongly over `scale` form a near-degenerate block whose Taylor expansion is not trusted, so read their levels with `block_levels`.
   Exactly degenerate coupled states give `NaN` derivatives and a warning.
 - Not supported yet are nodes phased by `phase=:follow` with `previous`, `GivenSystem` children unless `given_independent=true`, third order, derivatives with respect to the frame or the bases, and reverse mode.
