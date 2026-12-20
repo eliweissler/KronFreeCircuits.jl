@@ -394,7 +394,7 @@ Keywords
   given (a port, a term factor, a drive operator or a local `M`), imaginary parts no larger than `eps(Float64)^2`
   times the largest entry of that operator in magnitude are dropped, and the operator is stored real. The sum `M†M` it
   forms is stored real only when its imaginary parts are exactly zero. On the device a real factor is applied with
-  real arithmetic, about half the work of a complex one, and on the host as a complex matrix with a zero imaginary
+  real arithmetic, and on the host as a complex matrix with a zero imaginary
   part. A drive whose port is one factor equal to a factor of a term of `H₀` on the same child may share that term's
   product, its share added to the coefficient of a one-factor term or to the second product of a two-factor term,
   where that costs no more. A term shares the product of one of its factors, the first that a drive asks for. Equal
@@ -454,24 +454,15 @@ basis axis takes no table.
 !!! note "Per-child tables are not the dressed tables"
     Per-child tables are local noise, a different model from the dressed tables even without coupling. Their dressed
     equivalent is a set of dressed `c_ops` `V' * kron(…, M, …) * V`, one per rank-one operator of the table, with
-    `V = eigenvectors(sys, node)` and axis 1 last in `kron`. The manual section
-    [Per-subsystem tables](@ref) says how the two models differ and shows it.
+    `V = eigenvectors(sys, node)` and axis 1 last in `kron`. [Limitations and pitfalls](@ref) says how the two
+    models differ.
 
 In the bare basis the commutator costs one block apply of the node's operator on the N columns of `ρ` and one per
 drive port, plus O(N²).
 
 **How many collapse operators**
 
-With the default kernels `c_ops` is sized for a handful to a few tens of operators. The tables are for thousands of
-rank-one terms. The script `bench/master_equation/rhs_timing.jl` times one call of the bare `L` at N = 576, two
-subsystems of 24 states each and one drive. The figures below are with the default kernels. These figures are of one
-machine, an Intel Core i7-11700K with 8 threads and an NVIDIA RTX A4500. On the host the tables (case `bare_tables`)
-added about 5 % to the call without noise (`bare_none`), of about 7 ms, close to the scatter of the timing over
-repeated runs. On the GPU the difference, about 0.1 ms on 1.3 ms, was within the scatter of the measurement. The same
-noise given as 96 local `c_ops`, one per rank-one entry of the tables (`bare_local_equiv`), took 83.1 times as long
-per call as the tables on the host and 78.5 times on the GPU. With `kernels=:fast` the call without noise took 2.8 ms
-on the host and 0.33 ms on the GPU, and the 96 local `c_ops`, which it takes into the tables, cost 1.02 and 0.99 times
-the tables.
+Use the tables for many rank-one jumps, and `c_ops` for a few general operators.
 
 **Frames**
 

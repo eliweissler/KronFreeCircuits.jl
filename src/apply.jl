@@ -974,8 +974,7 @@ end
 columns `⊗_a U_a[:, i_a]` (axis 1 fastest) of `separable_eigenbases(H)` with the `k` smallest summed energies
 `Σ_a λ_a[i_a]` (`partialsortperm` over the length-`prod(dims)` Kronecker sum of the `λ_a`, which is
 smaller than the result). The block is built on `on` from the chosen per-axis eigenvectors with one broadcast per
-axis, so on a device its entries are never held or moved on the host (coupled zero-pi leaf, 54300 × 340, about
-0.07 s of host allocation and upload on the A4500).
+axis, so on a device its entries are never held or moved on the host.
 When every `U_a` is the identity (a branch, whose axes are already eigenbases) the columns are the
 unit vectors of the `k` smallest entries of the full diagonal `_full_diagonal(H)` (the fused diagonal plus the
 diagonals of the kept terms, which include diagonal matrices that are not `DiagonalOp`s and the port couplings).

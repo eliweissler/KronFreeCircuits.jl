@@ -137,8 +137,8 @@ lowest states.
   return a 4-fold ground level as two copies, with passing residuals. The certificate detects the
   shortfall and raises, and `Dense()` or `ChebyshevFilter()` (a block method) is the solver for such a leaf. A
   degenerate level straddling `E_m` leaves no gap to cut in and also raises. The certificate costs one more
-  Lanczos pair and one `LDLᵀ` factorization (two if the first breaks down), a few milliseconds on a single-mode
-  leaf. `certify=false` runs no completeness check, so a degenerate level may be undercounted silently.
+  Lanczos pair and one `LDLᵀ` factorization (two if the first breaks down). `certify=false` runs no completeness
+  check, so a degenerate level may be undercounted silently.
 - `maxnnz` is the nonzero cap of `sparse(H)`. A larger operator is refused before assembly.
 """
 struct ShiftInvert <: Solver
@@ -240,8 +240,7 @@ interval and amplifies everything below it, then orthonormalizes and performs Ra
   dropped and refilled with random vectors. `:cholqr` is CholeskyQR2 (Fukaya et al. 2014), a Cholesky factorization of the
   Gram matrix applied twice. It is cheaper than SVQB and orthonormal to working precision while the block's condition number
   stays below about `1/√eps`. A pass whose factorization fails, or whose factor has a diagonal ratio above `0.1/√eps`, hands
-  that block to SVQB instead. On the coupled zero-pi leaf `:cholqr` took 2.63 s on an RTX A4500 against 2.82 s for `:svqb`,
-  and 7.96 s against 8.1 s on 8 CPU threads, with the same accuracy.
+  that block to SVQB instead.
 - `bound` is the upper end `λ_max` of the filtered interval. `:gershgorin` uses
   [`gershgorin_bound`](@ref KronFreeCircuits.gershgorin_bound), a rigorous bound, and a finite number is used as given. A
   number below the true largest eigenvalue amplifies the top of the spectrum. This is detected (a
@@ -289,8 +288,7 @@ and builds an orthonormal basis of the block Krylov space of the filtered operat
 unlocked columns wide. Rayleigh–Ritz with `H` on that basis then replaces the unlocked columns. A cycle counts as
 one iteration for `maxiter` and the `callback`, and its columns lock by the same residual rule, with the same guards.
 The first cycle starts from the product states as they stand, so the callback's residuals at iteration 0 are `Inf`.
-A cycle needs far fewer filter applications than filter iterations on the whole block. On the A4500 the coupled
-zero-pi leaf at `m = 300` went from 111962 column applies to about 40000 and from 2.95 s to 0.66 s.
+A cycle needs far fewer filter applications than filter iterations on the whole block.
 
 A cycle restarts from fewer columns than the block holds, and its Krylov space holds at most as many copies of a
 degenerate level as its start block has columns. Three checks cover that.
@@ -318,8 +316,7 @@ solver's storage, released when the cycles end.
 A leaf operator stored as fused global bands (no dense factor, at most 64 flat-index offsets) applies each
 recurrence step `C = (2/e)(H B − c B) − A` in one pass over the block, with one kernel on a device and a
 threaded loop on the host. The host loop uses at most 4 threads, since the step is memory-bound and more threads
-gain little (on the 8-core benchmark machine the coupled zero-pi leaf took 21.6, 12.2, 8.7 and 8.1 s on 1, 2, 4
-and 8 threads). Other operators apply `H` and update the recurrence as two passes.
+gain little. Other operators apply `H` and update the recurrence as two passes.
 
 # References
 
@@ -371,12 +368,9 @@ the node's kind, product dimension and storage.
   where the block solvers are unreliable (a node whose children kept their states by an energy window can be small
   without notice).
 - Otherwise, at a single-mode leaf (one basis child), `ShiftInvert()` on the host, whatever `on` is. Its matrix is
-  banded, so the shifted factorization takes milliseconds, and on fluxonium grids and transmon charge bases up to
-  16 000 states it took 0.1 to 0.5 s with its inertia certificate, against 0.1 to 0.5 s for `ChebyshevFilter` on an
-  A4500 GPU with no certificate. The parent copies the kept result onto its own storage.
-- Otherwise, at a coupled leaf (two or more basis children), `ChebyshevFilter(on=on)`, on the host or a device. On the coupled
-  zero-pi leaf (54 300 states, lowest 300) it took 3.0 s on 8 CPU threads against 22 s for `ShiftInvert()`, and
-  0.65 s on an A4500 GPU. Pass
+  banded, so the shifted factorization is cheap, and it comes with an inertia certificate. The parent copies the kept
+  result onto its own storage.
+- Otherwise, at a coupled leaf (two or more basis children), `ChebyshevFilter(on=on)`, on the host or a device. Pass
   `ShiftInvert()` explicitly on the CPU when the inertia certificate matters, or on a fine phase grid where
   Chebyshev's residuals stall (see [`ChebyshevFilter`](@ref)).
 - Otherwise, at a branch, `LOBPCG(preconditioner=:ritz, seed=:product, on=on)`.
