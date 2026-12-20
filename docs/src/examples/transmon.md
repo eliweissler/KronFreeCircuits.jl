@@ -2,7 +2,7 @@
 
 A transmon's levels depend on the offset charge `n_g`, and that dependence falls off exponentially in `√(E_J/E_C)`.
 This page redraws Fig. 2 of Koch et al., [Phys. Rev. A 76, 042319 (2007)](https://doi.org/10.1103/PhysRevA.76.042319).
-Each point is one call to `materialize`, which takes about a millisecond for a single charge-basis leaf.
+Each point is one call to `materialize`.
 
 ```@example transmon
 using KronFreeCircuits, CairoMakie

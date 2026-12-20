@@ -19,7 +19,7 @@ import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
 from circuit_quantization.loops import default_tree
 
-# Parameters as in the paper's Table I: E_C^theta, E_C^phi of the uncoupled qubit (C_theta = 2C + 2C_J + C_0,
+# Parameters as in the paper's Table I, E_C^theta, E_C^phi of the uncoupled qubit (C_theta = 2C + 2C_J + C_0,
 # C_phi = 2C_J + C_0), E_Cc of each coupling capacitor, E_C0 of each ground capacitor, E_L, E_J1, E_J2 (GHz).
 ECt, ECp, ECc, EC0, EL = sym.symbols("E_Ctheta E_Cphi E_Cc E_C0 E_L", positive=True)
 xJ = 2 * ECp * EC0 / (EC0 - ECp)      # each junction's capacitance C_J (1/E adds like a capacitance)
@@ -38,19 +38,19 @@ def zero_pi(q, a, b, c, d):
            [Branch(f"C0_{n}", n, 0, C=cq.ghz_to_farad(EC0)) for n in (a, b, c, d)]
 
 
-# Circuit (a): nodes 1, 4, 5, 8 couple to island 10 and nodes 2, 3, 6, 7 to island 9.
+# Circuit (a), nodes 1, 4, 5, 8 couple to island 10 and nodes 2, 3, 6, 7 to island 9.
 coupler = [Branch(f"Cc_{n}_{i}", n, i, C=cq.ghz_to_farad(ECc))
            for i, nodes in ((10, (1, 4, 5, 8)), (9, (2, 3, 6, 7))) for n in nodes]
 circuit = Circuit(zero_pi(1, 1, 2, 3, 4) + zero_pi(2, 5, 6, 7, 8) + coupler, ground=0)
 
-# Each qubit's ring (closed by L<q>b) carries its external flux; the capacitive loops carry none.
+# Each qubit's ring (closed by L<q>b) carries its external flux, and the capacitive loops carry none.
 fluxes = {name: 0 for name in Loops.from_circuit(circuit).names}
 for q in (1, 2):
     fluxes[f"L{q}b"] = cq.phase_to_weber(-sym.Symbol(f"varphi_ext{q}", real=True))
 loops = Loops.from_tree(circuit, default_tree(circuit), fluxes)
 
 # Columns theta1, phi1, theta2, phi2, zeta1, zeta2 of the ten node fluxes, then the non-dynamical
-# directions: Sigma1 - Sigma2, the two coupler-island combinations and the sum of all nodes (all free).
+# directions Sigma1 - Sigma2, the two coupler-island combinations and the sum of all nodes (all free).
 s = 1 / sym.sqrt(2)
 M = sym.Matrix([[1, 1, s], [-1, -1, s], [-1, 1, -s], [1, -1, -s]]) / 2      # theta, phi, zeta of one qubit
 Z = sym.zeros(10, 10)

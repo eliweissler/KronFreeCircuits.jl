@@ -31,7 +31,7 @@ energies(sys, q1)                       # q1's kept energies
 ```
 
 ```@example trees
-size(eigenvectors(sys)), size(eigenvectors(sys, q1))   # root: 36 product states × 12 kept; q1: 61 charges × 6 kept
+size(eigenvectors(sys)), size(eigenvectors(sys, q1))   # the root keeps 12 of 36 product states, q1 keeps 6 of 61 charges
 ```
 
 The spec's scalar constant is added once, at the root, so the `energies` of child nodes exclude it.
@@ -68,7 +68,6 @@ port(sys, :phi, nport())                             # the charge n in the kept 
 
 A gate drive `n_g → n_g + n_g^{AC}(t)` on a single mode adds `-8 E_C n_g^{AC}(t) n̂`, so the kept `nport()` matrix is the drive operator.
 This gauge makes the grid operators complex (see [Real arithmetic](real_arithmetic.md)).
-At `n_g = ½` it also leaves the sweet-spot doublets degenerate only to discretization error, `O(Δ^order)`.
 
 ## Computing and keeping
 
@@ -116,9 +115,8 @@ Read one with `port(sys, [(:phi_1, expiphi(1)), (:phi_4, expiphi(-1))], node)`.
 
 ## Phases
 
-By default each kept state's phase makes its full-space amplitude real and positive at one point.
-At a leaf that point is its largest entry with nonnegative coordinates, and at a branch the joint peak of its dominant product component.
-`phase = :follow` instead aligns each state with the previous solution of a sweep.
+By default each kept state's global phase makes it real and positive at one fixed point of its wavefunction.
+In a sweep, `phase = :follow` instead aligns each state with the previous solution, which keeps signs continuous.
 
 ## Bare-state bookkeeping
 
@@ -153,8 +151,7 @@ sys = materialize(top, spec, θ; extra_terms=coupling)
 energies(sys)[1:4] .- energies(sys)[1]
 ```
 
-Don't include the spec constant in its energies, since `materialize` adds it once at the root.
-For a `GivenSystem` built from a `System`, use `energies(sys) .- real(sys.constant(sys.θ))`.
+Leave the spec's constant out of its energies, as `energies(sys) .- real(sys.constant(sys.θ))` for one built from a `System`.
 A term whose factors all lie on the given mode (a drive or a Stark shift) is applied at its parent through the given operators.
 
 ## Sweeps and warm starts

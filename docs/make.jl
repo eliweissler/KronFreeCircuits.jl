@@ -37,6 +37,7 @@ makedocs(;
             "Two coupled soft zero-pi qubits" => "examples/two_zero_pi.md",
             "Time evolution of two transmons" => "examples/time_evolution.md",
         ],
+        "Limitations and pitfalls" => "limitations.md",
         "Extending" => "extending.md",
         "Experimental" => "experimental.md",
         "API reference" => ["Exported" => "api/exported.md", "Public and experimental" => "api/public.md"],

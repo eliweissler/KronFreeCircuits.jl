@@ -8,9 +8,9 @@ To write your own, see [Extending](@ref).
 
 `Auto(; dense_cutoff=1000, on=Array)` resolves to one of four solvers.
 
-- `Dense()` for a node of at most `dense_cutoff` product states, or when `0 < compute` and the dimension is below `3 compute + 5`, where the block solvers are unreliable.
-- `ShiftInvert()` for a larger single-mode leaf, always on the host. Its banded matrix factors in milliseconds, so it beats every device solver measured there.
-- `ChebyshevFilter(on=on)` for a larger coupled leaf, on the host or a device.
+- `Dense()` for a node of at most `dense_cutoff` product states, or one too small for the block solvers.
+- `ShiftInvert()` for a larger single-mode leaf, always on the CPU.
+- `ChebyshevFilter(on=on)` for a larger coupled leaf, on the CPU or a GPU.
 - `LOBPCG(preconditioner=:ritz, seed=:product, on=on)` for a larger branch.
 
 `compute = 0` (all eigenpairs) needs a node whose solver is, or resolves to, `Dense`.
@@ -35,28 +35,18 @@ For other settings, pass the solver explicitly.
 **`Dense()`** diagonalizes the full product-space matrix.
 It warns above about 10 000 states.
 
-**`ShiftInvert()`** is the certified CPU leaf solver.
-It solves LinearSolve.jl's `EigenvalueProblem` with the `KrylovKitEigen` backend on `(H − σI)⁻¹`, with a sparse Cholesky factorization and `σ` below the spectrum.
-It works in the operator's element type, so a real node factors a real matrix (see [Real arithmetic](real_arithmetic.md)).
-By default, an inertia count certifies that no state was missed, and it raises when Lanczos missed copies of a degenerate level.
-Use `Dense()` or `ChebyshevFilter()` on a leaf with exactly degenerate levels.
+**`ShiftInvert()`** is the CPU leaf solver with a completeness check.
+It raises an error rather than miss a state, including on exactly degenerate levels (see [Limitations and pitfalls](@ref)).
 
-**`ChebyshevFilter(; on=Array)`** is the default solver for a large coupled leaf, on the host or a GPU.
-It uses Chebyshev-filtered subspace iteration, seeded from the separable part's lowest product states plus noise and guard columns.
-On a large coupled leaf it starts with block Krylov cycles on the filtered operator, and `ChebyshevFilter(krylov=0)` turns them off.
-It has no completeness certificate.
-Keep `tol ≤ 1e-6` and the default `extra`, and use `ShiftInvert()` or `Dense()` when a missed state would matter.
+**`ChebyshevFilter(; on=Array)`** is the default solver for a large coupled leaf, on the CPU or a GPU.
+It has no completeness check, so it can miss a state with no error (see [Limitations and pitfalls](@ref)).
 
-**`LOBPCG()`** is a block solver.
+**`LOBPCG()`** is the block solver for branches.
 It resolves degenerate clusters, takes a warm start, and runs on a GPU with `on=CuArray`.
-Both its preconditioners use only the diagonal of `H`.
-That works at a branch, whose diagonal holds the children's energies.
-It works poorly on a phase-grid leaf, where the kinetic stencil puts the same large constant on every diagonal entry.
-The `guard` extra columns make a missed lower state unlikely, but on a stiff grid leaf they can set the iteration count.
-For warm leaf sweeps, `guard=0` avoids this at the cost of that safety.
+Its `guard` columns protect against a missed lower state, so keep them unless you know you can do without.
 
-**`Lanczos()`** is KrylovKit's single-vector Krylov solver on the host.
-It needs no tuning, but it has no warm start and does not resolve exactly degenerate eigenvalues.
+**`Lanczos()`** is KrylovKit's single-vector Krylov solver on the CPU.
+It needs no tuning, but it has no warm start and can miss copies of a degenerate level (see [Limitations and pitfalls](@ref)).
 
 ## Choosing
 
@@ -85,7 +75,7 @@ sys, records = KronFreeCircuits.node_timings(() -> materialize(Node([leaf, zeta]
 
 ## GPUs
 
-On a CUDA machine, `using CUDA, cuTENSOR` loads the package extension, and `LOBPCG(on=CuArray)` or `ChebyshevFilter(on=CuArray)` stores a node's operator and block on the device.
-`Auto(on=CuArray)` does so only for a node it resolves to a device solver.
-A node of at most `dense_cutoff` states still resolves to `Dense()` on the host, and a single-mode leaf to `ShiftInvert()` on the host.
-Energies, eigenvectors and ports come back as host arrays, and ports are formed on the host after the solve.
+On a CUDA machine, `using CUDA, cuTENSOR` loads the package extension, and `LOBPCG(on=CuArray)` or `ChebyshevFilter(on=CuArray)` stores a node's operator and block on the GPU.
+`Auto(on=CuArray)` does so only for a node it resolves to a GPU solver.
+A node of at most `dense_cutoff` states still resolves to `Dense()` on the CPU, and a single-mode leaf to `ShiftInvert()` on the CPU.
+Energies, eigenvectors and ports come back as CPU arrays, and ports are formed on the CPU after the solve.

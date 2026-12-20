@@ -16,11 +16,11 @@ import circuit_quantization as cq
 from circuit_quantization import Branch, Circuit, Loops, quantize
 from circuit_quantization.loops import default_tree
 
-# Parameters as in the paper: E_C^theta, E_C^phi, E_J, E_L (GHz), junction asymmetry dE_J, external flux.
+# Parameters as in the paper, E_C^theta, E_C^phi, E_J, E_L (GHz), junction asymmetry dE_J and external flux
 ECt, ECp, EJ, EL = sym.symbols("E_Ctheta E_Cphi E_J E_L", positive=True)
 dEJ, vx = sym.symbols("dE_J varphi_ext", real=True)
 
-# Element charging energies (1/E adds like a capacitance). With C_phi = 2 C_J and C_theta = 2 C + 2 C_J:
+# Element charging energies (1/E adds like a capacitance), with C_phi = 2 C_J and C_theta = 2 C + 2 C_J
 xJ = 2 * ECp                          # each junction's capacitance C_J
 xC = 2 * ECt * ECp / (ECp - ECt)      # each large capacitor C
 circuit = Circuit([
@@ -32,12 +32,12 @@ circuit = Circuit([
     Branch("C2", 2, 4, C=cq.ghz_to_farad(xC)),
 ])
 
-# The ring J1 L1 J2 L2 (closed by L2) carries the external flux; the capacitive loops carry none.
+# The ring J1 L1 J2 L2 (closed by L2) carries the external flux, and the capacitive loops carry none.
 fluxes = {name: 0 for name in Loops.from_circuit(circuit).names}
 fluxes["L2"] = cq.phase_to_weber(-vx)
 loops = Loops.from_tree(circuit, default_tree(circuit), fluxes)
 
-# Columns theta, phi, zeta, Sigma of the node fluxes; Sigma is cyclic in this floating circuit.
+# Columns theta, phi, zeta, Sigma of the node fluxes, with Sigma cyclic in this floating circuit
 s = 1 / sym.sqrt(2)
 Z = sym.Matrix([[1, 1, s, 1], [-1, -1, s, 1], [-1, 1, -s, 1], [1, -1, -s, 1]]) / 2
 res = quantize(circuit, loops, Z, ("c", "e", "h", "cy"))

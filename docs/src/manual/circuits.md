@@ -12,7 +12,7 @@ circuit-quantization's `save_spec` writes a `kronfree-spec` version 1 file. Its 
 
 ```python
 from circuit_quantization.io import save_spec
-save_spec(res, "my_circuit.json")   # res: a quantization result
+save_spec(res, "my_circuit.json")   # res is a quantization result
 ```
 
 `load_spec` reads the file.
@@ -80,15 +80,12 @@ From here it goes into a tree like any other spec.
 circuit-quantization's [KITE example](https://circuit-quantization.readthedocs.io/en/latest/examples/kite.html) is a circuit whose levels converge much faster in a rotated frame.
 
 `Spec(res; frame=S)` keeps the parameters symbolic and returns exactly what `load_spec` reads from the corresponding file.
-It takes about a second, which suits a frame fixed once before a parameter sweep.
+Use it for a frame fixed once before a parameter sweep.
+`QuantizedCircuit(res; values=θ)` evaluates the circuit once, and `Spec(qc, S)` then gives a numeric spec for each new frame.
+Use that pair inside a loop that optimizes the frame.
+The numeric route is much quicker per frame.
 
-`QuantizedCircuit(res; values=θ)` evaluates the circuit once, after which `Spec(qc, S)` gives a numeric spec in about 0.13 ms.
-Use it inside a loop that optimizes the frame.
-
-Offset charges transform as `S_ccᵀ n_g`, with `S_cc` the compact block of `S`.
-The new frame reuses the names `n_g1`, `n_g2`, … for the transformed offsets, so `n_g1` in the new frame isn't the old `n_g1`.
-`Spec(qc, S)` does this substitution for you.
-With `Spec(res; frame=S)` you pass the transformed values yourself.
+Offset charges transform as `S_ccᵀ n_g`, and the new frame reuses the names `n_g1`, `n_g2`, … for them, so pass transformed values to `Spec(res; frame=S)` (see [Limitations and pitfalls](@ref)).
 
 ### Round-off zeroing
 

@@ -2,6 +2,7 @@
 
 `derivatives` gives the first and second derivatives of every kept energy, kept state and port of a materialized tree with respect to named parameters, at the root and at every node.
 They are computed by perturbation theory carried upward through the tree, children first, with no autodiff engine and no re-solve.
+The cost is one pass per parameter and per mixed pair.
 
 Take two coupled transmons.
 
@@ -47,8 +48,6 @@ b.states, block_levels(b, (g=0.2,))  # the block's levels at g + 0.2, from its e
 These are derivatives of the calculation as performed.
 The kept-state selection, the bases and grids, the frame, the solvers, the arithmetic and the phase convention are all held fixed.
 They agree with finite differences of `materialize` to within the finite differences' own error.
-At an iterative node the part of each state derivative outside the computed states comes from a linear solve.
-Its residuals are in `d.linear_solves`, and the [`derivatives`](@ref) docstring gives its accuracy at very weak couplings.
 
 A pair of kept states forms a block when their coupling `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx` exceeds `r = 0.1` times their detuning, with `δx` from `scale`.
 The point derivatives are the true derivatives whatever the blocks.
@@ -57,23 +56,12 @@ Without `scale` only exact degeneracies are looked for.
 Near degeneracies are reported, not hidden.
 - Two coupled kept states degenerate within `degenerate_tol` give `NaN` derivatives, a warning, and a block.
 - A kept state degenerate with, or close to, an unkept computed state gives a warning and an entry in `d.boundary`.
-- At an iterative node, a kept state at or above an uncomputed one is an error.
-  Raise `compute`.
-- A `NaN` child propagates `NaN` to its ancestors, with one warning per node.
 
 Derivatives need the eigenvectors of states that were computed but not kept, so nodes retain them by default (`retain`, see [`Node`](@ref)).
 A retaining `Dense` node computes its full decomposition, which costs time and makes stored sweeps larger.
 `retain = :never` turns retention off, and a `Dense` node without it is re-diagonalized by the derivative pass.
-With retention, the rotation inside an exactly degenerate pair of kept states can differ from the one without it.
 
-**Not supported.**
-- Nodes phased by `phase = :follow` with `previous`.
-  Re-materialize without `previous`, or set `phase = :positive_sector` (`follow(...)` defaults to `:follow`).
-- `GivenSystem` children, unless `given_independent = true`.
-- Third order, derivatives with respect to the frame or the bases, and reverse mode.
-  The cost is one pass per parameter and per mixed pair.
-
-Augmented children are differentiated with their basis held fixed.
+[Limitations and pitfalls](@ref) lists what derivatives do not support yet.
 
 ## Gradients through ChainRules
 
@@ -82,8 +70,8 @@ Augmented children are differentiated with their basis held fixed.
 ```julia
 using Zygote
 L(θ) = (y = spectrum(root, spec, θ; ports=[(:phi_1, nport())]); y.energies[2] - y.energies[1] + abs2(y.ports[1][1, 2]))
-Zygote.gradient(L, θ)[1]            # a NamedTuple: ∂L/∂E_J1, …, ∂L/∂g
+Zygote.gradient(L, θ)[1]            # a NamedTuple of ∂L/∂E_J1, …, ∂L/∂g
 ```
 
 The rules run `derivatives` to first order.
-For second derivatives use `derivatives(...; order = 2)`, not the rule differentiated twice.
+For second derivatives use `derivatives(...; order=2)`, not the rule differentiated twice.

@@ -51,7 +51,8 @@ KronFreeCircuits.operator
 
 ## Experimental module
 
-`using KronFreeCircuits.Experimental` brings these into scope; see [Experimental](../experimental.md).
+`using KronFreeCircuits.Experimental` brings these into scope.
+See [Experimental](../experimental.md).
 
 ```@docs
 KronFreeCircuits.Experimental

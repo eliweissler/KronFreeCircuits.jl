@@ -22,7 +22,7 @@ Pkg.add(url="https://github.com/eliweissler/KronFreeCircuits.jl")
 
 ## A first example
 
-A transmon.
+This solves a single transmon.
 Run the examples from the package's `test/fixtures/generated`, where their specs are (see [Getting started](@ref)).
 
 ```@example index
@@ -45,3 +45,4 @@ port(sys, :phi_1, nport())                              # the charge operator in
 - [A soft zero-pi qubit](@ref) solves the Gyenis et al. device and draws its wavefunctions.
 - [Two coupled soft zero-pi qubits](@ref) couples two of them as in Liu, Weissler and Combes, with a three-level tree and the static ZZ rate.
 - [Time evolution of two transmons](@ref) drives two coupled transmons with QuantumToolbox, through the Schrödinger and the master equation in both bases, and ends with a noisy CZ gate.
+- [Limitations and pitfalls](@ref) lists what can go wrong without an error, and what is not supported yet.

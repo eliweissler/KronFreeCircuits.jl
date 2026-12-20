@@ -1,33 +1,33 @@
 # Real arithmetic
 
-Real arithmetic is 2.3× faster on CPU and 2.6× faster on an A4500 GPU for the two-zero-pi benchmark tree, so a node runs in `Float64` whenever its structure guarantees a real Hamiltonian at every θ.
+A node runs in `Float64` whenever its structure guarantees a real Hamiltonian at every θ.
+Real arithmetic saves time and memory.
 The decision comes from the terms and the tree, not from parameter values.
 Every port must have a known behaviour under conjugation, and every coefficient must respect it.
 A coefficient that isn't real-analytic in θ, such as `abs` or `sign`, makes the node complex.
 So does any complex child.
+
+In practice the transmon and fluxonium leaves, the symmetric zero-pi at any flux and `n_g`, and the two-zero-pi parent are real.
+The asymmetric zero-pi is complex.
+So is a `PeriodicGrid` mode whose `n_g` is a parameter or the literal `"0.5"`, but the literal `"0"` is real.
+A circuit that is complex by structure but real at special parameter values (a charge-basis SQUID at zero flux) stays complex.
+
+!!! details "Port characters"
+    Each basis declares how complex conjugation acts on the ports it serves.
+
+    | Basis | real | imaginary | paired |
+    |---|---|---|---|
+    | `ChargeBasis` | `n`, `n2`, `expiphi(k)` | | `exp2pin(k)` with `exp2pin(-k)` |
+    | `PhaseGrid` | `n2`, `phi`, `phi2`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
+    | `PeriodicGrid` | `n2` | `n` | `expiphi(k)` with `expiphi(-k)` |
+    | `FockBasis` | `phi`, `phi2`, `n2`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
+    | `GivenSystem` | operator with real data | operator with purely imaginary data | none (an operator with both real and imaginary parts nonzero is general and makes its node complex) |
 
 ## Inputs
 
 Parameters are real.
 Pass a complex amplitude as two parameters.
 Spec expressions may not use `im`, `cis` or `cispi`.
-
-## Port characters
-
-Each basis declares how complex conjugation acts on the ports it serves.
-
-| Basis | real | imaginary | paired |
-|---|---|---|---|
-| `ChargeBasis` | `n`, `n2`, `expiphi(k)` | | `exp2pin(k)` with `exp2pin(-k)` |
-| `PhaseGrid` | `n2`, `phi`, `phi2`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
-| `PeriodicGrid` | `n2` | `n` | `expiphi(k)` with `expiphi(-k)` |
-| `FockBasis` | `phi`, `phi2`, `n2`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
-| `GivenSystem` | operator with real data | operator with purely imaginary data | none (an operator with both real and imaginary parts nonzero is general and makes its node complex) |
-
-In practice the transmon and fluxonium leaves, the symmetric zero-pi at any flux and `n_g`, and the two-zero-pi parent are real.
-The asymmetric zero-pi is complex.
-So is a `PeriodicGrid` mode whose `n_g` is a parameter or the literal `"0.5"`, but the literal `"0"` is real.
-A circuit that is complex by structure but real at special parameter values (a charge-basis SQUID at zero flux) stays complex.
 
 ## Controlling it
 

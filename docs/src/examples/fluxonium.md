@@ -2,6 +2,7 @@
 
 A fluxonium's mode is extended, so it goes on a `PhaseGrid`.
 This page sweeps the external flux over one flux quantum, reads transition matrix elements from extra ports, and then uses [`derivatives`](@ref) for the flux sensitivity of the qubit frequency.
+It ends with the two lowest wavefunctions at half flux.
 The parameters are those of the [Wavefunctions](../manual/wavefunctions.md) page.
 
 ## Spectrum and matrix elements
@@ -90,3 +91,77 @@ save(joinpath(figdir, "flux_sensitivity.png"), fig); nothing # hide
 ```
 
 ![The slope and curvature of the fluxonium qubit frequency against flux, with finite-difference checks of both](flux_sensitivity.png)
+
+## Wavefunctions at half flux
+
+At half a flux quantum the fluxonium's potential is a symmetric double well.
+Its two lowest states are the even and odd combinations of the two wells' ground states.
+Both spread over the two wells in phase, and in charge `|0⟩` is even and `|1⟩` odd.
+The spec leaves out the flux-only constant `E_L φ_ext²/2`, so we add it back to put the levels on the potential.
+The states are shown in the coordinate `x = φ + φ_ext`, where the wells sit at `±x₀`.
+
+```@example fluxonium
+θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
+leaf = Node([:phi_1 => PhaseGrid(-15π, 15π, 901)]; keep=lowest(2))
+sys = materialize(leaf, spec, θ)
+level(sys, θ) = energies(sys) .+ θ.E_L * θ.varphi_ext^2 / 2
+
+E = level(sys, θ)
+φ, ψ = phase_wavefunction(sys)
+n, ψn = charge_wavefunction(sys)
+x = φ .+ θ.varphi_ext                                    # ψ(x) = ψ(φ), and ψ̃_x(n) = e^{-inφ_ext} ψ̃(n)
+ψ, ψn = complex.(ψ), cis.(-n .* θ.varphi_ext) .* ψn
+
+# Fix global phases so the largest value is real and positive (in charge, the largest with n ≤ 0)
+phasefix(v, keep=trues(length(v))) = v .* (c = v[argmax(ifelse.(keep, abs.(v), -1.0))]; conj(c) / abs(c))
+ψ = reduce(hcat, phasefix(ψ[:, i]) for i in 1:2)
+ψn = reduce(hcat, phasefix(ψn[:, i], n .<= 0) for i in 1:2)
+
+# The two levels near half flux, with a dot at the operating point
+f = range(0.44, 0.56, 49)
+Es = map(f) do fi
+    θf = merge(θ, (varphi_ext=2π * fi,))
+    level(materialize(leaf, spec, θf), θf)
+end
+E
+```
+
+The potential is gray, `|0⟩` blue and `|1⟩` orange.
+In charge, dashed lines are imaginary parts.
+
+```@example fluxonium
+V = θ.E_L / 2 .* x .^ 2 .- θ.E_J .* cos.(φ)
+colors, styles = (Makie.RGB(0.12, 0.47, 0.71), Makie.RGB(1.0, 0.5, 0.05)), (:solid, :dash)
+fig = Figure(size=(1000, 330))
+
+ax1 = Axis(fig[1, 1]; xlabel="phase φ + φ_ext", ylabel="energy (GHz)")
+sel = abs.(x) .< 2.2π
+lines!(ax1, x[sel], V[sel]; color=:gray60)
+for i in 1:2
+    y = E[i] .+ 5 .* real.(ψ[sel, i])
+    band!(ax1, x[sel], fill(E[i], count(sel)), y; color=(colors[i], 0.25))
+    lines!(ax1, x[sel], y; color=colors[i], linestyle=styles[i], linewidth=2, label="|$(i - 1)⟩")
+end
+axislegend(ax1; position=:ct, framevisible=false)
+ylims!(ax1, minimum(V[sel]) - 1, E[1] + 14)
+
+ax2 = Axis(fig[1, 2]; xlabel="charge n", ylabel="ψ(n)")
+seln = abs.(n) .< 4.5
+for i in 1:2
+    off = 2.5 * (i - 1)
+    hlines!(ax2, off; color=colors[i], linestyle=:dot, linewidth=1)
+    band!(ax2, n[seln], fill(off, count(seln)), off .+ real.(ψn[seln, i]); color=(colors[i], 0.25))
+    lines!(ax2, n[seln], off .+ real.(ψn[seln, i]); color=colors[i], linewidth=2)
+    lines!(ax2, n[seln], off .+ imag.(ψn[seln, i]); color=colors[i], linewidth=2, linestyle=:dash)
+end
+hideydecorations!(ax2; label=false)
+
+ax3 = Axis(fig[1, 3]; xlabel="flux Φ_ext / Φ₀", ylabel="E₀, E₁ (GHz)")
+for i in 1:2
+    lines!(ax3, f, getindex.(Es, i); color=colors[i], linewidth=2)
+    scatter!(ax3, [0.5], [E[i]]; color=colors[i], markersize=10)
+end
+save(joinpath(figdir, "fluxonium_half_flux.png"), fig); nothing # hide
+```
+
+![A fluxonium at half flux, with the double-well potential with its two lowest states in phase, the same states in charge, and the two levels against flux with a sweet spot at half flux](fluxonium_half_flux.png)

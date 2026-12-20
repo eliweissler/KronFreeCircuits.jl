@@ -22,8 +22,36 @@ The file is plain HDF5 (numbers, strings and arrays only), so h5py can read it w
 
 ```julia
 save_system("kite.jld2", sys; metadata=(note="optimum",))   # retained=false drops the retained eigenvectors
-system_nodes("kite.jld2")                                   # positions of the solved nodes: [[], [1], [2], ...]
+system_nodes("kite.jld2")                                   # positions of the solved nodes, such as [[], [1], [2], ...]
 load_node("kite.jld2", [1])                                 # (; energies, kept, vectors, dims, ports, solver, custom, on) of one node
+```
+
+## Behaviour
+
+- **Coefficients** are stored as strings in the spec grammar, plus `Complex(re, im)` and `Rational(num, den)` literals.
+  `save_system` refuses a coefficient that would not parse back identically.
+- **Spec-built systems** store the spec and only the terms added to it afterwards.
+- **`retained=false`** drops the retained eigenvectors.
+  Derivatives of the loaded system then take slower paths and agree with the original to solver tolerance.
+- **Callbacks and custom solvers** are not saved with their code (see [Limitations and pitfalls](@ref)).
+- **Device.** `load_system(path; on=Array)` sets the device of every solver that has one.
+  The saved device is only recorded, and [`load_node`](@ref) returns it.
+- **Versions.** The format is version 1.
+  Newer packages will keep reading it, and an unknown version is an error.
+
+## Reading with h5py
+
+```python
+import h5py
+
+h5py.get_config().complex_names = ("re", "im")      # complex arrays are stored as (re, im) compounds
+with h5py.File("kite.jld2", "r") as f:
+    E = f["root/energies"][()]                       # eigenvalues
+    V = f["root/vectors"][()]                        # transposed, since Julia is column-major, so V[j] is eigenvector j
+    kind = f["root/kind"][()].decode()               # strings come back as bytes
+    n_leaves = f["root/children/count"][()]
+    # Bool comes back as uint8
+    complete = bool(f["root/retained/complete"][()])
 ```
 
 !!! details "File layout"
@@ -76,35 +104,3 @@ load_node("kite.jld2", [1])                                 # (; energies, kept,
     A tagged value is `<name>/kind` plus `<name>/value`.
     The kinds are `int`, `float`, `bool`, `string`, `ints`, `floats`, `strings`, `matrix_real`, `matrix_complex`, `symbol` (stored as a string), `nothing` (no value), `port` (`value` is the port kind, plus `k`), `modeport` (`mode`, `port_kind`, `k`), `arraytype` (the array type's name) and `unsaved` (a custom solver's setting of none of these kinds, with its type as `value`).
     The saved device is at `settings/solver/fields/on/value`, and callbacks are stored as `nothing`.
-
-## Behaviour
-
-- **Coefficients** are stored as strings in the spec grammar, plus `Complex(re, im)` and `Rational(num, den)` literals.
-  `save_system` refuses a coefficient that would not parse back identically.
-- **Spec-built systems** store the spec and only the terms added to it afterwards.
-- **`retained=false`** drops the retained eigenvectors.
-  Derivatives of the loaded system then take slower paths and agree with the original to solver tolerance.
-- **Callbacks** are not saved.
-  A loaded solver's callback is `nothing`.
-- **Device.** `load_system(path; on=Array)` sets the device of every solver that has one.
-  The saved device is only recorded, and [`load_node`](@ref) returns it.
-- **Custom solvers** are saved by name and settings, so the file loads without the solver's code.
-  Results, ports and derivatives work, and only a new solve fails.
-  Pass `solvers=[MySolver]` to `load_system` to get the solver back.
-- **Versions.** The format is version 1.
-  Newer packages will keep reading it, and an unknown version is an error.
-
-## Reading with h5py
-
-```python
-import h5py
-
-h5py.get_config().complex_names = ("re", "im")      # complex arrays are stored as (re, im) compounds
-with h5py.File("kite.jld2", "r") as f:
-    E = f["root/energies"][()]                       # eigenvalues
-    V = f["root/vectors"][()]                        # transposed: Julia is column-major, so V[j] is eigenvector j
-    kind = f["root/kind"][()].decode()               # strings come back as bytes
-    n_leaves = f["root/children/count"][()]
-    # Bool comes back as uint8
-    complete = bool(f["root/retained/complete"][()])
-```

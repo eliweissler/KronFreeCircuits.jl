@@ -1,9 +1,8 @@
 # Time evolution of two transmons
 
-This page runs each time-evolution workflow of the QuantumToolbox extension once, on two capacitively coupled transmons.
-The Schrödinger equation comes first, in the dressed basis and in the bare basis, and then the master equation with decay and dephasing given in each of the ways the extension takes them.
-The last section puts these together in a noisy CZ gate.
-The rules behind each call, the frames and the conversions are in [Time evolution with QuantumToolbox](@ref), and this page links to it where a rule matters.
+This page drives two capacitively coupled transmons with QuantumToolbox.
+It solves the Schrödinger equation and then the master equation, each in the dressed and in the bare basis, and ends with a noisy CZ gate.
+[Time evolution with QuantumToolbox](@ref) explains the frames and conversions used here.
 
 Each transmon keeps its five lowest states, and the root keeps all 25 product states, so the dressed and the bare basis span the same space and their results can be compared.
 Time is in ns and frequencies in GHz.
@@ -71,11 +70,11 @@ nothing # hide
 
 ### Bare basis, matrix free
 
-`basis=:bare` evolves the product basis of the two transmons' own eigenstates, and the `KronFreeOperator` applies the Hamiltonian without forming it.
-The interaction frame of the bare basis rotates each transmon at its own frequencies, and the coupling stays in the evolution.
-With `batch=true` one solve evolves several states at once, here the four product states with each transmon in level 1 or 2.
-`to_lab` takes the result back to the lab frame, and `to_dressed` then gives it in the dressed basis, in that order (see [Frames and conversions](@ref)).
-The same four states, given to the dressed solve by `to_dressed`, check the result.
+`basis=:bare` evolves the product states of the two transmons and never forms the Hamiltonian.
+Its interaction frame rotates each transmon at its own frequencies and keeps the coupling in the evolution.
+With `batch=true` one solve evolves several start states, here the four computational states.
+To read the result in the dressed basis, apply `to_lab` and then `to_dressed`, in that order (see [Frames and conversions](@ref)).
+A dressed solve from the same four states checks the result.
 
 ```@example te
 comp = [(1, 1), (1, 2), (2, 1), (2, 2)]                  # |00⟩, |01⟩, |10⟩, |11⟩
@@ -91,8 +90,7 @@ Ud = sesolve(Hd, to_dressed(sys, ψ0), [0.0, Tx]; tol..., progress_bar=Val(false
 ```
 
 Each column is a start state and each row a dressed computational state.
-The pulse swaps transmon 1 between its two levels.
-With transmon 2 excited it does so a few percent less well, since the ZZ shift detunes the pulse and the product states are not quite the dressed ones.
+The pulse flips transmon 1, a few percent less well when transmon 2 is excited, since the ZZ shift detunes the pulse.
 The two bases agree to the solver's tolerance.
 
 ## Master equation
@@ -112,10 +110,10 @@ Every example here applies the π pulse from `|00⟩` and follows the population
 ### Dressed basis, rate tables
 
 In the dressed basis the noise can be given as rate tables on the kept states (see [Noisy evolution](@ref)).
-`jumps[i, j]` is the rate from state `j` to state `i`, and `dephasing[l]` stands for the collapse operator `√(2 dephasing[l]) |l⟩⟨l|`, so a value of `Γφ/2` on every state makes every coherence decay at `Γφ`.
+`jumps[i, j]` is the rate from state `j` to state `i`, and `dephasing[l]` set to `Γφ/2` on every state makes every coherence decay at `Γφ`.
 The table here takes each dressed state to the states with one transmon one level lower.
-The populations come from the `e_ops`, which are right in the interaction frame for projectors onto dressed states.
-In this frame nothing rotates once the drive is off, so the solver takes long steps, and following the decay for 100 μs costs little.
+Projectors onto dressed states are safe `e_ops` in the interaction frame.
+Nothing rotates in this frame once the drive is off, so the solver can take long steps and follow the decay for 100 μs.
 
 ```@example te
 R = zeros(25, 25)
@@ -145,8 +143,8 @@ nothing # hide
 
 ![The decay of |10⟩ after the π pulse](te_decay.png)
 
-The other routes below keep terms that rotate at GHz frequencies after the drive is off, a dressed collapse operator between states of different energy, or the coupling of the two transmons in the bare frame.
-The solver then takes steps of a fraction of a nanosecond throughout, so these examples stop 500 ns after the pulse and compare with the dressed tables there.
+The routes below keep terms that oscillate at GHz frequencies after the pulse, so the solver must take short steps throughout.
+They stop 500 ns after the pulse.
 
 ```@example te
 tshort = [0.0, Tx, Tx + 500.0]
@@ -155,9 +153,9 @@ P10_short = real.(mesolve(L, ρ0, tshort; e_ops=[proj(2, 1)], saveat=tshort, tol
 
 ### Dressed basis, collapse operators
 
-Any collapse operator on the kept states can be given in `c_ops`, as a dense matrix with its rate inside.
-A transmon decays through its charge, so this takes the upper triangle of the charge of transmon 1 in the dressed basis, scaled so that `|10⟩` decays at `γ`.
-Transmon 2 keeps the decay of the table, and the dephasing table stays as it was, since `c_ops` and the tables can be given together.
+Any collapse operator on the kept states can go in `c_ops`, as a dense matrix with its rate inside.
+A transmon decays through its charge, so this takes the upper triangle of the dressed charge of transmon 1, scaled so that `|10⟩` decays at `γ`.
+Transmon 2 keeps its decay table and both keep the dephasing table, since `c_ops` and tables can be given together.
 
 ```@example te
 P1 = port(sys, :phi_1, nport(), root)                    # charge of transmon 1, dressed
@@ -168,16 +166,14 @@ for a in 1:5, b in 2:5
 end
 Lc, _ = drive_liouvillian(sys, xdrive; c_ops=[C1], jumps=R2, dephasing=fill(Γφ / 2, 25))
 P10_cops = real.(mesolve(Lc, ρ0, tshort; e_ops=[proj(2, 1)], saveat=tshort, tol..., progress_bar=Val(false)).expect[1, :])
-maximum(abs, P10_cops - P10_short)
+nothing # hide
 ```
-
-The charge of a transmon is close to that of an oscillator, so this agrees with the table to the printed difference.
 
 ### Bare basis, local rate tables
 
 In the bare basis the tables belong to each transmon, as `child => table` pairs in the transmon's own kept order.
-They describe noise local to each transmon, the model of this page, and they act on the density in one pass with no rotation of the full space.
-The start state goes to the bare basis as `V ρ V'`, with `V = eigenvectors(sys)`, since every product state is kept.
+They describe noise local to each transmon, the model of this page.
+Every product state is kept, so the start state goes to the bare basis as `V ρ V'` with `V = eigenvectors(sys)`.
 The results come back with `to_lab` and then `to_dressed`, as in the Schrödinger case.
 
 ```@example te
@@ -193,26 +189,16 @@ Lb, fbm = drive_liouvillian(sys, xdrive; basis=:bare, jumps=[t1 => Rq, t2 => Rq]
 solb = mesolve(Lb, ρ0b, tshort; saveat=tshort, tol..., progress_bar=Val(false))
 ρd = to_dressed.(Ref(sys), to_lab.(Ref(fbm), solb.states, solb.times_states); density=true)
 P10_local = [real(ρ[d(2, 1), d(2, 1)]) for ρ in ρd]
-maximum(abs, P10_local - P10_short)
-```
-
-The local tables and the dressed tables are different noise models, and they agree on this population to the printed difference since the coupling is weak.
-
-`kernels=:fast` applies the same equation with kernels that fold the drives and the tables into fewer passes over the density.
-It gives the same result to rounding and is the faster choice for larger systems.
-
-```@example te
-Lf, ff = drive_liouvillian(sys, xdrive; basis=:bare, jumps=[t1 => Rq, t2 => Rq], dephasing=[t1 => gq, t2 => gq], kernels=:fast)
-ρf = mesolve(Lf, ρ0b, tshort; tol..., progress_bar=Val(false)).states[end]
-maximum(abs, ρf.data - solb.states[end].data)
+nothing # hide
 ```
 
 ### Bare basis, local collapse operators
 
 A local collapse operator is `child => M`, a matrix in the kept eigenbasis of one transmon.
 Here each transmon decays through its lowering operator `√γ Σ √(k − 1) |k − 1⟩⟨k|`.
-That is one operator where the table has one per level, so the two agree on populations, which is what this compares.
-Local operators cost far more with the default kernels than with `kernels=:fast`, which applies them along their own axis, so this uses the fast kernels.
+That is one operator where the table has one per level, so the two agree on populations.
+This block and the CZ gate use `kernels=:fast`, which gives the same equation as the default kernels to rounding.
+It is the better choice with local operators.
 An operator that acts on both transmons goes in as a `KronFreeOperator` (see [The bare basis](@ref)).
 
 ```@example te
@@ -221,13 +207,22 @@ Ll, fl = drive_liouvillian(sys, xdrive; basis=:bare, c_ops=[t1 => sqrt(γ) * a, 
                          dephasing=[t1 => gq, t2 => gq], kernels=:fast)
 soll = mesolve(Ll, ρ0b, tshort; saveat=tshort, tol..., progress_bar=Val(false))
 P10_lowering = [real(to_dressed(sys, to_lab(fl, ρ, t); density=true)[d(2, 1), d(2, 1)]) for (ρ, t) in zip(soll.states, soll.times_states)]
-maximum(abs, P10_lowering - P10_local)
+nothing # hide
 ```
+
+The four routes give these populations of `|10⟩` 500 ns after the pulse.
+
+```@example te
+(dressed_tables=P10_short[end], dressed_c_ops=P10_cops[end], bare_tables=P10_local[end], bare_c_ops=P10_lowering[end])
+```
+
+The two dressed routes agree to within 1e-6, and so do the two bare routes.
+The dressed and the local tables are different noise models, but here they differ by only about 1e-4, since the coupling is weak.
 
 ### On the GPU
 
-With `using CUDA, cuTENSOR` and `on=CuArray` the bare objects and every Liouvillian live on the GPU, and the state must be put there too.
-This block is not run when the documentation is built.
+With `using CUDA, cuTENSOR` and `on=CuArray` the Liouvillian lives on the GPU, and the state must be put there too.
+The docs build does not run this block.
 
 ```julia
 using CUDA, cuTENSOR
@@ -239,10 +234,9 @@ Lg, fg = drive_liouvillian(sys, xdrive; basis=:bare, jumps=[t1 => Rq, t2 => Rq],
 
 ## A noisy CZ gate
 
-A 2π pulse on the transition from `|11⟩` to `|21⟩` returns `|11⟩` with its sign flipped.
-The same pulse is off resonance for the transition from `|10⟩` to `|20⟩`, since the coupling shifts the second transition of transmon 1 when transmon 2 is excited, so the other computational states come back.
-Over the pulse the static ZZ adds a conditional phase of its own, and the width of the pulse is set so that the total is π.
-A few steps of the secant method find that width.
+A 2π pulse on the `|11⟩` to `|21⟩` transition returns `|11⟩` with its sign flipped.
+The coupling shifts that transition away from `|10⟩` to `|20⟩`, so the same pulse leaves the other computational states alone.
+The static ZZ adds its own conditional phase over the pulse, so a few secant steps tune the pulse width until the total is π.
 
 ```@example te
 ω12 = E[d(3, 2)] - E[d(2, 2)]
