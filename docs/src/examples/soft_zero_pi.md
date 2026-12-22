@@ -154,8 +154,9 @@ The two lowest states of the π valley, `|π_s^±⟩`, are split by tunneling al
 1000 * (Erel[π_valley[2]] - Erel[π_valley[1]])            # MHz
 ```
 
-We get about 24 MHz at zero offset charge.
+We get about 24 MHz.
 The paper measures about 20 MHz, with its data taken at `n_g = 0.25`.
+The offset charge does not explain the difference, since the same calculation at `n_g = 0.25` also gives about 24 MHz.
 
 Fig. 2 of the paper, redrawn.
 The potential and the θ = 0 states are on the left, the θ = π states on the right, and the cuts `V(θ, 0)` and `V(θ, π)` with each valley's levels in the middle.
