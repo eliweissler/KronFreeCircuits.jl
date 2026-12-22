@@ -1,31 +1,39 @@
 # Grids per frame: a basis for each mode of a spec, sized from the mode's own scales, and a check of a solved grid leaf.
 
+# suggest_bases, the grid of a mode i that is not compact. With E_C = E_C[i,i] and E_L = E_L[i,i] the zero-point width
+# is zpf = (2 E_C / E_L)^(1/4) and the oscillator frequency ω = sqrt(8 E_C E_L). ΣE_J is the sum of |energy| over the
+# cosines whose omega[i] is nonzero, and k_max the largest |omega[i]| among them. The grid spans
+# c[i] ± extent with extent = extent_scale * max(12 zpf, sqrt(2 (2 ΣE_J + 12 ω + 4 E_C) / E_L)). Its centre
+# c = -E_L⁺ flux_linear is the minimum of the inductive part ½ φᵀ E_L φ + φᵀ flux_linear of the potential, over the
+# modes that are not compact with the compact ones at 0, E_L⁺ the pseudo-inverse of E_L on those modes. Its step is
+# min(zpf / 6, π / (6 k_max)), or zpf / 6 when no cosine touches the mode, and it has
+# min(ceil(2 extent / step) + 1, max_points) points. The 12 zpf floor is set by the tails of the kept states, which
+# decay on the scale of zpf beyond the well. When the floor sets the extent and zpf / 6 the step, the grid has 145
+# points, inside the default cap.
 """
     suggest_bases(spec, θ = (;); charge_cutoff = 16, max_points = 160, extent_scale = 1.0, order = 8,
                   when_capped = :warn) -> Vector{Pair{Symbol,Basis}}
 
 A basis for each mode of `spec` at `θ`, as `mode => basis` pairs in the order of `spec.modes`.
 A compact mode gets `ChargeBasis(charge_cutoff)`.
-Any other mode `i` gets a `PhaseGrid` sized from the real parts of the coefficients at `θ`.
-With `E_C = E_C[i,i]` and `E_L = E_L[i,i]`, the zero-point width is `zpf = (2 E_C / E_L)^(1/4)` and the oscillator frequency `ω = sqrt(8 E_C E_L)`.
-`ΣE_J` is the sum of `|energy|` over the cosines whose `omega[i]` is nonzero, and `k_max` the largest `|omega[i]|` among them.
-The grid spans `c[i] ± extent` with `extent = extent_scale * max(12 zpf, sqrt(2 (2 ΣE_J + 12 ω + 4 E_C) / E_L))`.
-Its centre `c = -E_L⁺ flux_linear` is the minimum of the inductive part `½ φᵀ E_L φ + φᵀ flux_linear` of the potential, taken over the modes that are not compact with the compact ones at 0.
-Here `E_L⁺` is the pseudo-inverse of `E_L` on those modes, which is its inverse when it is positive definite.
-A flux bias moves the inductive well away from 0, and the grid follows it.
-Its step is `min(zpf / 6, π / (6 k_max))`, or `zpf / 6` when no cosine touches the mode.
-It has `min(ceil(2 extent / step) + 1, max_points)` points and finite differences of the given `order`.
-
-The `12 zpf` floor is set by the tails of the kept states, which decay on the scale of `zpf` beyond the well.
-It holds the six lowest states of a harmonic mode or a fluxonium inside the grid at any flux, with no edge warning from `materialize`.
+Any other mode gets a `PhaseGrid` with finite differences of the given `order`, sized from the real parts of the
+coefficients at `θ`.
+The grid is centred on the minimum of the inductive part of the potential, so it follows a flux bias.
+Its half-width is `extent_scale` times the larger of 12 zero-point widths `(2 E_C / E_L)^(1/4)` and the reach of the
+well, and its step resolves both the zero-point width and the cosines on the mode.
+At the default `extent_scale` it holds the six lowest states of a harmonic mode or a fluxonium at any flux, with no
+edge warning from `materialize`.
 Keeping more states, or a well much wider than its harmonic part, takes a larger `extent_scale`.
-When the floor sets the extent and `zpf / 6` the step, the grid has 145 points, inside the default cap.
 
-The cap binds when the formula asks for more than `max_points` points on a mode.
-The grid then keeps its extent with fewer points, so its step is larger than the formula's. The mode is then under-resolved, the finite-difference kinetic energy is too low, and an energy computed on such a grid (a product energy, a level) is no longer an upper bound of the resolved problem's, and can go below its ground level.
-`when_capped` says what a binding cap does. `:warn` (the default) logs one warning naming every capped mode with the points the formula asks for and the cap, `:error` throws an `ArgumentError` with the same content, and `:allow` caps silently, for a caller that caps on purpose.
-The bases returned are the same in all three cases.
+- `max_points` caps the points per mode. A grid at the cap keeps its extent with a larger step, so the mode is
+  under-resolved, and an energy computed on it is no longer an upper bound of the resolved problem's and can go below
+  its ground level.
+- `when_capped` says what a binding cap does. `:warn` (the default) logs one warning naming every capped mode with the
+  points asked for and the cap, `:error` throws an `ArgumentError` with the same content, and `:allow` caps silently,
+  for a caller that caps on purpose. The bases returned are the same in all three cases.
+
 A mode that is not compact and has `E_L[i,i] <= 0` or `E_C[i,i] <= 0` is an `ArgumentError`, as are `charge_cutoff < 1`, `max_points < 2`, `extent_scale <= 0` and a `when_capped` other than `:warn`, `:error` and `:allow`.
+See [Leaf bases](../manual/trees.md).
 """
 function suggest_bases(spec::Spec, θ::NamedTuple = (;); charge_cutoff::Int = 16, max_points::Int = 160,
                        extent_scale::Real = 1.0, order::Int = 8, when_capped::Symbol = :warn)

@@ -41,6 +41,8 @@ struct PhaseGrid <: Basis
 end
 PhaseGrid(a::Real, b::Real, N::Integer; order::Integer=8) = PhaseGrid(a, b, N, order)
 
+# PeriodicGrid, the sweet-spot doublets. At n_g = ½ the pairs (k, 1 − k) of the free rotor are degenerate only to
+# O(Δ^order). At order 8 they split by 1.1e-8 at N = 32, 4.4e-11 at N = 64 and only by round-off at N = 128.
 """
     PeriodicGrid(N; order=8, sectors=1)
 
@@ -51,7 +53,7 @@ The basis carries no offset charge and its operators are parameter-free. The off
 only through the coefficients of the canonical quadratic form `4 (n - n_g)ᵀ E_C (n - n_g)` (see
 [`circuit_terms`](@ref)), exactly as on every other basis.
 `sectors` adds the requirement that `N` be divisible by it, beyond the harmonics declared on the
-mode (see `check_sectors`).
+mode (see `check_sectors`). See [Periodic phase grid](../manual/trees.md).
 
 The basis serves these ports.
 
@@ -64,14 +66,12 @@ The basis serves these ports.
 Plane waves `e^{ikφ}` with integer `k` are exact eigenvectors of both stencils, with symbols
 `σ₁(k) = Σ_j w¹_j sin(jkΔ)/Δ ≈ k` and `σ₂(k) = -Σ_j w²_j cos(jkΔ)/Δ² ≈ k²`, so the free rotor's
 discrete spectrum is `4 E_C (σ₂(k) - 2 n_g σ₁(k) + n_g²)`. At `n_g = ½` the pairs `(k, 1 - k)` are
-degenerate only to `O(Δ^order)`. At order 8 the free rotor's pairs split by 1.1e-8 at `N = 32` and 4.4e-11
-at `N = 64`, and only by round-off at `N = 128`.
+degenerate only to `O(Δ^order)`.
 
 In this gauge a gate drive `n_g(t) = n_g + n_g^{AC}(t)` adds `-4 Σ_j (E_C[i,j] + E_C[j,i]) n_g,j^{AC}(t) n̂_i`
 on each mode `i`, up to a c-number. For a single mode that is `-8 E_C n_g^{AC}(t) n̂`, so the kept-basis
 `nport()` matrix is the drive operator.
-`:phi` and `:phi2` are not served because `φ` is multivalued on a circle, and `:exp2pin` is a
-later item.
+`:phi` and `:phi2` are not served because `φ` is multivalued on a circle, and `:exp2pin` is not served.
 """
 struct PeriodicGrid <: Basis
     N::Int
@@ -307,7 +307,7 @@ polynomial is taken from GSL's Tricomi function with an extended exponent,
 `(-1)^m sign(val) · exp(a log|α| - |α|²/2 - (log m! + log (m+a)!)/2 + e10 log 10 + log|val|)`.
 The logarithms are summed before the exponential, so nothing overflows, and an element below the `Float64` range comes
 out as zero. The sum of logarithms limits the relative accuracy of an element to about `eps` times its largest term
-(`1e-13` at `N = 400`, `1e-12` at `N = 1100`), and the cost is `O(N³)` (`0.04 s` at `N = 400`, `0.7 s` at `N = 1100`).
+(`1e-13` at `N = 400`, `1e-12` at `N = 1100`), and the cost is `O(N³)`.
 A `|α| ≥ 2^20` that is a finite `Float64` gives the zero matrix (every element is below the range for any `N` that fits in
 memory).
 

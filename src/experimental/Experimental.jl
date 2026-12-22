@@ -33,30 +33,27 @@ The lowest `nlevels` eigenpairs of the MPO `H` by DMRG (ITensorMPS), a thin wrap
 `ITensorMPS.dmrg(H, ψ_init; kwargs...)`, then each excited state `k` from `ITensorMPS.dmrg(H, [ψ_0, …, ψ_{k-1}], ψ_init;
 weight, kwargs...)`. [`tree_mpo`](@ref) builds `H` from a materialized tree, and any other MPO works too. Needs
 `using ITensorMPS` (a package extension). `H` and the states may live on the GPU (`adapt(CuArray, H)`), as ITensorMPS
-allows.
+allows. See [Experimental](../experimental.md).
 
-`weight` (required when `nlevels > 1`) is the penalty on overlapping the states already found. The excited solve
-minimizes `⟨ψ|H|ψ⟩ + weight Σ_j |⟨ψ_j|ψ⟩|²`. It must exceed the gap between the state sought and the states it should not
-fall back to, or a mixture with an earlier state can come out lower than the true next level. A weight much larger than
-the spectrum's scale only slows convergence and costs precision. A few times the largest gap of interest, in the units
-of `H`, is the usual choice (for circuits in GHz with levels within a few GHz, 10 to 100). See the ITensorMPS
-documentation of `dmrg` (its "excited states" section) for the method. The returned `overlaps` let you check the choice.
-A weight that is too small shows as overlaps with earlier states that are not small.
-
-- `init` is the start of every level. It is `nothing` for a random MPS on the MPO's site indices (`random_mps`, bond
+- `weight` (required when `nlevels > 1`) is the penalty `weight Σ_j |⟨ψ_j|ψ⟩|²` on overlapping the states already
+  found. It must exceed the gap between the state sought and the states it should not fall back to, or a mixture with
+  an earlier state can come out lower than the true next level, which shows as `overlaps` that are not small. A few
+  times the largest gap of interest is the usual choice (10 to 100 for circuits in GHz), and a much larger one only
+  slows convergence and costs precision. The ITensorMPS documentation of `dmrg` describes the method.
+- `init` is the start of every level, `nothing` for a random MPS on the MPO's site indices (`random_mps`, bond
   dimension 10), an `MPS`, or a vector of state names that the sites' type defines (`MPS(sites, init)`). It can also be
-  a function `k -> start` returning one of these for level `k` (e.g. a product state for the ground state and random
-  starts above it). On the GPU, return an `MPS` already on the device (the random and named starts are built on the CPU).
+  a function `k -> start` returning one of these for level `k`. On the GPU, return an `MPS` already on the device,
+  since the random and named starts are built on the CPU.
 - `sweeps` is an ITensorMPS `Sweeps`, passed to every `dmrg` call (else give `nsweeps`, `maxdim`, … as keywords).
-- `observer` is a function `k -> observer` (e.g. `k -> DMRGObserver(; energy_tol=1e-10)`), called once per level. It is a
-  function, not an observer, because an observer keeps the energies it has seen. One shared by the levels would carry
-  the ground state's history into the excited solves and stop them early. The observers are returned.
+- `observer` is a function `k -> observer` (e.g. `k -> DMRGObserver(; energy_tol=1e-10)`), called once per level,
+  since an observer shared by the levels would carry the ground state's history into the excited solves and stop
+  them early.
 - `kwargs` go to every `dmrg` call unchanged (`nsweeps`, `maxdim`, `cutoff`, `noise`, `eigsolve_krylovdim`, `outputlevel`, …).
 
-Returns `energies`, `states`, `variances`, `overlaps` and `observers`. `energies` are in the order found, real, and of the
-states themselves (`dmrg`'s own value at `k > 1` includes the penalty). `states` are the MPSs. `variances` hold
-`⟨H²⟩ − ⟨H⟩²` per state, a convergence check in the units of `H` squared. `overlaps` holds `|⟨ψ_i|ψ_j⟩|` for `i ≠ j`, a
-matrix with zeros on the diagonal. `observers` is `nothing` per level when none was given.
+`energies` are in the order found, real, and of the states themselves, without the penalty. `states` are the MPSs.
+`variances` hold `⟨H²⟩ − ⟨H⟩²` per state, a convergence check in the units of `H` squared. `overlaps` holds
+`|⟨ψ_i|ψ_j⟩|` for `i ≠ j`, with zeros on the diagonal. `observers` holds the observers, `nothing` per level when none
+was given.
 """
 function dmrg_levels end
 

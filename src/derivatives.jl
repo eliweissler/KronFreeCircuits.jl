@@ -355,106 +355,76 @@ struct Derivatives
     linear_solves::Vector{Any}
 end
 
+# derivatives, notes for developers.
+# - Each node's ∂H/∂x has three contributions, the derivatives of the coefficients of the terms routed to it (and of
+#   the constant at the root), its children's port and joint-port derivatives, and its children's energy derivatives.
+#   At second order ∂²H/∂x∂λ has the same three by the product rule. The element types are those materialize stores.
+# - Cost. One first-order pass per parameter and, with order = 2, one second-order pass per parameter and per mixed
+#   pair (n(n − 1)/2 of them for `mixed = :all`), each about one resolvent application (a linear solve at an iterative
+#   node) per kept state per node it visits. A second-order pass rebuilds ∂H/∂x, ∂H/∂λ and ∂²H/∂x∂λ at each node.
+#   Only the first-order data and each node's resolvent are kept between passes, and every parameter's first-order
+#   data stays in the result, so memory grows with the number of parameters. A block's second-order pieces cost two
+#   resolvent applications per pass, on as many columns as the block has states.
+# - Selection boundary. Without a `scale` entry for the parameter, a kept state is close to an unkept one when their
+#   detuning is at most 1e-6 times their distance from the node's lowest computed energy. A second-order pass records
+#   only clashes (an exact degeneracy with a coupling), with the pair _pairkey(x, λ) as its `parameter`.
+# - NaN (design P5). A child whose derivative is NaN makes its ancestors' states that involve it NaN, with one warning
+#   per node and pass naming the child, and no error, degeneracy warning or block there. The child's own block stays.
+# - Linear solve. The part of each state derivative orthogonal to the node's computed states solves
+#   (E_j − H) w_j = (∂H/∂x) ψ_j on their complement by a Jacobi-preconditioned conjugate gradient (LinearSolve's
+#   KrylovJL_CG) on groups of about 20 columns with neighbouring energies, to lintol times ‖Q (∂H/∂x) ψ_j‖. For a
+#   parameter internal to a weakly coupled child that target can lie below round-off. Such a column stops at the floor,
+#   when its true residual has stopped decreasing and is at most 1000 eps ‖(∂H/∂x) ψ_j‖, and a column already below
+#   that cap is converged from the start. The floor error exceeds 1e-6 of ‖∂ψ_j‖ when
+#   ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with a grid leaf's point count.
+# - An augmented child's stored states are the whole spectrum of its projected problem, so its resolvent is the sum over
+#   them, with no linear solve, no re-diagonalization and no selection boundary. Its ∂H/∂x is the derivative of its
+#   stored bare terms (not the terms the tree routes to it) and, when its children are nodes, their port and energy
+#   derivatives from the ordinary pass. Its gauge is its own phase rule, and the basis coefficients do not move.
 """
     derivatives(sys::System; wrt, order=1, mixed=(), scale=(;), r=0.1, degenerate_tol=1e-9, lintol=1e-10,
                 linmaxiter=5000, given_independent=false) -> Derivatives
 
 The first derivatives, along each parameter of `wrt`, of every kept energy, kept vector, port and joint port of every
 node of the materialized tree `sys`, by perturbation theory carried upward through the tree. With `order = 2` it also
-gives the second derivatives along each parameter of `wrt` alone and along each pair of `mixed`.
-They are the derivatives of the calculation as performed. The selection of kept states, the bases, the solvers, the
-real or complex arithmetic of every node and its discrete phase choice (its peak indices, `peak_component`) are held
-fixed, and nothing is re-solved.
-Each node's `∂H/∂x` has three contributions, the derivatives of the coefficients of the terms routed to it (and, at the
-root, of the constant), its children's port and joint-port derivatives, and its children's energy derivatives.
-The element types are those of the stored quantities, `Float64` energies, and vectors and ports of the types
-[`materialized`](@ref) stores them in.
-A node whose subtree (and, at the root, the constant) does not depend on a parameter is not visited and reads as zeros.
-At second order a node's `∂²H/∂x∂λ` has the same three contributions by the product rule, and a node whose subtree
-does not depend on both parameters reads as zeros.
-
-The cost is one first-order pass per parameter and, with `order = 2`, one second-order pass per parameter and per
-mixed pair, each about one resolvent application (a linear solve at an iterative node) per kept state per node it visits.
-A second-order pass rebuilds the operators `∂H/∂x`, `∂H/∂λ` and `∂²H/∂x∂λ` at each node. Only the first-order data
-and each node's resolvent are kept between passes.
-Every parameter's first-order data for the whole tree is kept in the returned object, so its memory grows with the
-number of parameters. `order = 2` runs the single-parameter second-order pass for every parameter of `wrt`.
-The pass reads `node.solver` and `node.compute` from the tree, so the tree must not be modified between
-[`materialize`](@ref) and `derivatives`.
+gives the second derivatives along each parameter of `wrt` alone and along each pair of `mixed`. Read them with
+[`energies`](@ref), [`eigenvectors`](@ref) and [`port`](@ref). They are the derivatives of the calculation as
+performed, with the kept states, bases, solvers, arithmetic and discrete phase choice of every node held fixed, and
+nothing is re-solved. A node whose subtree does not depend on a parameter reads as zeros. The tree must not be
+modified between [`materialize`](@ref) and `derivatives`. See [Derivatives](../manual/derivatives.md).
 
 Keywords
-- `wrt` is a parameter name or a collection of names, each a key of `sys.θ`. Duplicates are removed.
-  A name that nothing in the system depends on (no term, no augmented child's bare term, not the constant) is an
-  `ArgumentError` when the system's spec does not declare it, and otherwise gives zeros with one warning
-  (`"nothing in this system depends on :x; its derivatives are zero"`).
-- `order` is `1` (first derivatives) or `2` (also the second derivative along each parameter of `wrt` alone).
-- `mixed` lists the pairs of parameters whose mixed second derivatives are wanted, a collection of pairs such as
-  `((:E_J, :varphi_ext),)`, each of two different parameters of `wrt`. A pair given in either order is the same pair.
-  `mixed = :all` asks for every pair of `wrt` (the full Hessian with `order = 2`, at n(n − 1)/2 second-order passes for
-  n parameters). A nonempty `mixed` needs `order = 2`.
-- `scale` is a `NamedTuple` of typical displacements `δx` of parameters in `wrt`, positive and finite, for the
-  near-degeneracy test `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx > r |E_i − E_l|`.
-- `r` is the ratio of that test, positive.
-  At every visited node, the pairs of kept states it flags along a parameter, and the pairs exactly degenerate (within
-  `degenerate_tol`) with a nonzero coupling, at first order or at second order through other states, are grouped into
-  blocks, read through [`blocks`](@ref). Each carries the effective Hamiltonian that [`block_levels`](@ref)
-  diagonalizes at a finite displacement (see [`NearDegenerateBlock`](@ref)).
-  The point derivatives are not changed by the blocks.
-  Forming a block's second-order pieces costs two resolvent applications (linear solves at an iterative node) per
-  pass, on as many columns as the block has states.
-  The pass also runs the selection-boundary test at every visited node. A kept state close to an unkept computed state (by
-  the test above when `scale` has an entry for the parameter, else when their detuning is at most `1e-6` times their
-  distance from the node's lowest computed energy), or degenerate with one it couples to, is recorded in `boundary`
-  with one warning per node and parameter, since the derivative at a fixed selection is fragile there.
-  States beyond a node's `compute` were never computed and cannot be tested.
-  A kept state that clashes (is degenerate with a state its right-hand side couples to) only at second order has `NaN`
-  second derivatives with a warning. A clash with an unkept computed state is also recorded in `boundary`, with the
-  pair `_pairkey(x, λ)` of the pass as its `parameter`.
-- `degenerate_tol` is the detuning (GHz) at or below which two states are exactly degenerate, nonnegative. A kept
-  state degenerate with a state it couples to has `NaN` derivatives.
-  A child whose derivative is `NaN` makes the derivatives of its ancestors' states that involve it `NaN` (design P5),
-  with one warning per node and pass naming the child, and no error, degeneracy warning or block at the ancestors on
-  that account. The child's own block stays available.
-- `lintol` and `linmaxiter` are the relative tolerance (positive) and iteration limit (positive) of the linear solve at
-  a node without its complete spectrum (an iterative node). The part of each state derivative orthogonal to the node's
-  computed states solves `(E_j − H) w_j = (∂H/∂x) ψ_j` on their orthogonal complement by a Jacobi-preconditioned
-  conjugate gradient (LinearSolve's `KrylovJL_CG`), on groups of about 20 columns with neighbouring energies.
-  Its right-hand side is `(∂H/∂x) ψ_j` with its components on the computed states subtracted, and each column's
-  residual must reach `lintol` times that complement part's own norm `‖Q (∂H/∂x) ψ_j‖`.
-  For a parameter internal to a weakly coupled child that right-hand side lies almost inside the computed states, and
-  its complement part can be so small that this target is below round-off (about `eps ‖(∂H/∂x) ψ_j‖`). Such a column
-  stops at the round-off floor, when its true residual has stopped decreasing and is at most `1000 eps` times the whole
-  right-hand side, and is recorded as such. A column whose complement part is already below that cap is converged from
-  the start (no solve).
-  Each solve's true residual is checked and recorded in `linear_solves` (`residual`, `from_start`, `at_floor`,
-  `floor_residual`). A column that misses both its target and the round-off cap is an error.
-  A column at the floor or converged from the start is accurate to about `1000 eps ‖(∂H/∂x) ψ_j‖ / gap` in absolute
-  terms, `gap` the distance from `E_j` to the lowest state outside the computed ones. This exceeds 1e-6 of `‖∂ψ_j‖`
-  when `‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7` (on the two-transmon test tree, a parameter internal to one transmon at
-  couplings below about 3e-5).
-  The iteration count grows roughly linearly with a grid leaf's point count (744, 1505 and 3055 iterations
-  measured at 3001, 6001 and 12001 points at the default settings), so `linmaxiter` may need raising for very fine grids.
-  A node with `retain = :never` projects out its kept states alone, which must then be its lowest computed ones, and
-  records no selection-boundary pairs (its unkept computed states are not known).
-- `given_independent` declares the `GivenSystem` children independent of every parameter.
-  Their energies and operators are numbers whose dependence on the parameters is unknown, so without it a tree with a
-  `GivenSystem` child is an `ArgumentError`. With it they have no derivative data, like a basis, and read as zeros.
+- `wrt` is a parameter name or a collection of names, each a key of `sys.θ`, with duplicates removed. A name that
+  nothing in the system depends on is an `ArgumentError` when the spec does not declare it, and otherwise gives
+  zeros with one warning.
+- `order` is `1` (first derivatives) or `2` (also second derivatives).
+- `mixed` lists pairs of two different parameters of `wrt`, such as `((:E_J, :varphi_ext),)`, either order being the
+  same pair, or `:all` for every pair (the full Hessian). A nonempty `mixed` needs `order = 2`.
+- `scale` is a `NamedTuple` of typical displacements `δx`, positive and finite, of parameters in `wrt`, and `r`
+  (positive) is the ratio of the near-degeneracy test `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx > r |E_i − E_l|`. Pairs of kept states it
+  flags, and exactly degenerate pairs with a nonzero coupling, are grouped into blocks read through [`blocks`](@ref)
+  and [`block_levels`](@ref) (see [`NearDegenerateBlock`](@ref)). The point derivatives do not change.
+- `degenerate_tol` (GHz, nonnegative) is the detuning at or below which two states are exactly degenerate. A kept
+  state degenerate with a state it couples to has `NaN` derivatives, and so do the states of its ancestors that
+  involve it, with a warning.
+- `lintol` and `linmaxiter` (both positive) are the relative tolerance and iteration limit of the linear solve at a
+  node without its complete spectrum. A column that misses both its target and the round-off floor is an error. A
+  column stopped at the floor is accurate only to about `1000 eps ‖(∂H/∂x) ψ_j‖ / gap`, `gap` the distance from `E_j`
+  to the lowest state not computed, and every solve is recorded in `linear_solves` (see [`Derivatives`](@ref)). Very
+  fine grids may need a larger `linmaxiter`.
+- `given_independent = true` declares the `GivenSystem` children independent of every parameter, so they read as
+  zeros. Without it a tree with a `GivenSystem` child is an `ArgumentError`.
 
-An augmented child (see [`augment`](@ref)) is differentiated as its bare operator projected on its fixed stored basis.
-Its stored states are the whole spectrum of that projected problem, so its resolvent is the sum over them, with no
-linear solve, no re-diagonalization and no selection boundary.
-Its `∂H/∂x` is the derivative of its bare operator, that is of the coefficients of its stored bare terms (not of the
-terms the tree routes to it) and, when its children are nodes, their port and energy derivatives, computed by the
-ordinary pass on the terms the tree routes to them. Its gauge is its own phase rule, and the basis coefficients do not move.
-This is the derivative of the calculation with the basis held fixed, not of a re-run of the mean-field loop that chose it.
-An augmented child built at a `θ` that differs from `sys.θ` in a parameter that a term inside it depends on (its bare
-terms or the terms of any node below it) is an `ArgumentError`.
+The pass also tests the selection boundary at every visited node. A kept state close to an unkept computed state, by
+the test above or by a tiny detuning, or degenerate with one it couples to, is recorded in `boundary` with one warning
+per node and parameter, since the derivative at a fixed selection is fragile there. States beyond a node's `compute`
+cannot be tested. A node with `retain = :never` records none, and its kept states must be its lowest computed ones.
+A kept state that clashes only at second order has `NaN` second derivatives with a warning.
 
-A Born–Oppenheimer reduced spec is an ordinary spec. A `slow_spec` carries no dependence on the fast parameters, and a
-`fit_surfaces` spec carries the fitted-over parameters through its fit model, so derivatives with respect to them are
-derivatives of the fit.
-
-A node whose phases followed a previous solution (`phase = :follow` with `previous`) is an `ArgumentError`.
+An augmented child (see [`augment`](@ref)) is differentiated with its stored basis held fixed, not through the
+mean-field loop that chose it. One built at a `θ` that differs from `sys.θ` in a parameter that a term inside it
+depends on is an `ArgumentError`. A `slow_spec` carries no dependence on the fast parameters, and a `fit_surfaces` spec
+gives derivatives of the fit. A node phased by `phase = :follow` with `previous` is an `ArgumentError`.
 """
 function derivatives(sys::System; wrt, order::Int=1, mixed=(), scale::NamedTuple=(;), r::Real=0.1,
                      degenerate_tol::Real=1e-9, lintol::Real=1e-10, linmaxiter::Int=5000,

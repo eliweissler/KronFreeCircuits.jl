@@ -289,25 +289,31 @@ end
 # The largest absolute difference of any table entry of any child between two sets of tables.
 _table_change(a, b) = maximum(abs(a[ch][k] - b[ch][k]) for ch in keys(a) for k in keys(a[ch]); init=0.0)
 
+# self_consistent, notes for developers. The energy counts as risen when it goes up by more than 1e-12, an absolute
+# threshold, and the energy test switches from absolute to relative at |E| = 1, so both assume energies of order one.
+# A warm start is recorded as `:warm` in the result so that no chain of earlier solutions is kept alive.
 """
     self_consistent(parent, terms, θ, bare; start=nothing, tol=1e-11, maxiter=300, mixing=0.5, constant=0.0,
                     state=1, weights=nothing, outside=nothing) -> MeanFieldSolution
 
 The self-consistent mean-field loop over the children of `parent`, with `bare` mapping each child to its `bare_child`.
-Each iteration solves every child with `mean_field_child` from the tables of the previous iteration, then computes the product energy from the new tables and bare energies.
-After the energy has risen (by more than `1e-12`) twice, every later iteration replaces the new tables and bare energies by `mixing` times the new plus `1 - mixing` times the previous ones.
-The run converges when `|E - E_prev| < tol * max(1, |E|)` and no table entry changed by `sqrt(tol)` or more.
-The rise threshold `1e-12` is absolute and the energy test switches from absolute to relative at `|E| = 1`, so both assume energies of order one in the spec's unit (GHz).
-In another unit, scale `tol` with it.
-A run that reaches `maxiter` iterations is returned with `converged = false`.
-When the loop ends, converged or not, every child is solved once more with `mean_field_child` from the final tables, the ones the last energy was computed from.
-This solve is not counted in `iterations`.
-The solution holds the energy of the last iteration and, for each child, a `MeanFieldChild` whose `solved` and `terms` are those of that final solve, so `solved` holds the child's states in the mean field of the final expectation values.
-Its `expectations` and `bare_energy` are the ones the energy was computed from, those of the last iteration's solve (under mixing, the mixed values), so `product_energy` of them reproduces `energy`.
-`start` is `nothing` (delocalized), a `Dict{Symbol,Float64}` of displacements (see `pinned_expectations`), or a `MeanFieldSolution` whose tables it continues from.
-A displacement that names a mode not under `parent` is an `ArgumentError`, and a mode it leaves out has displacement zero.
-The returned solution's `start` is the given start, except that a warm start is recorded as `:warm`, so that no chain of earlier solutions is kept alive.
-`constant` is added to the product energy, and `state`, `weights` and `outside` are passed to `mean_field_child`.
+Each iteration solves every child with `mean_field_child` from the tables of the previous iteration, then computes
+the product energy from the new tables and bare energies. See [Experimental](../experimental.md).
+
+- `start` is `nothing` (delocalized), a `Dict{Symbol,Float64}` of displacements (see `pinned_expectations`), or a
+  `MeanFieldSolution` whose tables it continues from, recorded as `:warm` in the result. A displacement that names a
+  mode not under `parent` is an `ArgumentError`, and a mode it leaves out has displacement zero.
+- `tol` stops the loop when `|E - E_prev| < tol * max(1, |E|)` and no table entry changed by `sqrt(tol)` or more. The
+  test assumes energies of order one in the spec's unit (GHz), so scale `tol` with another unit.
+- `maxiter` bounds the iterations, and a run that reaches it is returned with `converged = false`.
+- `mixing` damps the loop after the energy has risen twice. Every later iteration then takes `mixing` times the new
+  tables and bare energies plus `1 - mixing` times the previous ones.
+- `constant` is added to the product energy, and `state`, `weights` and `outside` are passed to `mean_field_child`.
+
+When the loop ends, converged or not, every child is solved once more with `mean_field_child` from the final tables,
+a solve not counted in `iterations`. The solution holds the energy of the last iteration and, for each child, a
+`MeanFieldChild` whose `solved` and `terms` are those of that final solve. Its `expectations` and `bare_energy` are the
+ones the energy was computed from (under mixing, the mixed values), so `product_energy` of them reproduces `energy`.
 """
 function self_consistent(parent::Node, terms::Vector{Term}, θ::NamedTuple, bare::AbstractDict{Node,<:MaterializedNode};
                          start=nothing, tol::Real=1e-11, maxiter::Int=300, mixing::Real=0.5, constant::Number=0.0,
