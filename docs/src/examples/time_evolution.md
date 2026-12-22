@@ -34,7 +34,7 @@ The two transmons sit at 5.4 and 4.8 GHz with anharmonicities near −0.28 GHz, 
 ### Dressed basis
 
 A Gaussian π pulse on the charge of transmon 1, at its transition frequency, takes `|00⟩` to `|10⟩`.
-The drive enters as `2π f(t) n₁`, so a pulse of area π needs `∫ f dt = 1 / (2 |⟨00|n₁|10⟩|)`.
+The drive enters as `2π f(t) n₁` with `f = A g(t) cos(2π ω₁ t)`, so in the rotating-wave approximation a π pulse needs `A ∫ g dt = 1 / (2 |⟨00|n₁|10⟩|)`.
 `drive_hamiltonian` gives the Hamiltonian in the dressed basis and the lab frame by default, and `sesolve` takes it as it is.
 Populations of dressed states are the same in every frame, so the projectors serve as `e_ops` here.
 
@@ -145,6 +145,7 @@ nothing # hide
 
 The routes below keep terms that oscillate at GHz frequencies after the pulse, so the solver must take short steps throughout.
 They stop 500 ns after the pulse.
+The dressed tables are run again over this window as the reference.
 
 ```@example te
 tshort = [0.0, Tx, Tx + 500.0]
@@ -196,9 +197,8 @@ nothing # hide
 
 A local collapse operator is `child => M`, a matrix in the kept eigenbasis of one transmon.
 Here each transmon decays through its lowering operator `√γ Σ √(k − 1) |k − 1⟩⟨k|`.
-That is one operator where the table has one per level, so the two agree on populations.
-This block and the CZ gate use `kernels=:fast`, which gives the same equation as the default kernels to rounding.
-It is the better choice with local operators.
+That is one operator where the table has one per level, so the two differ only in how they treat coherences between levels.
+This block and the CZ gate use `kernels=:fast` (see [The bare basis](@ref)).
 An operator that acts on both transmons goes in as a `KronFreeOperator` (see [The bare basis](@ref)).
 
 ```@example te
@@ -217,6 +217,7 @@ The four routes give these populations of `|10⟩` 500 ns after the pulse.
 ```
 
 The two dressed routes agree to within 1e-6, and so do the two bare routes.
+The dressed `c_ops` match the tables because a transmon's charge is close to an oscillator's, so its upper triangle is nearly the lowering operator.
 The dressed and the local tables are different noise models, but here they differ by only about 1e-4, since the coupling is weak.
 
 ### On the GPU
@@ -273,7 +274,7 @@ The error is the average gate infidelity against a CZ with the single-qubit phas
 Most of it is the leakage out of the computational states.
 
 The noisy gate runs in the bare basis with the local tables and the fast kernels.
-It starts from `|++⟩` and compares the result with the coherent final state, so the number printed is the error the noise adds.
+It starts from `|++⟩` and prints the infidelity of the noisy final state with the coherent one, the part of the error that the noise adds.
 
 ```@example te
 drive, Tcz = czdrive(σcz)
@@ -293,7 +294,7 @@ function noisy_error(T1, Tφ)
     ρT = to_dressed(sys, to_lab(fr, ρ, Tcz); density=true)
     return 1 - real(dot(ψT.data, ρT.data, ψT.data))
 end
-[(T1_us=t, error=noisy_error(t * 1e3, t * 1e3)) for t in (20, 50, 100)]
+[(T1_us=t, infidelity=noisy_error(t * 1e3, t * 1e3)) for t in (20, 50, 100)]
 ```
 
-The error the noise adds falls as `1/T₁`, and with `T_φ = T₁` it is a little under `2T/T₁` for this gate of length `T`.
+That infidelity falls as `1/T₁`, and with `T_φ = T₁` it is a little under `2T/T₁` for this gate of length `T`.

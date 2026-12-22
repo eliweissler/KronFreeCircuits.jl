@@ -8,7 +8,8 @@ You hand it over either as a spec file or, through PythonCall, directly in a Jul
 
 ## Spec files
 
-circuit-quantization's `save_spec` writes a `kronfree-spec` version 1 file. Its [exporting page](https://circuit-quantization.readthedocs.io/en/latest/exporting.html) gives the Hamiltonian the file holds and lists its main fields.
+circuit-quantization's `save_spec` writes a `kronfree-spec` version 1 file.
+Its [exporting page](https://circuit-quantization.readthedocs.io/en/latest/exporting.html) gives the Hamiltonian the file holds and lists its main fields.
 
 ```python
 from circuit_quantization.io import save_spec

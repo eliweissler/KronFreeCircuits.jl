@@ -7,8 +7,10 @@ A tree says how to split a circuit into pieces, how to solve each piece, and how
 A [`Node`](@ref) has children, each a `mode => basis` pair, another `Node`, or a [`GivenSystem`](@ref).
 Its product basis has one axis per child.
 
-- A **leaf** has only `mode => basis` children. Its product basis is the tensor product of its mode bases, so a leaf with two modes diagonalizes both modes together.
-- A **branch** has at least one node child. Its product basis is the tensor product of its children's kept states.
+- A **leaf** has only `mode => basis` children.
+  Its product basis is the tensor product of its mode bases, so a leaf with two modes diagonalizes both modes together.
+- A **branch** has at least one node child.
+  Its product basis is the tensor product of its children's kept states.
 
 Each mode can appear only once in the tree, and every mode that appears in a Hamiltonian term must be in it.
 `materialize(root, spec, θ)` solves the tree bottom-up and returns a `System`.

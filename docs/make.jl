@@ -21,10 +21,10 @@ makedocs(;
             "Building circuits" => "manual/circuits.md",
             "Trees and truncation" => "manual/trees.md",
             "Solvers" => "manual/solvers.md",
-            "Real arithmetic" => "manual/real_arithmetic.md",
             "Derivatives" => "manual/derivatives.md",
             "Wavefunctions" => "manual/wavefunctions.md",
             "Saving and loading" => "manual/saveload.md",
+            "Real arithmetic" => "manual/real_arithmetic.md",
             "Time evolution with QuantumToolbox" => "manual/quantumtoolbox.md",
         ],
         "Examples" => [

@@ -7,7 +7,7 @@
 With QuantumToolbox loaded, a solved `System` gives QuantumToolbox objects for time evolution.
 `drive_hamiltonian` builds a driven Hamiltonian for `sesolve`, and `drive_liouvillian` builds a master equation for `mesolve`.
 [Time evolution of two transmons](@ref) runs each workflow once, from a π pulse to a noisy CZ gate.
-This page covers the conventions, and [Limitations and pitfalls](@ref) lists what can go wrong.
+This page covers the conventions, and [Limitations and pitfalls](@ref "Time evolution") lists what can go wrong.
 
 The examples here use two coupled transmons that keep six states each, and the root keeps all 36 product states.
 Run them from the package's `test/fixtures/generated` (see [Getting started](@ref)).
@@ -34,6 +34,9 @@ Every function takes `basis=:dressed`, the default, or `basis=:bare`.
 - The bare basis is the product of the children's kept states.
   The Hamiltonian is applied matrix free and never formed, so this is the basis for nodes too large for dense matrices.
 
+Use the dressed basis when the node's kept states fit as dense matrices and the noise is a rate between dressed states.
+Use the bare basis when the node is too large for that, or when the noise is given per subsystem.
+
 States are numbered in kept order, the order of [`energies`](@ref)`(sys, node)`, which is energy order only with [`lowest`](@ref).
 
 In the bare basis the first child's index runs fastest.
@@ -50,16 +53,7 @@ A port key is `(mode, port)`, such as `(:phi_1, nport())` for the charge of mode
 
 Everything acts on the root by default.
 To evolve one of the root's direct children instead, pass it after the other arguments.
-If that child drops product states, its dressed and bare solves are different models (see [Limitations and pitfalls](@ref)).
-
-## Schrödinger evolution
-
-`drive_hamiltonian(sys, drives)` returns the Hamiltonian and its frame.
-`drives` is a vector of pairs `port => f`, even for a single drive, and `f(p, t)` returns the drive amplitude in GHz.
-An empty vector gives the undriven problem.
-
-To evolve several initial states in one solve, give `qt_ket` a vector of labels.
-In the bare basis, build the Hamiltonian with `batch=true` for this.
+If that child drops product states, its dressed and bare solves are different models (see [Limitations and pitfalls](@ref "Time evolution")).
 
 ## Frames and conversions
 
@@ -80,6 +74,15 @@ For a whole solution, broadcast it as `to_lab.(Ref(frame), sol.states, sol.times
 Call `to_lab` before `to_dressed`, since the other order runs and gives wrong amplitudes.
 A solve in an interaction frame that starts at `t0 ≠ 0` needs its initial state rotated as `to_lab(frame, ψ0, -t0)`.
 To go from the dressed basis back to the bare one, with every product state kept, use `V * ψd` or `V * ρd * V'` with `V = eigenvectors(sys)`.
+
+## Schrödinger evolution
+
+`drive_hamiltonian(sys, drives)` returns the Hamiltonian and its frame.
+`drives` is a vector of pairs `port => f`, even for a single drive, and `f(p, t)` returns the drive amplitude in GHz.
+An empty vector gives the undriven problem.
+
+To evolve several initial states in one solve, give `qt_ket` a vector of labels.
+In the bare basis, build the Hamiltonian with `batch=true` for this.
 
 This drives the charge of transmon 1 at the lowest transition frequency of the circuit, starting from a superposition of the two lowest states of transmon 1.
 It reads the charge of transmon 1 from `e_ops` in the interaction frame, from the converted states, and from a lab-frame solve.
@@ -130,7 +133,17 @@ Noise comes in two forms, and both can be given together.
 Use the tables for many rank-one jumps, and `c_ops` for a few general operators.
 
 Give collapse operators to `drive_liouvillian` and not to `mesolve`, which would not rotate them into the interaction frame.
-The density must be Hermitian, and QuantumToolbox's two-time correlation functions do not work with these objects (see [Limitations and pitfalls](@ref)).
+For QuantumToolbox's own `mesolve` with collapse operators, use a lab-frame dressed `H` and wrap each operator.
+
+```@example qt
+H, _ = drive_hamiltonian(sys, drive)                                 # dressed basis, lab frame
+C = sqrt(0.05) * triu(port(sys, :phi_1, nport()), 1)                 # a decay through the charge of transmon 1
+ρ0 = ket2dm(qt_ket(sys, (2, 1)))                                     # transmon 1 excited
+ρ = mesolve(H, ρ0, [0.0, 20.0], [Qobj(C; dims=36)]; tol..., progress_bar=Val(false)).states[end]
+nothing # hide
+```
+
+The density must be Hermitian, and QuantumToolbox's two-time correlation functions do not work with these objects (see [Limitations and pitfalls](@ref "Time evolution")).
 
 ### Collapse operators in the dressed basis
 
@@ -178,14 +191,14 @@ Ls, fs = drive_liouvillian(sys, drive; basis=:bare, c_ops=[(Nsum, 0.05)])
 nothing # hide
 ```
 
+`kernels=:fast` applies the same equation with fused kernels that make fewer passes over the density, and it agrees with the default to rounding.
+It gains most with local `c_ops`, which it applies with fewer products along their own axes.
+The default stays as the reference path, and the dressed basis does not take `:fast`.
+
 ### Per-subsystem tables
 
-Per-child tables are local noise, a different model from dressed tables even without coupling (see [Limitations and pitfalls](@ref)).
+Per-child tables are local noise, a different model from dressed tables even without coupling (see [Limitations and pitfalls](@ref "Time evolution")).
 Their dressed equivalent is one dressed `c_op` `V' * kron(…) * V` per entry of the table, with axis 1 last in `kron`.
-
-In the bare basis, `kernels=:fast` applies the same equation with fused kernels and agrees with the default to rounding.
-It is usually the better choice, especially with local `c_ops`.
-The dressed basis does not take it.
 
 ## Running on a GPU
 
@@ -196,7 +209,6 @@ Dressed Hamiltonians stay on the CPU.
 
 ## Threads
 
-Each object keeps its own work buffers, so give each task its own with `copy(L)` (see [Limitations and pitfalls](@ref)).
+Each object keeps its own work buffers, so give each task its own with `copy(L)` (see [Limitations and pitfalls](@ref "Time evolution")).
 `sesolve_map` and `mesolve_map` already do this.
-
-[Limitations and pitfalls](@ref) lists what is not supported yet.
+`mcsolve` takes these objects too, and [Limitations and pitfalls](@ref "Time evolution") says how to run it on threads.

@@ -43,7 +43,7 @@ It has no completeness check, so it can miss a state with no error (see [Limitat
 
 **`LOBPCG()`** is the block solver for branches.
 It resolves degenerate clusters, takes a warm start, and runs on a GPU with `on=CuArray`.
-Its `guard` columns protect against a missed lower state, so keep them unless you know you can do without.
+Its `guard` columns protect against a missed lower state, and `guard=0` drops them, which can shorten a warm leaf sweep at the risk of a missed state.
 
 **`Lanczos()`** is KrylovKit's single-vector Krylov solver on the CPU.
 It needs no tuning, but it has no warm start and can miss copies of a degenerate level (see [Limitations and pitfalls](@ref)).
@@ -58,6 +58,8 @@ It needs no tuning, but it has no warm start and can miss copies of a degenerate
 | a large leaf where a missed state would matter, or a very fine phase grid | `ShiftInvert()` |
 | a branch (a leaf only with a warm start) | `LOBPCG()` |
 | a few states, when neither leaf solver fits | `Lanczos()` |
+
+`Auto()` switches at 1000 states, and `Dense()` stays usable up to about 10 000.
 
 To see what `Auto()` picked, wrap the solve in `KronFreeCircuits.node_timings`.
 Here it is for a zero-pi qubit with a 15 531-state `(θ, φ)` leaf.

@@ -42,7 +42,8 @@ The parent's Hamiltonian is unchanged.
 Only the truncation is.
 This is the self-consistent product-state method of the circuit-quantization paper's Appendix C.
 
-Here is the KITE in the paper's optimum frame. Each mode has its own leaf, which keeps 20 states, and two wells feed each leaf's basis.
+Here is the KITE in the paper's optimum frame.
+Each mode has its own leaf, which keeps 20 states, and two wells feed each leaf's basis.
 
 ```julia
 using KronFreeCircuits, KronFreeCircuits.Experimental

@@ -81,8 +81,9 @@ Every node defaults to `Auto()`, which picks dense diagonalization for nodes thi
 decompose(sys, root, 2)
 ```
 
-Functions take Julia indices from 1.
-`dressed_state_string` writes the same state with physics labels from 0, for a log or a paper.
+Functions take Julia indices from 1, with one exception.
+`dressed_state_string` counts from 0, in its argument and in its labels, as a paper would.
+So `dressed_state_string(sys, 1)` writes the state that `decompose(sys, root, 2)` expands.
 
 ```@example start
 println(dressed_state_string(sys, 1))   # the same state as decompose(sys, root, 2)

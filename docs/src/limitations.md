@@ -42,7 +42,13 @@ Features whose interface may still change are on [Experimental](experimental.md)
   Give each task its own `copy(L)`, and give a threaded `mcsolve` dense observables and collapse operators or run it with `ensemblealg=EnsembleSerial()`.
 - The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 - Only the root and its direct children can be evolved.
-- Not supported yet are `mesolve` with a bare Hamiltonian and a density, forming the matrix of a bare Hamiltonian or a Liouvillian, inverses, a driven Hamiltonian as an observable, rate tables from one basis in the other, and `kernels=:fast` in the dressed basis.
+- Not supported yet
+  - `mesolve` with a bare Hamiltonian and a density
+  - forming the matrix of a bare Hamiltonian or a Liouvillian
+  - dividing by a bare Hamiltonian, a dressed interaction-frame Hamiltonian or a Liouvillian, as `L \ x` or `ldiv!` do, which throws an error
+  - a driven Hamiltonian as an observable
+  - rate tables from one basis in the other
+  - `kernels=:fast` in the dressed basis
 - `sesolve_map` has not been tested on a GPU.
 
 ## Eigensolvers
@@ -84,7 +90,12 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error.** With retention, the rotation inside an exactly degenerate pair of kept states can differ from the one without it.
 - Kept states that mix strongly over `scale` form a near-degenerate block whose Taylor expansion is not trusted, so read their levels with `block_levels`.
   Exactly degenerate coupled states give `NaN` derivatives and a warning.
-- Not supported yet are nodes phased by `phase=:follow` with `previous`, `GivenSystem` children unless `given_independent=true`, third order, derivatives with respect to the frame or the bases, and reverse mode.
+- Not supported yet
+  - nodes phased by `phase=:follow` with `previous`
+  - `GivenSystem` children unless `given_independent=true`
+  - third order
+  - derivatives with respect to the frame or the bases
+  - reverse mode
 
 ## Wavefunction transforms
 

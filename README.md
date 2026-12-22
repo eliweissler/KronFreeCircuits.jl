@@ -10,7 +10,9 @@ Each leaf diagonalizes a few modes in a charge, phase-grid or Fock basis, and ea
 Operators act axis by axis and are never assembled as Kronecker products, so large composite systems stay tractable.
 Hamiltonians come from circuit specs written by the `circuit-quantization` package, as a JSON file or in memory from a Julia session.
 
-**Status.** Pre-alpha research code. The design, algorithms and validation are mine, but much of the implementation was written with Claude Code. Results are checked against scqubits, SQcircuit and published papers.
+**Status.** Pre-alpha research code.
+The design, algorithms and validation are mine, but much of the implementation was written with Claude Code.
+Results are checked against scqubits, SQcircuit and published papers.
 
 ## Documentation
 
@@ -18,7 +20,8 @@ The [documentation](https://eliweissler.github.io/KronFreeCircuits.jl/dev/) has 
 
 ## Installation
 
-The package is not registered yet. It needs Julia 1.11 or later.
+The package is not registered yet.
+It needs Julia 1.11 or later.
 
 ```julia
 using Pkg

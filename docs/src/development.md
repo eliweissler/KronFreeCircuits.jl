@@ -11,7 +11,8 @@ julia --project=. -e 'using Pkg; Pkg.test(test_args=["test_bo.jl"])'           #
 `KRONFREE_SLOW_TESTS=1` adds three things.
 - The apply, end-to-end, solver, catalogue, character, generated-spec and Born–Oppenheimer files (`SLOW_FILES` in `test/runtests.jl`).
 - Two real-versus-complex equivalence testsets gated inside those files.
-- Last, the published-reference reproductions. These are the two-coupled-zero-pi acceptance test against scqubits (about a minute) and the zero-pi Born–Oppenheimer reproduction (`test/test_born_oppenheimer_reference.jl`, about 15 s).
+- Last, the published-reference reproductions.
+  These are the two-coupled-zero-pi acceptance test against scqubits (about a minute) and the zero-pi Born–Oppenheimer reproduction (`test/test_born_oppenheimer_reference.jl`, about 15 s).
 
 Run the slow tier before merging.
 A named-file run skips the testsets gated inside those files unless `KRONFREE_SLOW_TESTS=1` is also set.
