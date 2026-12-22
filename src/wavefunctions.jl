@@ -38,22 +38,19 @@ The points are the basis's own grid, and nothing is interpolated.
 `h_m(x; s) = (2π s²)^{-1/4} (2^m m!)^{-1/2} H_m(x/(√2 s)) e^{-x²/(4s²)}` is the oscillator function of level `m`.
 A Fock basis has no grid, so its points are required, and its normalization is `∫|ψ(φ)|² dφ = ‖v‖²`.
 The values of a real grid or Fock vector stay real, and those of a charge basis are `ComplexF64`.
-The result is a dense array in floating point, a new one, whatever holds `V` (a range, a view, a sparse or structured matrix).
-See [`charge_wavefunction`](@ref) for the conjugate representation.
+The result is a new dense floating-point array.
+See [`charge_wavefunction`](@ref) for the conjugate representation and [Wavefunctions](../manual/wavefunctions.md).
 
 # Solved nodes
 
-On a node of a solved system (the root by default) the states are the node's kept states, `states` selects some of them
-(an index, a range or a vector, and the state axis is kept), and the node must be a leaf, with every child a basis.
-A branch node throws.
-
-On a leaf with several modes the result is `(axes, ψ)`. `axes` is a `NamedTuple` of the modes' grids keyed by mode name,
-in the node's mode order, and `ψ[i₁, …, i_N, s]` is state `s` at the grid points, each mode transformed by its rule above.
+On a node of a solved system (the root by default) the states are the node's kept states, and `states` selects some
+of them (an index, a range or a vector, keeping the state axis). The node must be a leaf, and a branch node throws.
+On a leaf with several modes the result is `(axes, ψ)`, with `axes` a `NamedTuple` of the modes' grids in the node's
+mode order and `ψ[i₁, …, i_N, s]` state `s` at the grid points.
 The modes in `charge` (a mode name or a collection of them) go to charge and the others to phase.
-A `FockBasis` mode takes its points per mode, `points = (phi = φs,)`.
-The normalization is the product of the one-mode rules, `(Π_k Δ_k) Σ |ψ[…, s]|² = 1`, where `Δ_k` is the spacing of axis
-`k` and `1` for the charges of a `ChargeBasis` or a `PeriodicGrid`. A `FockBasis` axis is sampled at the points passed,
-so along it the sum only approximates the integral `∫|ψ|² = 1`.
+A `FockBasis` mode takes its points per mode, `points = (phi = φs,)`, and along it the normalization
+`(Π_k Δ_k) Σ |ψ[…, s]|² = 1` only approximates the integral.
+`Δ_k` is the spacing of axis `k`, and `1` for the charges of a `ChargeBasis` or a `PeriodicGrid`.
 The result is real when every transform keeps the state real, `ComplexF64` otherwise.
 A leaf with one mode keeps the one-mode form `(φ, ψ)`, and its points may also be passed positionally.
 """
@@ -77,22 +74,14 @@ The charge wavefunction `⟨n|ψ⟩` of the states in the columns of `V` (a vect
 Here `ψ(φ_j) = v_j/√Δ` are the values [`phase_wavefunction`](@ref) returns, and `ℓ` and `k` run over `-(N-1)/2..(N-1)/2`
 for odd `N` and `-N/2..N/2-1` for even `N`.
 `h_m` is the oscillator function given under [`phase_wavefunction`](@ref). A Fock basis has no grid, so its points are required.
-A compact mode has a discrete charge and an extended one a continuous charge, sampled at the points conjugate to its grid.
-The sums are one fast Fourier transform, and the grid's origin enters as a phase factor, so a real even `ψ(φ)` gives a
-real `ψ̃(n)`.
+The grid's origin enters as a phase factor, so a real even `ψ(φ)` gives a real `ψ̃(n)`.
 
 On a solved leaf the keywords are those of [`phase_wavefunction`](@ref) with the roles exchanged. Every mode goes to
 charge except those named in `phase`, and a multi-mode leaf returns `(axes, ψ̃)`.
 
-The transform has these limits.
-
-- The charge resolution of a `PhaseGrid` is fixed by its window, `Δn = 2π/(NΔ)` over `|n| ≤ π/Δ`
-  (`Δn ≈ 0.1` for `PhaseGrid(-10π, 10π, 601)`). A finer charge grid needs a wider phase window.
-- A `PhaseGrid` holds both endpoints, so the transform's period is `NΔ`, one step more than `b - a`. This is harmless for a
-  state that vanishes at the edges of the grid, and wraps the state around otherwise.
-- The charges of an even-`N` `PeriodicGrid` are not those of a `ChargeBasis`, which always has an odd dimension.
-- A grid basis discretizes `n` by finite differences, so the result is the state's representation in charge, not an
-  eigenvector of the Hamiltonian written in a charge basis.
+The charge resolution of a `PhaseGrid` is fixed by its window, `Δn = 2π/(NΔ)` over `|n| ≤ π/Δ`, and a finer charge
+grid needs a wider phase window. Its transform's period is `NΔ`, one step more than `b - a`, so a state that does not
+vanish at the edges of the grid wraps around. [Limitations and pitfalls](@ref) lists the other limits.
 """
 function charge_wavefunction end
 

@@ -304,26 +304,23 @@ end
                    zero_rtol=1e-12, zero_atol=0.0) -> Spec
 
 A `Spec` with no parameters from plain numeric arrays, the same `Spec` that [`parse_spec`](@ref) builds from a JSON
-document of the same numbers.
-`modes` is a vector of `name => type` pairs with `type` one of `:c`, `:e` or `:h`.
-`E_C` and `E_L` are `N×N` real matrices, `flux_linear` and `n_g` real vectors of length `N = length(modes)`.
-Each cosine is a tuple `(energy, omega, offset)` with `omega` a real vector of length `N`. An `omega` entry on a compact
-mode within `1e-12` of an integer is rounded to it, and any other is rejected.
-`parse_spec` stores such an entry of a JSON document as written, unrounded, so a compact `omega` of `1 + 1e-13` is
-exactly `1.0` here and `1 + 1e-13` there.
-Every coefficient is a constant (nothing is compiled), and an exact zero is a literal zero, as `"0"` is in a JSON spec.
-`E_C` and `E_L` are symmetrized at round-off level. With `scale` the largest magnitude in the matrix, a pair
-`[i,j]`, `[j,i]` differing by at most `symmetry_tol * scale` is replaced by its mean, and a larger asymmetry is rejected.
-Round-off is then zeroed, as circuit-quantization's `to_spec` does with the same keywords.
-In the symmetrized `E_C` and `E_L`, every entry (diagonal included) at most `max(zero_rtol * scale, zero_atol)` in
-magnitude becomes exactly zero, with `scale` the largest magnitude in that matrix.
-In each cosine, an `omega` entry at most `zero_rtol` times the largest magnitude in that `omega` becomes exactly zero,
-on a compact mode at most `zero_rtol` times the smaller of that magnitude and 1. `zero_atol` does not apply to `omega`.
-`zero_rtol = 0, zero_atol = 0` turns zeroing off, and `zero_rtol ≥ 1` zeroes every entry of `E_C` and `E_L`, whole
-matrices.
-Unlike the exporter, which zeroes only floating-point residue and skips a matrix with a symbolic entry, every entry
-here is a number, so any entry within the threshold is zeroed.
-The caller's arrays are not modified.
+document of the same numbers. Every coefficient is a constant, and an exact zero is a literal zero. The caller's
+arrays are not modified. See [Building circuits](../manual/circuits.md).
+
+- `modes` is a vector of `name => type` pairs with `type` one of `:c`, `:e` or `:h`.
+- `E_C` and `E_L` are `N×N` real matrices, and `flux_linear` and `n_g` real vectors of length `N = length(modes)`.
+- Each cosine is a tuple `(energy, omega, offset)` with `omega` a real vector of length `N`. An `omega` entry on a
+  compact mode within `1e-12` of an integer is rounded to it, and any other is rejected. `parse_spec` keeps such an
+  entry as written.
+- `symmetry_tol` symmetrizes `E_C` and `E_L`. A pair `[i,j]`, `[j,i]` differing by at most `symmetry_tol` times the
+  largest magnitude in the matrix is replaced by its mean, and a larger asymmetry is rejected.
+- `zero_rtol` and `zero_atol` then zero round-off, as circuit-quantization's `to_spec` does, except that every entry
+  here is a number. An entry of `E_C` or `E_L` (diagonal included) at most `max(zero_rtol * scale, zero_atol)` in
+  magnitude becomes exactly zero, `scale` the largest magnitude in that matrix. An `omega` entry at most `zero_rtol`
+  times the largest magnitude in that `omega` (on a compact mode, times the smaller of that and 1) becomes zero, and
+  `zero_atol` does not apply to `omega`. `zero_rtol = 0, zero_atol = 0` turns zeroing off, and `zero_rtol ≥ 1` zeroes
+  whole matrices.
+
 Throws `ArgumentError` on a negative or non-finite `zero_rtol`, `zero_atol` or `symmetry_tol` (naming it, before any
 other check), a `Bool` entry, a wrong shape, an unknown mode type, a repeated or missing mode name, a non-finite
 number, a larger asymmetry (naming the pair) or a non-integer `omega` on a compact mode.

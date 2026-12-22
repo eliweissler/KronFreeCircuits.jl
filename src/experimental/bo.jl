@@ -257,13 +257,14 @@ end
 """
     fit_surfaces(surfaces::AbstractVector{BOSurface}, model::AbstractVector{<:Pair}; band::Integer=1) -> BOFit
 
-Fit band `band` of `surfaces` (Born–Oppenheimer surfaces of one slow mode at different parameter samples) to a linear model and return the
-fitted constants with the reduced one-mode spec they define.
+Fit band `band` of `surfaces` (Born–Oppenheimer surfaces of one slow mode at different parameter samples) to a linear
+model and return the fitted constants with the reduced one-mode spec they define. See
+[Experimental](../experimental.md).
 
-A model is `[key => ["expr", ...], ...]`.
-Each expression is a scalar expression of the source spec's parameters (the `Coefficient` grammar), and each key names a slow basis function `b(s)`.
-The fitted surface is `U(s; params) = Σ c_i h_i(params) b_i(s)` with unknown constants `c_i`, one per (key, expression) pair.
-The keys are chosen so that each constant multiplies a spec entry directly.
+A model is `[key => ["expr", ...], ...]`. Each expression is a scalar expression of the source spec's parameters (the
+`Coefficient` grammar), and each key names a slow basis function `b(s)`. The fitted surface is
+`U(s; params) = Σ c_i h_i(params) b_i(s)` with one unknown constant `c_i` per (key, expression) pair, and the keys are
+chosen so that each constant multiplies a spec entry directly.
 
 | key | `b(s)` | reduced-spec entry that gains `c h(params)` | slow mode type |
 | --- | --- | --- | --- |
@@ -273,22 +274,23 @@ The keys are chosen so that each constant multiplies a spec entry directly.
 | `:x` | `s` | `flux_linear` | extended or harmonic |
 | `:x2` | `s²` | `E_L`, as `2 c h` (the form is `½ E_L s²`) | extended or harmonic |
 
-All data points (every surface, every grid point) enter one least-squares solve, `A \\ y` (QR).
-`stderr[i] = sqrt(σ² (AᵀA)⁻¹ᵢᵢ)` with `σ² = RSS/(n - p)`, and it is `NaN` when `n == p`.
-On a compact slow mode a harmonic above `⌊M/2⌋` (`M` the smallest grid) would alias onto a lower one and is refused.
-Fewer points than constants, a rank-deficient design matrix (including a basis function that vanishes on every grid point), or an unknown key
-is an `ArgumentError`.
+All data points (every surface, every grid point) enter one least-squares solve, `A \\ y` (QR), with
+`stderr[i] = sqrt(σ² (AᵀA)⁻¹ᵢᵢ)`, `σ² = RSS/(n - p)`, and `NaN` when `n == p`. The residuals are the reduced spec's
+truncation measure, how far the model is from the computed surfaces.
 
-The surfaces must share one source spec and slow mode, and may differ only in the parameters that occur in the model's expressions (the fitted-over parameters).
-Every other entry of their `θ` must agree exactly, else an `ArgumentError` names the parameter.
-The reduced spec's parameters are the fitted-over ones and those of `E_C[s,s]` and `n_g[s]` that the fast spec does not depend on.
-Every other parameter of `E_C[s,s]` and `n_g[s]` is substituted by its shared fixed value, as in [`slow_spec`](@ref).
-Parameters held fixed while computing the surfaces therefore never remain free in the reduced spec.
-`metadata["_bo"]` records the source spec (as a JSON object), the slow mode, the substituted parameters (values written into the reduced spec as numbers), the surface parameters (every value held fixed while computing the surfaces, substituted or not), each surface's slow grid and fitted-over values,
-the model, constants, standard errors and residuals. `metadata["_generator"]` records the package version.
-The residuals are the reduced spec's truncation measure, how far the model is from the computed surfaces.
-A surface does not know the fast leaf that produced it, so callers add numerical settings (fast-leaf bases and cutoffs, solver tolerances)
-to the metadata before saving, under their own `_`-prefixed keys or inside `_bo`.
+The surfaces must share one source spec and slow mode, and may differ only in the parameters that occur in the
+model's expressions (the fitted-over parameters). The reduced spec's parameters are the fitted-over ones and those of
+`E_C[s,s]` and `n_g[s]` that the fast spec does not depend on. Every other parameter of `E_C[s,s]` and `n_g[s]` is
+substituted by its shared fixed value, as in [`slow_spec`](@ref), so a parameter held fixed while computing the
+surfaces never remains free. `metadata["_bo"]` records the source spec, the slow mode, the substituted and surface
+parameters, each surface's slow grid and fitted-over values, the model, constants, standard errors and residuals, and
+`metadata["_generator"]` the package version. A surface does not know the fast leaf that produced it, so callers add
+numerical settings to the metadata before saving, under their own `_`-prefixed keys or inside `_bo`.
+
+An `ArgumentError` is thrown for a harmonic above `⌊M/2⌋` on a compact slow mode (`M` the smallest grid), which would
+alias onto a lower one, for fewer points than constants, for a rank-deficient design matrix (including a basis
+function that vanishes on every grid point), for an unknown key, and for any other entry of `θ` that differs between
+the surfaces, which it names.
 """
 function fit_surfaces(surfaces::AbstractVector{BOSurface}, model::AbstractVector{<:Pair}; band::Integer=1)
     # one concrete method body for every model type (the body is long, and compiling it per key type costs seconds)

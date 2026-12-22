@@ -5,33 +5,30 @@
     NearDegenerateBlock
 
 A group of kept states of one node whose second-order Taylor expansion along `parameters` is not trusted over the
-caller's `scale`, with the block's effective Hamiltonian, as returned by [`blocks`](@ref).
-`parameters` is `(x,)` for a parameter, or the mixed pair `(x, λ)` (ordered by name) for the union of the blocks of
-`x`, of `λ` and of the mixed second-order pass.
-`states` are the kept-state indices at `node` (columns of its vectors), increasing, and `energies` their energies.
-A pair `(i, l)` of kept states is flagged along `x` when `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx > r |E_i − E_l|` with a nonzero
-coupling (`δx` the `scale` of `x`), or when it is an exact degeneracy (a detuning within `degenerate_tol`) with a
-nonzero coupling, at first order or, through other states, at second order. A block is a connected component of the
-flagged pairs.
-`detuning` is the smallest `|E_i − E_l|` and `coupling` the largest coupling among the flagged pairs. The coupling is the
-first-order matrix element `|⟨ψ_l|∂H/∂x|ψ_i⟩|`, or for a pair flagged by a second-order clash the second-order one, the overlap of
-`ψ_l` with the second-order right-hand side of `ψ_i`.
-For a block flagged in more than one way `coupling` is the largest of quantities that may have different units
-(first-order couplings to different parameters, a second-order matrix element for a pair flagged by a second-order
-clash). It is for reporting, not for arithmetic.
-`exact` is true when a flagged pair is exactly degenerate. The per-state derivatives of its states are `NaN`, and the
-block's effective Hamiltonian is what is defined.
-`order` is the order of the effective Hamiltonian in the displacement (the `order` of [`derivatives`](@ref)).
-`H1[x]` is `⟨ψ_b|∂H/∂x|ψ_b′⟩` over the block's states, for each parameter `x` of `parameters`.
-`H2[(x, y)]` (each pair of `parameters`, by `_pairkey`, and empty when `order == 1`) is
-`⟨ψ_b|∂²H/∂x∂y|ψ_b′⟩ + F^{xy} + F^{yx}`, with `F^{xy} = ½ (M^{xy} + (M^{yx})†)`,
-`M^{xy}[b, b′] = ⟨(∂H/∂x) ψ_b|Y^y_{b′}⟩` and `Y^y_{b′} = Σ_{l ∉ B} ψ_l ⟨ψ_l|∂H/∂y|ψ_{b′}⟩ / (E_{b′} − E_l)` over every
-state of the node outside the block, kept or not. These are the outside states folded in to second order in the
-displacement.
-A block state exactly degenerate with an unkept state it couples to (a selection-boundary record) makes these pieces `NaN`.
+caller's `scale`, with the block's effective Hamiltonian, as returned by [`blocks`](@ref). See [`block_levels`](@ref)
+and [Derivatives](../manual/derivatives.md).
+
+- `parameters` is `(x,)` for a parameter, or the mixed pair `(x, λ)` (ordered by name) for the union of the blocks of
+  `x`, of `λ` and of the mixed second-order pass.
+- `states` are the kept-state indices at `node` (columns of its vectors), increasing, and `energies` their energies.
+  A pair of kept states is flagged when `|⟨ψ_l|∂H/∂x|ψ_i⟩| δx > r |E_i − E_l|` with a nonzero coupling (`δx` the
+  `scale` of `x`), or when it is an exact degeneracy (within `degenerate_tol`) with a nonzero coupling, at first
+  order or, through other states, at second order. A block is a connected component of the flagged pairs.
+- `detuning` is the smallest `|E_i − E_l|` and `coupling` the largest coupling among the flagged pairs, first order
+  `|⟨ψ_l|∂H/∂x|ψ_i⟩|` or, for a second-order clash, the overlap of `ψ_l` with the second-order right-hand side of
+  `ψ_i`. Its units may then differ between pairs, so it is for reporting, not for arithmetic.
+- `exact` is true when a flagged pair is exactly degenerate. The per-state derivatives of its states are then `NaN`,
+  and the block's effective Hamiltonian is what is defined.
+- `order` is the order of the effective Hamiltonian in the displacement (the `order` of [`derivatives`](@ref)).
+- `H1[x]` is `⟨ψ_b|∂H/∂x|ψ_b′⟩` over the block's states, for each parameter `x` of `parameters`.
+- `H2[(x, y)]` (each pair of `parameters`, by `_pairkey`, and empty when `order == 1`) is
+  `⟨ψ_b|∂²H/∂x∂y|ψ_b′⟩ + F^{xy} + F^{yx}`, with `F^{xy} = ½ (M^{xy} + (M^{yx})†)`,
+  `M^{xy}[b, b′] = ⟨(∂H/∂x) ψ_b|Y^y_{b′}⟩` and `Y^y_{b′} = Σ_{l ∉ B} ψ_l ⟨ψ_l|∂H/∂y|ψ_{b′}⟩ / (E_{b′} − E_l)` over
+  every state of the node outside the block, kept or not, folded in to second order in the displacement. A block
+  state exactly degenerate with an unkept state it couples to makes these pieces `NaN`.
+
 `tr(H1[x])` and `tr(H2[(x, x)])` are the block-invariant sums of the first and second derivatives of the block's
 energies, which exist even when the per-state derivatives are `NaN`.
-See [`block_levels`](@ref).
 """
 struct NearDegenerateBlock
     node::Node

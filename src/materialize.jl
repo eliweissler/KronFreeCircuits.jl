@@ -120,59 +120,52 @@ System(root::MaterializedNode, spec, terms::Vector{Term}, θ::NamedTuple, consta
 const _EDGE_TOL = 1e-6
 const _HYBRID_RATIO = 0.5
 
+# materialize, notes for developers. The `follow` rule and the `:follow` phase compare physical overlaps. The previous
+# kept vectors are first transported into the current product basis through the overlaps of the previous and current
+# child kept states, computed recursively (the identity on basis axes). Overlaps across different primitive bases are
+# not implemented, and equal dimensions alone do not establish the same basis, hence the error. A retaining Dense node
+# computes its full decomposition and stores the whole spectrum. An augmented node's ports and joint ports that the
+# tree needs and it lacks are formed from its kept vectors, and its ancestors' operators are built as on a solved child.
 """
     materialize(root, spec, θ; previous=nothing, extra_terms=Term[], augmented=AugmentedChild[]) -> System
     materialize(root, terms, θ; constant=Coefficient(0), previous=nothing, modetypes=Dict(), augmented=AugmentedChild[]) -> System
 
-Diagonalize every node of the tree under `root` at parameters `θ`, children first.
-The first form expands `spec` with [`circuit_terms`](@ref) and [`constant_term`](@ref), appends
-`extra_terms` (terms not in the circuit spec, such as couplings to a [`GivenSystem`](@ref)), and
-delegates to the second, which takes a user-built (filtered, transformed) term list and a scalar
-`constant`.
-The second checks every `PeriodicGrid` against the harmonics `k` of every `expiphi(k)` factor on its
-mode in the term list (the spec's cosines and `extra_terms` alike). Each `k` must be an integer and
-divide the grid size (`check_sectors`).
+Diagonalize every node of the tree under `root` at parameters `θ`, children first. The first form expands `spec` with
+[`circuit_terms`](@ref) and [`constant_term`](@ref), appends `extra_terms` (terms not in the circuit spec, such as
+couplings to a [`GivenSystem`](@ref)), and calls the second, which takes a user-built (filtered, transformed) term
+list and a scalar `constant`. The constant is added at the root only, so the `energies` of every child node exclude
+it. Every node stores all its computed energies, and a node that retains (see [`Node`](@ref)) also the vectors its
+solver computed but did not keep. See [Trees and truncation](../manual/trees.md).
 
-The constant is added at the root only, so the `energies` of every child node exclude it.
-`previous`, a `System` of the same tree, supplies each node's previous solution (same tree
-position) to the `:follow` phase convention, to selection rules, and to `LOBPCG` nodes as their
-initial block.
-That block is the previous kept vectors (their raw coefficients in the node's product basis),
-padded on the right with random columns to `compute` or truncated to it. A node whose `dims`
-changed starts cold.
-Only the kept vectors seed it, so when `compute > keep` the remaining columns start random and the
-block is only partially warm.
-A node that retains (its `retain` option, see [`Node`](@ref)) also stores the vectors its solver computed but did not keep, and every node stores all its computed energies (the `retained` field of `MaterializedNode`). A retaining `Dense` node computes its full decomposition and stores the whole spectrum.
-The `follow` rule and the `:follow` phase compare physical overlaps. The previous kept vectors are
-first transported into the current product basis through the overlaps of the previous and current
-child kept states, computed recursively (the identity on basis axes).
-This needs, at every such node and below it, the same product dims and equal bases on basis axes.
-Otherwise an `ArgumentError` is thrown (overlaps across different primitive bases are not
-implemented, and equal dimensions alone do not establish the same basis).
-A parameter missing from `θ`, or one whose value is not of a `Real` type (all system parameters are real, so pass a
-complex amplitude as two real parameters), raises an `ArgumentError` naming it.
+A term with two or more factors inside one child of a branch is applied through that child's joint port
+`V† (⊗ₐ Oₐ) V`, formed before the projection onto the kept states, never a product of separately projected ports.
 
-Each `mode => basis` leaf child is checked against the mode's type. A compact mode (`:c`) needs
-a `ChargeBasis` or `PeriodicGrid`, an extended (`:e`) or harmonic (`:h`) mode a `PhaseGrid` or `FockBasis`.
-The spec form takes the types from the spec, the term-list form from `modetypes` (mode => type),
-skipping modes absent from it (an empty dictionary skips the check).
+- `previous`, a `System` of the same tree, gives each node its previous solution (same tree position), for the
+  `:follow` phase, for selection rules and as the start block of `LOBPCG` nodes. That block is the previous kept
+  vectors, padded with random columns to `compute` or truncated to it, so it is only partly warm when
+  `compute > keep`. A node whose `dims` changed starts cold.
+- `modetypes` (mode => type) gives the term-list form the mode types to check the leaf bases against, and modes
+  absent from it (or an empty dictionary) skip the check.
+- `augmented`, a vector of [`AugmentedChild`](@ref) from [`augment`](@ref), presents some nodes through a basis of
+  their own. Such a node is not solved, it and every ancestor run in complex arithmetic, and [`augmented`](@ref)
+  returns them. The terms are routed as usual, so the terms inside an augmented node are not used. It is used as
+  built, at the terms and `θ` that `augment` was given, so rebuild it when they change. Only `θ` is checked, not the
+  terms nor the parameters of the terms inside a branch child.
 
-Every node is classified once, from the term list and the tree, as real or complex arithmetic (its `arithmetic`
-option, see [`Node`](@ref)). A node with `arithmetic = :real` whose structure does not guarantee a real Hamiltonian
-throws an `ArgumentError`.
-
-A term routed to a branch node with two or more factors inside the same child is applied through that child's joint
-port (`joint_ports` of `MaterializedNode`), the operator `V† (⊗ₐ Oₐ) V` of those factors, formed in the child's
-product basis before its projection onto the kept states, never a product of separately projected single ports.
-A term with two or more factors on one mode throws an `ArgumentError`.
-
-`augmented`, a vector of [`AugmentedChild`](@ref) (from [`augment`](@ref)), presents some nodes of the tree through a basis of their own. Such a node is not solved, and its `solved` is used as that child, with any port or joint port the tree needs that it lacks formed from its kept vectors.
-The terms are routed as usual, so the terms inside an augmented node are not used, and its ancestors' operators are built exactly as on a solved child.
-An augmented child is used as built, at the terms and `θ` that `augment` was given. It is the caller's job to rebuild it when they change.
-A `θ` that differs from the augmented child's in a parameter its stored (bare) terms depend on is an `ArgumentError`. The terms themselves are not checked, nor the parameters of the terms inside a branch child.
-An augmented node, and every ancestor of it, runs in complex arithmetic.
-The `System` records the augmented children, which [`augmented`](@ref) returns.
-An augmented node that is not in the tree or is its root, a node given twice, an augmented node inside another one, `augmented` together with `previous`, and an augmented node or an ancestor of one with `arithmetic = :real` each throw an `ArgumentError`.
+These throw an `ArgumentError`.
+- A parameter missing from `θ`, or one whose value is not of a `Real` type (pass a complex amplitude as two real
+  parameters).
+- A `PeriodicGrid` whose size is not divisible by a harmonic `k` of an `expiphi(k)` factor on its mode, or a `k` that
+  is not an integer (`check_sectors`).
+- A leaf basis that does not suit its mode's type. A compact mode (`:c`) needs a `ChargeBasis` or `PeriodicGrid`, an
+  extended (`:e`) or harmonic (`:h`) mode a `PhaseGrid` or `FockBasis`.
+- A node with `arithmetic = :real` whose structure does not guarantee a real Hamiltonian.
+- A term with two or more factors on one mode.
+- A `previous` that differs, at a node that compares overlaps (a `follow` rule or the `:follow` phase) or below it,
+  in product dims or in the bases of its basis axes.
+- With `augmented`, an augmented node that is not in the tree or is its root, one given twice or inside another,
+  `previous` given as well, `arithmetic = :real` on an augmented node or an ancestor, and a `θ` that differs from the
+  augmented child's in a parameter its stored terms depend on.
 """
 materialize(root::Node, terms::Vector{Term}, θ::NamedTuple; constant::Coefficient=Coefficient(0),
             previous::Union{Nothing,System}=nothing, modetypes::Dict{Symbol,Symbol}=Dict{Symbol,Symbol}(),

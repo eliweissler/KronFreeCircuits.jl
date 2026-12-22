@@ -234,32 +234,31 @@ struct _OperatorTerm{T<:Number}
     factors::Vector{Tuple{Int,LocalOp,Any}}
 end
 
+# KronFreeOperator, notes for developers. Terms whose factors are all DiagonalOp are fused with `constant` into one
+# state-shaped vector H.diag, applied by a single broadcast, and kept in H.diagterms (the constant as a zero-factor
+# term) for introspection. The application reads only H.diag. The other terms are records in H.terms holding, per
+# factor, (axis, op, data) with data the array the application reads. Every array H owns (diag, factor data, scratch)
+# is stored on `on` at construction (adapt(on, …), the scratch allocated like the adapted diag). DenseOp factors are
+# applied as ITensor contractions over H.inds (one index per axis) and H.blockinds (one block-axis index per width,
+# cached on first use), and the other factors keep their kernels and broadcasts. The two work buffers reuse their
+# active prefix and grow only when a block exceeds the capacity. An operator with no DenseOp factor and at most 64
+# distinct offsets in the flat index (a leaf, typically) is also stored as those global bands, prod(dims) × nbands
+# entries built from the terms at construction, and mul! applies them in one kernel. None of the derived quantities
+# is assembled at construction.
 """
     KronFreeOperator(dims, terms; constant=0.0, block_capacity=1, on=Array, hermitian=true)
 
 `H = Σ_t c_t ⊗_k A_{t,k} + constant * I` on the tensor-product space with axis sizes `dims`
-(axis 1 fastest), applied without forming Kronecker products.
-Terms whose factors are all `DiagonalOp` are fused with `constant` into one state-shaped vector
-`H.diag`, applied by a single broadcast. The remaining terms are kept in `H.terms` as records
-holding, per factor, `(axis, op, data)` with `data` the array the application reads.
-The fused terms are kept in `H.diagterms` (the constant as a zero-factor term) for introspection.
-The application reads only `H.diag`.
-Derived quantities (`sparse(H)`, `gershgorin_bound`, `separable_eigenbases`, `product_seed`) are
-computed on request and memoized. None of them is assembled at construction.
-Every array `H` owns (`diag`, factor data, scratch) is stored on `on` at construction (`adapt(on, …)`,
-with the scratch allocated like the adapted `diag`).
-`DenseOp` factors are applied as ITensor contractions over `H.inds` (one index per axis) and
-`H.blockinds` (one block-axis index per width, cached on first use). The other factors keep
-their kernels and broadcasts.
-Two work buffers reserve `block_capacity` columns at construction. Calls reuse their active
-prefix, growing storage only when the requested block exceeds capacity. Reserve the solver's
-maximum block width before iteration to avoid state-sized scratch reallocations.
-`mul!(y, H, x)` writes into caller-owned output, and `H * x` allocates its output on `on`.
-The scratch belongs to `H`, so simultaneous applications require separate operators/workspaces.
+(axis 1 fastest), applied without forming Kronecker products. `terms` holds
+[`AxisTerm`](@ref KronFreeCircuits.AxisTerm)s. Every array `H` owns is stored on `on` at construction.
+See [Extending](../extending.md).
 
-An operator with no `DenseOp` factor and at most 64 distinct offsets in the flat index (a leaf, typically)
-is also stored as those global bands, and `mul!` applies them in one kernel. The bands are built from the
-terms at construction and take `prod(dims) × nbands` entries.
+`mul!(y, H, x)` writes into caller-owned output, and `H * x` allocates its output on `on`, for vectors and blocks.
+Two work buffers reserve `block_capacity` columns at construction and grow when a larger block comes, so reserve the
+solver's largest block width to avoid reallocations.
+The scratch belongs to `H`, so simultaneous applications require separate operators.
+Derived quantities (`sparse(H)`, `gershgorin_bound`, `separable_eigenbases`, `product_seed`) are computed on request
+and memoized.
 
 `ishermitian(H)` returns `hermitian`, a claim the constructor stores without checking. Callers are responsible for
 building `terms` that sum to a Hermitian operator when they leave it `true` (every Hamiltonian), and set it `false` for

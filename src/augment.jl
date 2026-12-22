@@ -218,20 +218,27 @@ end
 """
     augment(parent, terms, θ, child, bare, U, report) -> AugmentedChild
 
-The child `child` of `parent` presented through the orthonormal basis `U` on its own product space.
-`bare` is the child's bare solve (`bare_child`), whose children span the product space and are not solved again.
-It must be the solve on which the columns of `U` are expressed.
-For vectors from `mean_field_solutions` that is the same object that was passed to it as `bare`.
-Another solve of the child can have other kept vectors in its children, and `U` would then be read on another product basis without any error.
-The child's bare operator `H`, on its own terms only and in complex arithmetic, is projected to `U' * H * U` and diagonalized densely.
-Every column is kept, so the child presents `size(U, 2)` states, and its `compute` and `keep` settings do not apply.
-The kept vectors are `U * W` with `W` the eigenvectors of the projection, with the child's phase convention and the ports and joint ports of `child_keys(parent, terms, child)`.
-`report` is stored with the result, as are a copy of `U` and `θ`.
-The result is used as built, at these `terms` and `θ`.
-`materialize` refuses it at a `θ` that differs from this one in a parameter the child's bare terms depend on.
-It does not check the terms themselves, nor the parameters of the terms inside a branch child (those of its bare solve), and it is the caller's job to rebuild the child when they change.
-A union basis that is not made of eigenvectors of the child can trigger the parent's "heavy hybridization" phase message, an `@info` that reports on the phase convention and is not an error.
-An `ArgumentError` is thrown when `bare` is not a solve of `child`, when `U` does not have one row per state of the product space or has no column, and when `U' * U` differs from the identity by more than `1e-8`.
+The child `child` of `parent` presented through the orthonormal basis `U` on its own product space. Pass the result
+to [`materialize`](@ref) in `augmented`. See [Experimental](../experimental.md).
+
+`bare` is the child's bare solve (`bare_child`), whose children span the product space and are not solved again. It
+must be the solve on which the columns of `U` are expressed, which for vectors from `mean_field_solutions` is the
+same object that was passed to it as `bare`. Another solve of the child can have other kept vectors in its children,
+and `U` would then be read on another product basis without any error.
+
+The child's bare operator `H`, on its own terms only and in complex arithmetic, is projected to `U' * H * U` and
+diagonalized densely. Every column is kept, so the child presents `size(U, 2)` states, and its `compute` and `keep`
+settings do not apply. The kept vectors are `U * W` with `W` the eigenvectors of the projection, with the child's
+phase convention and the ports and joint ports of `child_keys(parent, terms, child)`. `report` is stored with the
+result, as are a copy of `U` and `θ`.
+
+The result is used as built, at these `terms` and `θ`. `materialize` refuses it at a `θ` that differs in a parameter
+the child's bare terms depend on. It does not check the terms themselves, nor the parameters of the terms inside a
+branch child, so rebuild the child when they change. A union basis that is not made of eigenvectors of the child
+can trigger the parent's "heavy hybridization" phase message, an `@info` and not an error.
+
+An `ArgumentError` is thrown when `bare` is not a solve of `child`, when `U` does not have one row per state of the
+product space or has no column, and when `U' * U` differs from the identity by more than `1e-8`.
 """
 function augment(parent::Node, terms::Vector{Term}, θ::NamedTuple, child::Node, bare::MaterializedNode,
                  U::AbstractMatrix, report::UnionReport)
