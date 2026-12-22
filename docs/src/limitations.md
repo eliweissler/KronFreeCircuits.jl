@@ -27,6 +27,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error.** States are numbered in kept order, which is energy order only with `lowest`.
   With a rule such as `indices`, the first `n` states need not be the `n` lowest.
 - **No error.** Collapse operators given to `mesolve` are not rotated into the interaction frame.
+  With `mesolve(L, ρ0, tlist, c_ops)` they also come on top of the dissipators already in `L`.
   Give them to `drive_liouvillian`, or use QuantumToolbox's own route with a lab-frame dressed `H`.
 - **No error.** Per-child rate tables in the bare basis are local noise, a different model from dressed tables even without coupling.
   Without coupling the two agree on populations only, since a local jump carries the other subsystems' coherences along and a dressed jump does not.

@@ -406,20 +406,21 @@ Keywords
   and [`block_levels`](@ref) (see [`NearDegenerateBlock`](@ref)). The point derivatives do not change.
 - `degenerate_tol` (GHz, nonnegative) is the detuning at or below which two states are exactly degenerate. A kept
   state degenerate with a state it couples to has `NaN` derivatives, and so do the states of its ancestors that
-  involve it, with a warning.
-- `lintol` and `linmaxiter` (both positive) are the relative tolerance and iteration limit of the linear solve at a
-  node without its complete spectrum. A column that misses both its target and the round-off floor is an error. A
-  column stopped at the floor is accurate only to about `1000 eps ‖(∂H/∂x) ψ_j‖ / gap`, `gap` the distance from `E_j`
-  to the lowest state not computed, and every solve is recorded in `linear_solves` (see [`Derivatives`](@ref)). Very
-  fine grids may need a larger `linmaxiter`.
+  involve it, with a warning. The ancestors get no block on that account, and the child's own block stays.
+- `lintol` and `linmaxiter` (both positive) are the relative tolerance and iteration limit of the linear solve at a node
+  without its complete spectrum. A column that misses both its target and the round-off floor is an error. A column
+  stopped at the floor or converged from the start is accurate only to about `1000 eps ‖(∂H/∂x) ψ_j‖ / gap`, `gap` the
+  distance from `E_j` to the lowest state not computed, and every solve is recorded in `linear_solves` (see
+  [`Derivatives`](@ref)). Very fine grids may need a larger `linmaxiter`.
 - `given_independent = true` declares the `GivenSystem` children independent of every parameter, so they read as
   zeros. Without it a tree with a `GivenSystem` child is an `ArgumentError`.
 
-The pass also tests the selection boundary at every visited node. A kept state close to an unkept computed state, by
-the test above or by a tiny detuning, or degenerate with one it couples to, is recorded in `boundary` with one warning
-per node and parameter, since the derivative at a fixed selection is fragile there. States beyond a node's `compute`
-cannot be tested. A node with `retain = :never` records none, and its kept states must be its lowest computed ones.
-A kept state that clashes only at second order has `NaN` second derivatives with a warning.
+The pass also tests the selection boundary at every visited node. A kept state close to an unkept computed state, by the
+test above or by a detuning at most `1e-6` times its distance from the node's lowest computed energy, or degenerate with
+one it couples to, is recorded in `boundary` with one warning per node and parameter, since the derivative at a fixed
+selection is fragile there. States beyond a node's `compute` cannot be tested. A node with `retain = :never` records
+none, and its kept states must be its lowest computed ones. A kept state that clashes only at second order has `NaN`
+second derivatives with a warning.
 
 An augmented child (see [`augment`](@ref)) is differentiated with its stored basis held fixed, not through the
 mean-field loop that chose it. One built at a `θ` that differs from `sys.θ` in a parameter that a term inside it

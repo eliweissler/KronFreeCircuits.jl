@@ -153,7 +153,9 @@ const _QT_NODE = "`node` is the root of `sys` (the default) or one of the root's
     "throws an `ArgumentError`. States are in kept order, the order of [`energies`](@ref)`(sys, node)`, so the first " *
     "`n` are the `n` lowest only under `lowest`. The bare product state `(i, j)` is " *
     "`tensor(child 2 state j, child 1 state i)`, and the bare basis refuses `n`. E₀ is the lowest energy among all " *
-    "kept states of `node`. [Time evolution with QuantumToolbox](../manual/quantumtoolbox.md) gives the bases in full."
+    "kept states of `node` whatever `n` is, so every basis shares one zero, and a bare state the keep left out may " *
+    "lie below it. A leaf's bare basis is its own basis. " *
+    "[Time evolution with QuantumToolbox](../manual/quantumtoolbox.md) gives the bases in full."
 
 """
     qt_hamiltonian(sys, node=root; basis=:dressed, n=nothing, on=Array, batch=false)
@@ -268,10 +270,10 @@ Keywords
   the child that owns the mode. A dressed drive uses `node`'s own port if it has one, and otherwise projects the
   children's ports onto the kept states.
 - `frame = :lab` returns `H(t)` itself, and needs tighter `reltol` and `abstol` for the same accuracy.
-  `frame = :interaction` returns `H_I(t) = e^{iΩt} (H(t) − diag Ω) e^{−iΩt}`. In the dressed basis Ω is the diagonal
-  of `2π (H0 − E₀)`, so H0 drops out. In the bare basis Ω is the subsystem frame, each axis at `2π` times its own
-  energies (a child's kept energies, or on a raw basis axis the diagonal of the part of H0 on it alone), and the rest
-  of H0 stays in `H_I(t)`.
+  `frame = :interaction` returns `H_I(t) = e^{iΩt} (H(t) − diag Ω) e^{−iΩt}`. In the dressed basis Ω is the diagonal of
+  `2π (H0 − E₀)`, so H0 drops out. In the bare basis Ω is the subsystem frame, each axis at `2π` times its own energies
+  (a child's kept energies, or on a raw basis axis the diagonal of the part of H0 on it alone), and the rest of H0 stays
+  in `H_I(t)`. Each axis has its lowest frequency at zero.
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `on = CuArray` (with `using CUDA, cuTENSOR`) puts the bare operator on the device, given without element type or
   dimension. The dressed basis refuses it, and the operator refuses a real output vector.
@@ -370,19 +372,20 @@ Keywords
   type is given without element type or dimension. A state on the other device throws an `ArgumentError` before
   anything runs, and a real output vector is refused.
 - `kernels = :reference` (the default) or `:fast` chooses how a bare `L` is applied. Both give the same equation to
-  rounding. `:fast` fuses the drives, the rate tables and the local collapse operators into fewer passes over `ρ`.
-  It refuses at build, with an `ArgumentError`, a term of `H₀` whose coefficient times 2π is not finite and a child's
-  local operators whose damping, rates or sum of `M†M` is not finite, which `:reference` can still apply. The
-  dressed basis refuses `:fast`. On the device, with either kernels, a part of the answer far smaller than the rest
-  that passes through a complex factor of about 48 levels or more is right only to the rounding of the whole.
+  rounding. `:fast` fuses the drives, the rate tables and the local collapse operators into fewer passes over `ρ`, and
+  drops imaginary parts below `eps(Float64)^2` of an operator's largest entry. It refuses at build, with an
+  `ArgumentError`, a term of `H₀` whose coefficient times 2π is not finite and a child's local operators whose damping,
+  rates or sum of `M†M` is not finite, which `:reference` can still apply. The dressed basis refuses `:fast`. On the
+  device, with either kernels, a part of the answer far smaller than the rest that passes through a complex factor of
+  about 48 levels or more is right only to the rounding of the whole.
 
 Each coefficient `f_k(p, t)` must return a real value, and a complex value with a nonzero imaginary part throws an
 `ArgumentError` during the solve, naming the drive. Each drive port must be Hermitian on the basis of the solve.
 
-An operator flagged Hermitian is spot-checked at build, and one Hermitian only to about 1e-10 (as
-[`port_operator`](@ref) flags its factors) takes the general path, which is right for any operator. One further from
-Hermitian, one with an entry that is not finite and a local operator whose `M†M` is not finite are refused with an
-`ArgumentError`, with either kernels. Single precision is promoted to double.
+An operator flagged Hermitian is spot-checked on a few vectors at build, which is not a proof, and one Hermitian only to
+about 1e-10 (as [`port_operator`](@ref) flags its factors) takes the general path, which is right for any operator. One
+further from Hermitian, one with an entry that is not finite and a local operator whose `M†M` is not finite are refused
+with an `ArgumentError`, with either kernels. Single precision is promoted to double.
 
 A freshly built `L` has its drives off until the solver first updates it, so apply it at time `t` as
 `L(operator_to_vector(ρ), p, t)`. `L(p, t)` throws a `MethodError`, and `\\` and `ldiv!` throw an error. One object
@@ -391,10 +394,12 @@ own, as `mesolve_map` does per trajectory.
 
 !!! warning "Wrong results without an error"
     In the interaction frame `e_ops` see `ρ_I`, so only populations of the frame's own basis come out right.
-    The input `ρ` must be Hermitian and nothing checks it, so do not evolve `|i⟩⟨j|`, and QuantumToolbox's two-time
-    correlation functions return wrong numbers with these objects. Collapse operators given to `mesolve` instead of
-    here are not rotated into the interaction frame. Per-child tables are local noise, a different model from the
-    dressed tables. [Limitations and pitfalls](@ref) gives each of these with its way out.
+    The input `ρ` must be Hermitian and nothing checks it. A bare `L` reads only the Hermitian part of a non-Hermitian
+    input, and a dressed `L` gives an unspecified result for one, so do not evolve `|i⟩⟨j|`, and QuantumToolbox's
+    two-time correlation functions return wrong numbers with these objects. Collapse operators given to `mesolve`
+    instead of here are not rotated into the interaction frame, and `mesolve(L, ρ0, tlist, c_ops)` adds them on top of
+    the dissipators already in `L`. Per-child tables are local noise, a different model from the dressed tables.
+    [Limitations and pitfalls](@ref) gives each of these with its way out.
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """

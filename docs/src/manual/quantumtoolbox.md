@@ -38,6 +38,8 @@ Use the dressed basis when the node's kept states fit as dense matrices and the 
 Use the bare basis when the node is too large for that, or when the noise is given per subsystem.
 
 States are numbered in kept order, the order of [`energies`](@ref)`(sys, node)`, which is energy order only with [`lowest`](@ref).
+Kept order indexes labels, table entries, local operators and [`to_dressed`](@ref).
+A leaf's bare basis is its own basis.
 
 In the bare basis the first child's index runs fastest.
 In QuantumToolbox's terms the product state `(i, j)` is `tensor(child 2 state j, child 1 state i)`, the reverse of `node.children`, so build states with `qt_ket`.

@@ -306,8 +306,8 @@ the product energy from the new tables and bare energies. See [Experimental](../
 - `tol` stops the loop when `|E - E_prev| < tol * max(1, |E|)` and no table entry changed by `sqrt(tol)` or more. The
   test assumes energies of order one in the spec's unit (GHz), so scale `tol` with another unit.
 - `maxiter` bounds the iterations, and a run that reaches it is returned with `converged = false`.
-- `mixing` damps the loop after the energy has risen twice. Every later iteration then takes `mixing` times the new
-  tables and bare energies plus `1 - mixing` times the previous ones.
+- `mixing` damps the loop after the energy has risen twice, each time by more than an absolute `1e-12`. Every later
+  iteration then takes `mixing` times the new tables and bare energies plus `1 - mixing` times the previous ones.
 - `constant` is added to the product energy, and `state`, `weights` and `outside` are passed to `mean_field_child`.
 
 When the loop ends, converged or not, every child is solved once more with `mean_field_child` from the final tables,
