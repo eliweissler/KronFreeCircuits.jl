@@ -58,13 +58,19 @@ function _apply!(C::DressedCollapse, w, v, α, β)
     return w
 end
 
-# The general operators of `c_ops` as complex n×n host matrices. `nothing` and an empty collection give none.
-function _dressed_cops(c_ops, n::Int)
-    c_ops === nothing && return Matrix{ComplexF64}[]
-    c_ops isa Union{AbstractMatrix,QuantumObject} &&
+# `c_ops` must be a collection of operators, in either basis.
+function _check_collection(c_ops)
+    c_ops isa Union{AbstractMatrix,QuantumObject,KronFreeOperator,Pair} &&
         throw(ArgumentError("c_ops must be a collection of operators, got a single $(typeof(c_ops)), wrap it in [ ]"))
     c_ops isa Union{AbstractVector,Tuple,Base.Generator} ||
         throw(ArgumentError("c_ops must be a vector, tuple or generator of operators, got a $(typeof(c_ops))"))
+    return nothing
+end
+
+# The general operators of `c_ops` as complex n×n host matrices. `nothing` and an empty collection give none.
+function _dressed_cops(c_ops, n::Int)
+    c_ops === nothing && return Matrix{ComplexF64}[]
+    _check_collection(c_ops)
     return Matrix{ComplexF64}[_dressed_cop(c, k, n) for (k, c) in enumerate(c_ops)]
 end
 

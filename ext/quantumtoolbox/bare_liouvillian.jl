@@ -284,27 +284,20 @@ _child_string(c::Node) = "the node on modes $(KronFreeCircuits.modes(c))"
 _child_string(c::GivenSystem) = "the given system :$(c.mode)"
 _child_string(c::Pair) = "the raw basis of :$(c.first)"
 
-# `O` applying with the scratch of `S`, so collapse operators do not each keep scratch of N columns. The applies of one
-# call run one after the other. An operator stored as global bands has no scratch to share.
-_sharing_scratch(O::KronFreeOperator, S::KronFreeOperator) =
-    O.bands === nothing ? KronFreeCircuits.with_shared_scratch(O, S) : O
-
 # The collapse operators of `c_ops` on `node`'s product basis, on `on`, as a tuple. `carriers` holds the operators
 # with scratch already (the node's and the drives'). An operator takes the scratch of the first carrier of its element
-# type, or becomes a carrier itself.
+# type, or becomes a carrier itself, so collapse operators do not each keep scratch of N columns. The applies of one
+# call run one after the other. An operator stored as global bands has no scratch to share.
 function _bare_cops(sys::System, node::Node, c_ops, on, carriers::Vector)
     c_ops === nothing && return ()
-    c_ops isa Union{AbstractMatrix,QuantumObject,KronFreeOperator,Pair} &&
-        throw(ArgumentError("c_ops must be a collection of operators, got a single $(typeof(c_ops)), wrap it in [ ]"))
-    c_ops isa Union{AbstractVector,Tuple,Base.Generator} ||
-        throw(ArgumentError("c_ops must be a vector, tuple or generator of operators, got a $(typeof(c_ops))"))
+    _check_collection(c_ops)
     mn = materialized(sys, node)
     N = prod(mn.dims)
     width(O) = eltype(O) <: Real ? 2N : N
     function share(O)
         O.bands === nothing || return O
         i = findfirst(S -> S.bands === nothing && eltype(S) == eltype(O), carriers)
-        i === nothing || return _sharing_scratch(O, carriers[i])
+        i === nothing || return KronFreeCircuits.with_shared_scratch(O, carriers[i])
         S = KronFreeCircuits.with_block_capacity(O, width(O))
         push!(carriers, S)
         return S
