@@ -509,19 +509,25 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
     n = _check_request(sys, node, basis, n, on)
     _check_drives(drives)
-    frame === :interaction && return _interaction_hamiltonian(sys, drives, node, basis, n, on, batch)
-    if basis === :dressed
+    lab = frame === :lab
+    if basis === :bare
+        # without drives the lab frame gives the static object, an observable as qt_hamiltonian's is
+        lab && isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
+        Ω = lab ? nothing : _bare_frequencies(_axis_frequencies(sys, node, operator(sys, node)))
+        F = _bare_driven(sys, drives, node, on, batch, Ω)
+        return _bare_qobjevo(F, F.N), Frame(Ω, false, :bare)
+    end
+    ports = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
+    if lab
         H0 = qt_hamiltonian(sys, node; n)
         isempty(drives) && return QobjEvo(H0), Frame(nothing, false, :dressed)
-        terms = [(P = 2π * _dressed_port(sys, k, node, n);
-                  (Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k), _real_port) : f))
-                 for (i, (k, f)) in enumerate(drives)]
+        terms = [(Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k), _real_port) : f)
+                 for (i, ((k, f), P)) in enumerate(zip(drives, ports))]
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
-    # without drives the static object, an observable as qt_hamiltonian's is
-    isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
-    F = _bare_driven(sys, drives, node, on, batch, nothing)
-    return _bare_qobjevo(F, F.N), Frame(nothing, false, :bare)
+    Ω = 2π .* (energies(sys, node)[1:n] .- _ground_energy(sys, node))
+    L = DressedInteraction(Ω, Tuple(ports), Tuple(f for (_, f) in drives))
+    return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
 end
 
 include("quantumtoolbox/bare_frame.jl")
@@ -763,19 +769,6 @@ for T in (:KronFreeSciMLOperator, :DressedInteraction)
         LinearAlgebra.ldiv!(L::$T, ::AbstractVecOrMat) = _no_inverse(L)
         LinearAlgebra.ldiv!(::AbstractVecOrMat, L::$T, ::AbstractVecOrMat) = _no_inverse(L)
     end
-end
-
-function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol, n::Int, on, batch::Bool)
-    E = energies(sys, node); E₀ = _ground_energy(sys, node)
-    if basis === :dressed
-        Ω = 2π .* (E[1:n] .- E₀)
-        ops = Tuple(2π * _dressed_port(sys, k, node, n) for (k, _) in drives)
-        L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
-        return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
-    end
-    Ω = _bare_frequencies(_axis_frequencies(sys, node, operator(sys, node)))
-    F = _bare_driven(sys, drives, node, on, batch, Ω)
-    return _bare_qobjevo(F, F.N), Frame(Ω, false, :bare)
 end
 
 # The driven bare Hamiltonian in the subsystem frame Ω, or in the lab frame for `Ω === nothing`, as one operator. With
