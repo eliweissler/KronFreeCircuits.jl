@@ -209,36 +209,43 @@ function _bare_table_pairs(node::Node, mn::MaterializedNode, x, name::Symbol, wh
     return out
 end
 
-# The tables as a tuple of one TableCollapse on `on`, or () when there are none.
-function _bare_tables(sys::System, node::Node, jumps, dephasing, on)
+# The damping and jump-rate matrices D[a] and R[a] of the tables, `nothing` for an axis without.
+function _axis_tables(sys::System, node::Node, jumps, dephasing)
     mn = materialized(sys, node)
     J = _bare_table_pairs(node, mn, jumps, :jumps, "R")
     G = _bare_table_pairs(node, mn, dephasing, :dephasing, "g")
-    isempty(J) && isempty(G) && return ()
-    dims = collect(Int, mn.dims)
-    doff = zeros(Int, length(dims)); roff = zeros(Int, length(dims)); dtab = Float64[]; rtab = Float64[]
-    for a in eachindex(dims)
+    D = Vector{Union{Nothing,Matrix{ComplexF64}}}(nothing, length(mn.dims))
+    R = Vector{Union{Nothing,Matrix{Float64}}}(nothing, length(mn.dims))
+    for (a, n) in enumerate(mn.dims)
         haskey(J, a) || haskey(G, a) || continue
-        n = dims[a]; R = get(J, a, nothing); g = get(G, a, nothing)
-        R === nothing || R isa AbstractMatrix ||
-            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be a matrix of $n×$n rates, got a $(typeof(R))"))
+        r = get(J, a, nothing); g = get(G, a, nothing)
+        r === nothing || r isa AbstractMatrix ||
+            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be a matrix of $n×$n rates, got a $(typeof(r))"))
         g === nothing || g isa AbstractVector ||
             throw(ArgumentError("dephasing for $(_axis_name(node, a)) must be a vector of $n rates, got a $(typeof(g))"))
-        Ra, damp = try
-            _rate_tables(R, g, n)
+        rates, D[a] = try
+            _rate_tables(r, g, n)
         catch e
             e isa ArgumentError ? throw(ArgumentError("for $(_axis_name(node, a)), $(e.msg)")) : rethrow()
         end
-        doff[a] = length(dtab) + 1
-        append!(dtab, vec(damp))
-        any(!iszero, Ra) || continue
-        roff[a] = length(rtab) + 1
-        append!(rtab, vec(Ra))
+        iszero(rates) || (R[a] = rates)
     end
-    st = [prod(dims[1:a-1]) for a in eachindex(dims)]
-    idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in eachindex(dims)]
-    return (TableCollapse(adapt(on, idx), adapt(on, dims), adapt(on, st), adapt(on, doff), adapt(on, roff), adapt(on, dtab),
-                          adapt(on, rtab)),)
+    return D, R
+end
+
+# D and R as the flat arrays that the kernels read, the fields of `TableCollapse` by name. The damping is stored real
+# when every D[a] is.
+function _flat_tables(D, R, dims)
+    axs = eachindex(dims)
+    doff = zeros(Int, length(dims)); roff = zeros(Int, length(dims))
+    dtab = all(d -> d === nothing || isreal(d), D) ? Float64[] : ComplexF64[]; rtab = Float64[]
+    for a in axs
+        D[a] === nothing || (doff[a] = length(dtab) + 1; append!(dtab, vec(D[a])))
+        R[a] === nothing || (roff[a] = length(rtab) + 1; append!(rtab, vec(R[a])))
+    end
+    st = [prod(dims[1:a-1]) for a in axs]
+    idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in axs]
+    return (; idx, dims, st, doff, roff, dtab, rtab)
 end
 
 # The axis of `child` among `node`'s children, given as the `Node` or `GivenSystem` object in `node.children` or as an
@@ -368,8 +375,7 @@ end
 # is returned as is.
 _own_scratch(O::KronFreeOperator, m::Int) = O.bands === nothing ? KronFreeCircuits.with_block_capacity(O, m) : O
 
-function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on,
-                           kernels::Symbol=:reference)
+function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on, kernels::Symbol)
     _check_request(sys, node, :bare, n, on)
     _check_drives(drives)
     H0 = operator(sys, node)
@@ -383,8 +389,12 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     H = _on_storage(H0, on)
     H = _own_scratch(H, width(H))
     ops = Tuple(_own_scratch(O, width(O)) for O in ports)
-    cops = (_bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])...,
-            _bare_tables(sys, node, jumps, dephasing, on)...)
+    cops = _bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])
+    D, R = _axis_tables(sys, node, jumps, dephasing)
+    dims = collect(Int, materialized(sys, node).dims)
+    if kernels === :reference && any(!isnothing, D)
+        cops = (cops..., TableCollapse(map(x -> adapt(on, x), _flat_tables(D, R, dims))...))
+    end
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
     Ωd = adapt(on, Ω)
     isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
@@ -400,7 +410,7 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
                         fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
                         xr, similar(xr), similar(ρr, cc ? N : 0, cc ? N : 0), similar(xr, cr ? N : 0, cr ? 2N : 0),
                         zeros(length(drives)), 0.0)
-    B = kernels === :fast ? _bare_fast(A, collect(Int, materialized(sys, node).dims), on) : A
+    B = kernels === :fast ? _bare_fast(A, D, R, dims, on) : A
     F = _scimlop(B, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end

@@ -311,25 +311,16 @@ function _drive_rides(p::_Plan, H0::KronFreeOperator, ops, drv)
     return rides, drv
 end
 
-# The fast object over the reference `A` on a node of axis sizes `dims`, stored as `on`. Per-axis matrices are made
-# only for an axis with table data or a dense operator, and a table that came out exactly zero is left out.
-function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
+# The fast object over the reference `A` on a node of axis sizes `dims`, stored as `on`. D and R hold the damping and the
+# rates of the tables per axis (`_axis_tables`), and the local collapse operators add theirs. A table that came out
+# exactly zero is left out.
+function _bare_fast(A::BareLiouvillian, D, R, dims::Vector{Int}, on)
     locals = [C for C in A.cops if C isa LocalCollapse]
-    tabs = [C for C in A.cops if C isa TableCollapse]
-    rest = Tuple(C for C in A.cops if !(C isa Union{LocalCollapse,TableCollapse}))
+    rest = Tuple(C for C in A.cops if !(C isa LocalCollapse))
     na = length(dims); N = length(A.Ω)
-    D = Union{Nothing,Matrix{ComplexF64}}[nothing for _ in 1:na]; R = Union{Nothing,Matrix{Float64}}[nothing for _ in 1:na]
-    Ks = Union{Nothing,Matrix{ComplexF64}}[nothing for _ in 1:na]
+    Ks = Vector{Union{Nothing,Matrix{ComplexF64}}}(nothing, na)
     Da(a) = (D[a] === nothing && (D[a] = zeros(ComplexF64, dims[a], dims[a])); D[a])
     Ra(a) = (R[a] === nothing && (R[a] = zeros(dims[a], dims[a])); R[a])
-    for T in tabs                                          # at most one, the reference's tables
-        doff = Array(T.doff); roff = Array(T.roff); dt = Array(T.dtab); rt = Array(T.rtab)
-        for a in 1:na
-            n2 = dims[a]^2
-            doff[a] > 0 && (Da(a) .+= reshape(dt[doff[a]:doff[a]+n2-1], dims[a], dims[a]))
-            roff[a] > 0 && (Ra(a) .+= reshape(rt[roff[a]:roff[a]+n2-1], dims[a], dims[a]))
-        end
-    end
     dense = Tuple{Int,Matrix{ComplexF64}}[]
     for C in locals
         a = _local_axis(C); M = _local_matrix(C)
@@ -358,10 +349,8 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
         ok || throw(ArgumentError("kernels=:fast cannot take the local operators of c_ops on axis $a. The damping, rates or " *
                                   "sum of M†M it forms from them is not finite. kernels=:reference takes them"))
     end
-    for a in 1:na                                          # an axis whose table is exactly zero has none
-        D[a] !== nothing && all(iszero, D[a]) && (D[a] = nothing)
-        R[a] !== nothing && all(iszero, R[a]) && (R[a] = nothing)
-    end
+    replace!(X -> X !== nothing && iszero(X) ? nothing : X, D)     # an axis whose table is exactly zero has none
+    replace!(X -> X !== nothing && iszero(X) ? nothing : X, R)
     p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(A.ρr))
     # the commutator
     for (k, O) in enumerate(A.ops)
@@ -407,7 +396,9 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     ops = Tuple(thin(O, prog) for (O, prog) in zip(A.ops, drv))
     ref = BareLiouvillian(A.Ω, A.interaction, H0, ops, A.fs, rest, pack, A.ph, A.ρr, A.Z, yc, xr,
                           pack ? A.yr : similar(A.yr, 0, 0), cx, cr ? A.cxr : similar(A.cxr, 0, 0), A.c, A.t)
-    tab = _fast_table_args(D, R, dims, on)
+    flat = _flat_tables(D, R, dims)                        # the arguments of the out kernels, na = 0 without any table
+    rates = NTuple{3,Int}[(flat.roff[a], dims[a], flat.st[a]) for a in 1:na if flat.roff[a] > 0]
+    tab = (; map(x -> adapt(on, x), flat)..., na=any(!isnothing, D) || any(!isnothing, R) ? na : 0, rates)
     return BareFast(ref, H0prog === nothing ? nothing : Vector{S}(H0prog),
                     Union{Nothing,Vector{S}}[s === nothing ? nothing : Vector{S}(s) for s in drv], Vector{S}(noise),
                     S1, S2, adapt(on, hasr ? r : zeros(0)), tab, length(dense), count(!isnothing, Ks))
@@ -425,32 +416,4 @@ function _add_diagonal_damping!(Da, m)
         Da[j, i] += conj(z)
     end
     return Da
-end
-
-# The table arguments of the out kernels, by name, for every axis with data. The damping D[a] (complex only when some
-# entry is, else real) and the jump rates R[a], at the offsets of `_bare_tables`, na = 0 without any.
-function _fast_table_args(D, R, dims, on)
-    na = length(dims)
-    if all(isnothing, D) && all(isnothing, R)
-        e = adapt(on, zeros(Int, 0))
-        return (; idx=adapt(on, zeros(Int32, 0, 0)), dims=e, st=e, doff=e, roff=e, dtab=adapt(on, zeros(0)), rtab=adapt(on, zeros(0)),
-                na=0, rates=NTuple{3,Int}[])
-    end
-    cplx = any(a -> D[a] !== nothing && any(z -> !iszero(imag(z)), D[a]), 1:na)
-    doff = zeros(Int, na); roff = zeros(Int, na)
-    dtab = cplx ? ComplexF64[] : Float64[]; rtab = Float64[]
-    for a in 1:na
-        D[a] === nothing && R[a] === nothing && continue
-        doff[a] = length(dtab) + 1
-        Da = something(D[a], zeros(ComplexF64, dims[a], dims[a]))
-        append!(dtab, cplx ? vec(Da) : vec(real.(Da)))
-        R[a] === nothing && continue
-        roff[a] = length(rtab) + 1
-        append!(rtab, vec(R[a]))
-    end
-    st = [prod(dims[1:a-1]) for a in 1:na]
-    idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in 1:na]
-    rates = NTuple{3,Int}[(roff[a], dims[a], st[a]) for a in 1:na if roff[a] > 0]
-    return (; idx=adapt(on, idx), dims=adapt(on, dims), st=adapt(on, st), doff=adapt(on, doff), roff=adapt(on, roff),
-            dtab=adapt(on, dtab), rtab=adapt(on, rtab), na, rates)
 end
