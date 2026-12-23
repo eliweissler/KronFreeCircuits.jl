@@ -177,67 +177,41 @@ _ridden(p::_Plan, s::_Step, ks, αs, fold) =
     _Step(s.kind, s.src, s.dst, s.G, s.left, s.Gr, s.P, s.n, s.Q, s.α, ks, αs, fold, fold && !p.fiber ? copy(s.G) : _none(p))
 _other(k) = k == _S1 ? _S2 : _S1                # the scratch that is not k
 
-# A term κ ⊗_a F_a applied to ρr, added to Z (through Z + Z†, so its adjoint serves as well). `fs` is [(a, F_a)],
-# axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel. With `lead = j`
-# the factor fs[j] is applied first, from ρr, by the same step that a one-factor term of it takes. The other products
-# commute with it, so only their order changes.
-function _term_steps(p::_Plan, fs, κ; exact=false, lead=0)
-    lead == 0 || length(fs) == 1 || return _term_steps_lead(p, fs, κ, lead; exact)
-    steps = []
-    if p.fiber
-        src = _RHO
-        for (k, (a, F)) in enumerate(fs)
-            dst = k == length(fs) ? _Z : _other(src)
-            push!(steps, _prod(p, src, dst, transpose(F), _rowgeom(p, a), k == length(fs) ? κ : 1; exact))
-            src = dst
-        end
-    elseif length(fs) == 1 && fs[1][1] == 1
-        push!(steps, _prod(p, _RHO, _Z, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
-    elseif fs[1][1] != 1
-        src = _RHO
-        for (k, (a, F)) in enumerate(fs)
-            dst = k == length(fs) ? _Z : _other(src)
-            push!(steps, _prod(p, src, dst, F', _colgeom(p, a), k == length(fs) ? conj(κ) : 1; exact))
-            src = dst
-        end
-    else                                          # (F_1 ⊗ R) ρr = (F_1 ⊗ I) [ρr (I ⊗ R†)]†
-        src = _RHO
-        for (a, F) in fs[2:end]
-            dst = _other(src)
-            push!(steps, _prod(p, src, dst, F', _colgeom(p, a), 1; exact))
-            src = dst
-        end
-        push!(steps, _adj(p, src, _other(src)))
-        push!(steps, _prod(p, _other(src), _Z, transpose(fs[1][2]), _rowgeom(p, 1), κ; exact))
-    end
-    return steps
-end
+# The product with F from the left on row axis a, or with F† from the right on column axis a.
+_row(p, src, dst, a, F, α; exact=false) = _prod(p, src, dst, transpose(F), _rowgeom(p, a), α; exact)
+_col(p, src, dst, a, F, α; exact=false) = _prod(p, src, dst, F', _colgeom(p, a), α; exact)
 
-function _term_steps_lead(p::_Plan, fs, κ, j; exact=false)
-    rest = [fs[k] for k in eachindex(fs) if k != j]
-    p.fiber && return _term_steps(p, [fs[j]; rest], κ; exact)
-    fs[j][1] != 1 && return _term_steps(p, fs[1][1] == 1 ? [fs[1]; fs[j]; rest[2:end]] : [fs[j]; rest], κ; exact)
-    # F_j on axis 1 first, (F_1 ⊗ R) ρr = [(F_1 ρr)† (I ⊗ R†)]†, so the column products follow an adjoint pass
-    steps = Any[_prod(p, _RHO, _S1, transpose(fs[j][2]), _rowgeom(p, 1), 1; exact), _adj(p, _S1, _S2)]
-    src = _S2
-    for (k, (a, F)) in enumerate(rest)
-        dst = k == length(rest) ? _Z : _other(src)
-        push!(steps, _prod(p, src, dst, F', _colgeom(p, a), k == length(rest) ? conj(κ) : 1; exact))
+# A term κ ⊗_a F_a applied to ρr, added to Z (through Z + Z†, so its adjoint serves as well). `fs` is [(a, F_a)],
+# axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel. The products
+# commute, so their order is free. With `lead = j` the factor fs[j] goes first, by the same step that a one-factor term
+# of it takes. On the host the factor on axis 1 otherwise goes last. A change between the left products of axis 1 and
+# the right products of the other axes takes an adjoint pass, as in (F_1 ⊗ R) ρr = (F_1 ⊗ I) [ρr (I ⊗ R†)]†.
+function _term_steps(p::_Plan, fs, κ; exact=false, lead=0)
+    rank(k) = k == lead ? 0 : !p.fiber && fs[k][1] == 1 ? 2 : 1
+    order = sortperm([rank(k) for k in eachindex(fs)])             # stable, equal ranks keep their order
+    steps = []; src = _RHO; left = true
+    for (i, k) in enumerate(order)
+        a, F = fs[k]
+        row = p.fiber || a == 1
+        if i > 1 && row != left
+            push!(steps, _adj(p, src, _other(src)))
+            src = _other(src)
+        end
+        left = row
+        final = i == length(order)
+        dst = final ? _Z : _other(src)
+        α = !final ? 1 : row ? κ : conj(κ)
+        push!(steps, (row ? _row : _col)(p, src, dst, a, F, α; exact))
         src = dst
     end
     return steps
 end
 
-# ½ M ρr M† for a dense local M on axis a.
+# ½ M ρr M† for a dense local M on axis a. On the host it is ½ M (M ρr)† or ½ (ρr M†)† M†.
 function _local_steps(p::_Plan, a, M)
-    if p.fiber
-        return [_prod(p, _RHO, _S1, transpose(M), _rowgeom(p, a), 1), _prod(p, _S1, _Z, M', _colgeom(p, a), 0.5)]
-    elseif a == 1                                 # M (M ρr)†
-        return [_prod(p, _RHO, _S1, transpose(M), _rowgeom(p, 1), 1), _adj(p, _S1, _S2),
-                _prod(p, _S2, _Z, transpose(M), _rowgeom(p, 1), 0.5)]
-    else                                          # (ρr M†)† M†
-        return [_prod(p, _RHO, _S1, M', _colgeom(p, a), 1), _adj(p, _S1, _S2), _prod(p, _S2, _Z, M', _colgeom(p, a), 0.5)]
-    end
+    p.fiber && return [_row(p, _RHO, _S1, a, M, 1), _col(p, _S1, _Z, a, M, 0.5)]
+    side = a == 1 ? _row : _col
+    return [side(p, _RHO, _S1, a, M, 1), _adj(p, _S1, _S2), side(p, _S2, _Z, a, M, 0.5)]
 end
 
 # Whether O has a program here. Not when O is stored as global bands, when its separable diagonal is not exactly real,
