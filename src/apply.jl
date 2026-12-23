@@ -329,6 +329,11 @@ function KronFreeOperator(dims::AbstractVector{<:Integer}, terms::AbstractVector
                             Dict{Int,ITensors.Index}(), fused, hermitian, bands, _empty_memos()...)
 end
 
+# `H` with other scratch (and storage), sharing the dimensions, indices, fused terms and memos.
+_share(H::KronFreeOperator, buf1, buf2; diag=H.diag, terms=H.terms, on=H.on, bands=H.bands) =
+    KronFreeOperator(H.dims, diag, terms, buf1, buf2, on, H.inds, H.blockinds, H.diagterms, H.hermitian, bands,
+                     H.sparse, H.gershgorin, H.separable, H.lowerbound)
+
 # `H` with its fused diagonal, factor data and fresh scratch for `capacity` columns stored as `on`
 # (`H` itself, unchanged, when it is already stored as `on`). Terms' operators, the fused terms, ITensor
 # indices and the memos of derived quantities (host data, valid for both) are shared.
@@ -340,8 +345,7 @@ function _on_storage(H::KronFreeOperator, on; capacity::Integer=_block_capacity(
                           for t in H.terms]
     shape = (H.dims..., Int(capacity))
     bands = H.bands === nothing ? nothing : (offsets=H.bands.offsets, W=adapt(on, H.bands.W))
-    return KronFreeOperator(H.dims, diag, terms, similar(diag, eltype(H), shape), similar(diag, eltype(H), shape),
-                            on, H.inds, H.blockinds, H.diagterms, H.hermitian, bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
+    return _share(H, similar(diag, T, shape), similar(diag, T, shape); diag, terms, on, bands)
 end
 
 Base.size(H::KronFreeOperator) = (n = prod(H.dims); (n, n))
@@ -703,13 +707,12 @@ end
 Base.:*(H::KronFreeOperator, x::AbstractVecOrMat) =
     mul!(similar(H.diag, promote_type(eltype(H), eltype(x)), size(x)), H, x)
 
-# D .+= coeff * ⊗_k diagonal(op_k) over a term's factors (ones on axes it does not touch).
-function _add_term_diagonal!(D::Array, coeff::Number, factors)
+# D .+= coeff * ⊗_k diagonal(op_k) over a term's factors (ones on axes it does not touch), with D stored as `on`.
+function _add_term_diagonal!(D::AbstractArray, coeff::Number, factors, on=Array)
     N = ndims(D)
-    acc = fill(coeff, ntuple(_ -> 1, N))
-    for f in factors
-        a, op = f[1], f[2]
-        acc = acc .* reshape(diagonal(op), ntuple(i -> i == a ? size(D, a) : 1, N))
+    acc = fill!(similar(D, typeof(coeff), ntuple(_ -> 1, N)), coeff)
+    for (a, op) in factors
+        acc = acc .* reshape(adapt(on, diagonal(op)), ntuple(i -> i == a ? size(D, a) : 1, N))
     end
     D .+= acc
     return D
@@ -726,15 +729,8 @@ diagonal(H::KronFreeOperator) = Array(_device_diagonal(H))
 # The diagonal of H on `H.on`: the fused `H.diag` plus, for each term kept in the contraction
 # sum, `coeff * ⊗_k diagonal(op_k)`, built by broadcasts on the device.
 function _device_diagonal(H::KronFreeOperator)
-    N = length(H.dims)
     D = copy(reshape(H.diag, H.dims...))
-    for term in H.terms
-        acc = fill!(similar(H.diag, eltype(H), ntuple(_ -> 1, N)), term.coeff)
-        for (a, op, _) in term.factors
-            acc = acc .* reshape(adapt(H.on, diagonal(op)), ntuple(i -> i == a ? H.dims[a] : 1, N))
-        end
-        D .+= acc
-    end
+    foreach(t -> _add_term_diagonal!(D, t.coeff, t.factors, H.on), H.terms)
     return vec(D)
 end
 
@@ -759,8 +755,7 @@ never shared with `H`).
 function with_block_capacity(H::KronFreeOperator, m::Integer)
     m >= 1 || throw(ArgumentError("with_block_capacity: m must be positive, got $m"))
     shape = (H.dims..., Int(m))
-    return KronFreeOperator(H.dims, H.diag, H.terms, similar(H.buf1, shape), similar(H.buf2, shape),
-                            H.on, H.inds, H.blockinds, H.diagterms, H.hermitian, H.bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
+    return _share(H, similar(H.buf1, shape), similar(H.buf2, shape))
 end
 
 """
@@ -774,8 +769,7 @@ function with_shared_scratch(H::KronFreeOperator, S::KronFreeOperator)
     S.dims == H.dims && typeof(S.buf1) == typeof(H.buf1) ||
         throw(ArgumentError("with_shared_scratch: the scratch of an operator on dims $(S.dims) with buffers " *
                             "$(typeof(S.buf1)) does not fit one on dims $(H.dims) with buffers $(typeof(H.buf1))"))
-    return KronFreeOperator(H.dims, H.diag, H.terms, S.buf1, S.buf2, H.on, H.inds, H.blockinds, H.diagterms, H.hermitian,
-                            H.bands, H.sparse, H.gershgorin, H.separable, H.lowerbound)
+    return _share(H, S.buf1, S.buf2)
 end
 
 """
@@ -788,17 +782,16 @@ of its own.
 """
 Base.adjoint(H::KronFreeOperator) = _rebuild(H, adjoint, conj, eltype(H), "adjoint")
 
+# Every product term of `H`, the kept ones and then those fused into `H.diag` (the constant has no factors).
+_axis_terms(H::KronFreeOperator) =
+    AxisTerm[[AxisTerm(t.coeff, Tuple{Int,LocalOp}[(a, op) for (a, op, _) in t.factors]) for t in H.terms]; H.diagterms]
+
 # H rebuilt from its terms with each factor mapped by `fop` and each coefficient by `fc`, the constant and the fused
 # diagonal mapped with them. It keeps the storage `on`, the block capacity and the `hermitian` flag of H, has scratch of
 # its own and must come out with the element type T.
 function _rebuild(H::KronFreeOperator, fop, fc, ::Type{T}, what) where {T}
-    terms = AxisTerm[]
-    for t in H.diagterms                              # the constant (no factor) and the terms fused into `diag`
-        push!(terms, AxisTerm(fc(t.coeff), Tuple{Int,LocalOp}[(a, fop(op)) for (a, op) in t.factors]))
-    end
-    for t in H.terms
-        push!(terms, AxisTerm(fc(t.coeff), Tuple{Int,LocalOp}[(a, fop(op)) for (a, op, _) in t.factors]))
-    end
+    terms = AxisTerm[AxisTerm(fc(t.coeff), Tuple{Int,LocalOp}[(a, fop(op)) for (a, op) in t.factors])
+                     for t in _axis_terms(H)]
     A = KronFreeOperator(H.dims, terms; constant=zero(T), block_capacity=max(_block_capacity(H), 1), on=H.on,
                          hermitian=H.hermitian)
     eltype(A) == T || error("$what of a KronFreeOperator{$(eltype(H))} came out as $(eltype(A)), not $T")
@@ -826,26 +819,12 @@ This works for host operators only. An operator stored on a device throws `Argum
 function Base.Matrix(H::KronFreeOperator)
     H.diag isa Array || throw(ArgumentError("Matrix(H) is host-only, but H is stored as $(typeof(H.diag)); " *
                                             "build the operator with on=Array to form its matrix"))
-    T = eltype(H)
-    n = prod(H.dims)
+    T, n = eltype(H), prod(H.dims)
     M = Matrix{T}(undef, n, n)
-    B = min(n, _MATRIX_BLOCK)
-    E = zeros(T, n, B)                   # identity block, reused
-    Y = Matrix{T}(undef, n, B)
-    for c0 in 1:B:n
-        w = min(B, n - c0 + 1)
-        if w < B                         # last, narrower block
-            E = zeros(T, n, w)
-            Y = Matrix{T}(undef, n, w)
-        end
-        for j in 1:w
-            E[c0 + j - 1, j] = 1
-        end
-        mul!(Y, H, E)
-        copyto!(view(M, :, c0:c0+w-1), Y)
-        for j in 1:w
-            E[c0 + j - 1, j] = 0
-        end
+    for cols in Iterators.partition(1:n, _MATRIX_BLOCK)
+        E = zeros(T, n, length(cols))
+        E[diagind(E, 1 - first(cols))] .= 1               # columns `cols` of the identity
+        M[:, cols] = H * E
     end
     return M
 end
@@ -927,14 +906,9 @@ function separable_eigenbases(H::KronFreeOperator)
     H.separable[] === nothing || return H.separable[]
     T = eltype(H)
     A = [zeros(T, d, d) for d in H.dims]
-    for t in H.terms
-        length(t.factors) == 1 || continue
-        a, op, _ = t.factors[1]
-        A[a] .+= t.coeff .* dense(op)
-    end
-    for t in H.diagterms
+    for t in _axis_terms(H)
         if length(t.factors) == 1
-            a, op = t.factors[1]
+            a, op = only(t.factors)
             A[a] .+= t.coeff .* dense(op)
         elseif isempty(t.factors)                                # the constant
             A[1] .+= t.coeff .* Matrix{T}(I, H.dims[1], H.dims[1])
