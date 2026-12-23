@@ -32,13 +32,29 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple,CO
     cx::M                # A† − A, A† or O†A for a complex collapse operator (0×0 without one)
     cxr::RM              # [Re | Im] of A† − A, A† or O†A for a real collapse operator (0×0 without one)
     c::Vector{Float64}   # f_k at the last update
-    names::Vector{String}    # the drives' keys, for errors
     t::Float64           # the time of the last update
+end
+
+# The object with its buffers, of the sizes that the operators `applied` by the kernels below and the collapse operators
+# need. Those are all of them, except with kernels=:fast, where most have a program of their own.
+function BareLiouvillian(Ω, interaction::Bool, H0, ops::Tuple, fs::Tuple, cops::Tuple; applied=(H0, ops...))
+    N = length(Ω)
+    isrealop(O) = eltype(O) <: Real
+    whole = [C.O for C in cops if C isa Union{OperatorCollapse,GeneralCollapse}]
+    cr = any(isrealop, whole)
+    cc = !all(isrealop, whole) || any(C -> C isa LocalCollapse, cops)            # the tables need no buffer
+    pack = cr || any(isrealop, applied)
+    cplx = cc || !all(isrealop, applied)
+    square(used) = similar(Ω, ComplexF64, used ? N : 0, used ? N : 0)
+    packed(used) = similar(Ω, Float64, used ? N : 0, used ? 2N : 0)
+    return BareLiouvillian(Ω, interaction, H0, ops, fs, cops, pack, fill!(similar(Ω, ComplexF64), 1), square(true),
+                           square(true), square(cplx), packed(pack), packed(pack), square(cc), packed(cr),
+                           zeros(length(fs)), 0.0)
 end
 
 function _update!(L::BareLiouvillian, p, t)
     L.t = t
-    _coefficients!(L.c, L.fs, p, t, 1, L.names)
+    _coefficients!(L.c, L.fs, p, t)
     return L
 end
 
@@ -210,36 +226,43 @@ function _bare_table_pairs(node::Node, mn::MaterializedNode, x, name::Symbol, wh
     return out
 end
 
-# The tables as a tuple of one TableCollapse on `on`, or () when there are none.
-function _bare_tables(sys::System, node::Node, jumps, dephasing, on)
+# The damping and jump-rate matrices D[a] and R[a] of the tables, `nothing` for an axis without.
+function _axis_tables(sys::System, node::Node, jumps, dephasing)
     mn = materialized(sys, node)
     J = _bare_table_pairs(node, mn, jumps, :jumps, "R")
     G = _bare_table_pairs(node, mn, dephasing, :dephasing, "g")
-    isempty(J) && isempty(G) && return ()
-    dims = collect(Int, mn.dims)
-    doff = zeros(Int, length(dims)); roff = zeros(Int, length(dims)); dtab = Float64[]; rtab = Float64[]
-    for a in eachindex(dims)
+    D = Vector{Union{Nothing,Matrix{ComplexF64}}}(nothing, length(mn.dims))
+    R = Vector{Union{Nothing,Matrix{Float64}}}(nothing, length(mn.dims))
+    for (a, n) in enumerate(mn.dims)
         haskey(J, a) || haskey(G, a) || continue
-        n = dims[a]; R = get(J, a, nothing); g = get(G, a, nothing)
-        R === nothing || R isa AbstractMatrix ||
-            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be a matrix of $n×$n rates, got a $(typeof(R))"))
+        r = get(J, a, nothing); g = get(G, a, nothing)
+        r === nothing || r isa AbstractMatrix ||
+            throw(ArgumentError("jumps for $(_axis_name(node, a)) must be a matrix of $n×$n rates, got a $(typeof(r))"))
         g === nothing || g isa AbstractVector ||
             throw(ArgumentError("dephasing for $(_axis_name(node, a)) must be a vector of $n rates, got a $(typeof(g))"))
-        Ra, damp = try
-            _rate_tables(R, g, n)
+        rates, D[a] = try
+            _rate_tables(r, g, n)
         catch e
             e isa ArgumentError ? throw(ArgumentError("for $(_axis_name(node, a)), $(e.msg)")) : rethrow()
         end
-        doff[a] = length(dtab) + 1
-        append!(dtab, vec(damp))
-        any(!iszero, Ra) || continue
-        roff[a] = length(rtab) + 1
-        append!(rtab, vec(Ra))
+        iszero(rates) || (R[a] = rates)
     end
-    st = [prod(dims[1:a-1]) for a in eachindex(dims)]
-    idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in eachindex(dims)]
-    return (TableCollapse(adapt(on, idx), adapt(on, dims), adapt(on, st), adapt(on, doff), adapt(on, roff), adapt(on, dtab),
-                          adapt(on, rtab)),)
+    return D, R
+end
+
+# D and R as the flat arrays that the kernels read, the fields of `TableCollapse` by name. The damping is stored real
+# when every D[a] is.
+function _flat_tables(D, R, dims)
+    axs = eachindex(dims)
+    doff = zeros(Int, length(dims)); roff = zeros(Int, length(dims))
+    dtab = all(d -> d === nothing || isreal(d), D) ? Float64[] : ComplexF64[]; rtab = Float64[]
+    for a in axs
+        D[a] === nothing || (doff[a] = length(dtab) + 1; append!(dtab, vec(D[a])))
+        R[a] === nothing || (roff[a] = length(rtab) + 1; append!(rtab, vec(R[a])))
+    end
+    st = [prod(dims[1:a-1]) for a in axs]
+    idx = Int32[mod(div(i - 1, st[a]), dims[a]) for i in 1:prod(dims), a in axs]
+    return (; idx, dims, st, doff, roff, dtab, rtab)
 end
 
 # The axis of `child` among `node`'s children, given as the `Node` or `GivenSystem` object in `node.children` or as an
@@ -261,27 +284,20 @@ _child_string(c::Node) = "the node on modes $(KronFreeCircuits.modes(c))"
 _child_string(c::GivenSystem) = "the given system :$(c.mode)"
 _child_string(c::Pair) = "the raw basis of :$(c.first)"
 
-# `O` applying with the scratch of `S`, so collapse operators do not each keep scratch of N columns. The applies of one
-# call run one after the other. An operator stored as global bands has no scratch to share.
-_sharing_scratch(O::KronFreeOperator, S::KronFreeOperator) =
-    O.bands === nothing ? KronFreeCircuits.with_shared_scratch(O, S) : O
-
 # The collapse operators of `c_ops` on `node`'s product basis, on `on`, as a tuple. `carriers` holds the operators
 # with scratch already (the node's and the drives'). An operator takes the scratch of the first carrier of its element
-# type, or becomes a carrier itself.
+# type, or becomes a carrier itself, so collapse operators do not each keep scratch of N columns. The applies of one
+# call run one after the other. An operator stored as global bands has no scratch to share.
 function _bare_cops(sys::System, node::Node, c_ops, on, carriers::Vector)
     c_ops === nothing && return ()
-    c_ops isa Union{AbstractMatrix,QuantumObject,KronFreeOperator,Pair} &&
-        throw(ArgumentError("c_ops must be a collection of operators, got a single $(typeof(c_ops)), wrap it in [ ]"))
-    c_ops isa Union{AbstractVector,Tuple,Base.Generator} ||
-        throw(ArgumentError("c_ops must be a vector, tuple or generator of operators, got a $(typeof(c_ops))"))
+    _check_collection(c_ops)
     mn = materialized(sys, node)
     N = prod(mn.dims)
     width(O) = eltype(O) <: Real ? 2N : N
     function share(O)
         O.bands === nothing || return O
         i = findfirst(S -> S.bands === nothing && eltype(S) == eltype(O), carriers)
-        i === nothing || return _sharing_scratch(O, carriers[i])
+        i === nothing || return KronFreeCircuits.with_shared_scratch(O, carriers[i])
         S = KronFreeCircuits.with_block_capacity(O, width(O))
         push!(carriers, S)
         return S
@@ -322,12 +338,10 @@ end
 
 # s O on the node's product basis, on `on`. A Hermitian O takes the two-apply path and any other the three-apply path
 # with its adjoint. An operator in single (or any other) precision is rebuilt in double precision first, since ρr and
-# the output are in double precision. Every operator is probed on a few fixed columns, and one with an entry that is
-# not finite is refused. A flag `ishermitian(O)` that is false takes the general path whatever O is (a flag decided
-# factor by factor can be false for a Hermitian product). A flag that is true is checked by the probe. An operator
-# Hermitian to 1000 eps(Float64) takes the fast path. One Hermitian only to the tolerance `port_operator` flags a factor
-# with (rtol 1e-10), or to 1000 eps of a lower precision it was built in, takes the general path, which is right for any
-# operator. One further from Hermitian is an error, since its flag is wrong.
+# the output are in double precision. A flag `ishermitian(O)` that is false takes the general path, which is right for
+# any operator (a flag decided factor by factor can be false for a Hermitian product). A flag that is true is checked by
+# `_probe_hermitian`. A `:hermitian` operator takes the two-apply path, a `:close` one the general path, and any other is
+# an error, since its flag is wrong. An operator with an entry that is not finite is refused whatever its flag.
 function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::MaterializedNode, on)
     O.dims == mn.dims ||
         throw(ArgumentError("c_ops[$k] acts on dims $(O.dims), the node's product basis has dims $(mn.dims)"))
@@ -348,10 +362,14 @@ function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::Materia
 end
 
 # How close O X is to O† X for a fixed block X of pseudo-random columns (4 complex or 8 real), relative to the size of
-# O X. `:hermitian` within 1000 eps(Float64), the precision O applies in, `:close` within the 1e-10 of `port_operator`
-# or 1000 eps(R) if larger, R the real type O was built in, `:far` beyond, and `:nonfinite` when either product has an entry that is not finite. O applies through a copy with
-# scratch of its own, so the caller's operator is never applied here. A spot check, not a proof (an operator built
-# against these columns passes).
+# O X.
+# - `:hermitian` within 1000 eps(Float64), the precision O applies in.
+# - `:close` within 1e-10, the tolerance `port_operator` flags a factor with, or within 1000 eps(R) if that is larger,
+#   R the real type O was built in.
+# - `:far` beyond that.
+# - `:nonfinite` when either product has an entry that is not finite.
+# O applies through a copy with scratch of its own, so the caller's operator is never applied here. This is a spot check
+# and not a proof, since an operator built against these columns passes.
 function _probe_hermitian(O::KronFreeOperator, Oa::KronFreeOperator, ::Type{R}) where {R<:Real}
     T = eltype(O)
     m = T <: Real ? 8 : 4
@@ -369,8 +387,7 @@ end
 # is returned as is.
 _own_scratch(O::KronFreeOperator, m::Int) = O.bands === nothing ? KronFreeCircuits.with_block_capacity(O, m) : O
 
-function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on,
-                           kernels::Symbol=:reference)
+function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on, kernels::Symbol)
     _check_request(sys, node, :bare, n, on)
     _check_drives(drives)
     H0 = operator(sys, node)
@@ -384,25 +401,16 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     H = _on_storage(H0, on)
     H = _own_scratch(H, width(H))
     ops = Tuple(_own_scratch(O, width(O)) for O in ports)
-    cops = (_bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])...,
-            _bare_tables(sys, node, jumps, dephasing, on)...)
+    cops = _bare_cops(sys, node, c_ops, on, KronFreeOperator[O for O in (H, ops...) if O.bands === nothing])
+    D, R = _axis_tables(sys, node, jumps, dephasing)
+    dims = collect(Int, materialized(sys, node).dims)
+    if kernels === :reference && any(!isnothing, D)
+        cops = (cops..., TableCollapse(map(x -> adapt(on, x), _flat_tables(D, R, dims))...))
+    end
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
-    Ωd = adapt(on, Ω)
-    isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
-    realop(C) = isop(C) && eltype(C.O) <: Real
-    cr = any(realop, cops)                          # a real KronFreeOperator collapse operator
-    cc = any(C -> C isa LocalCollapse || (isop(C) && !realop(C)), cops)     # a complex or local one (tables need none)
-    all_ops = (H, ops...)
-    pack = cr || any(O -> eltype(O) <: Real, all_ops)
-    cplx = cc || any(O -> !(eltype(O) <: Real), all_ops)
-    ρr = similar(Ωd, ComplexF64, N, N)
-    xr = similar(Ωd, Float64, pack ? N : 0, pack ? 2N : 0)
-    A = BareLiouvillian(Ωd, frame === :interaction, H, ops, Tuple(f for (_, f) in drives), cops, pack,
-                        fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
-                        xr, similar(xr), similar(ρr, cc ? N : 0, cc ? N : 0), similar(xr, cr ? N : 0, cr ? 2N : 0),
-                        zeros(length(drives)), String[string(k) for (k, _) in drives], 0.0)
-    B = kernels === :fast ? _bare_fast(A, collect(Int, materialized(sys, node).dims), on) : A
-    F = _scimlop(B, N^2, false; hermitian=false, constant=false)
+    parts = (adapt(on, Ω), frame === :interaction, H, ops, _real_drives(drives), cops)
+    L = kernels === :fast ? _bare_fast(parts..., D, R, dims, on) : BareLiouvillian(parts...)
+    F = KronFreeSciMLOperator(L, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end
 

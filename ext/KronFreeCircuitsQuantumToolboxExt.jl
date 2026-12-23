@@ -10,8 +10,7 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backe
 using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
                         _on_storage, adapt
-import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
-                         _rotate_back
+import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab
 
 const SMO = QuantumToolbox.SciMLOperators
 
@@ -173,7 +172,7 @@ struct KronFreeSciMLOperator{A} <: SMO.AbstractSciMLOperator{ComplexF64}
     constant::Bool
     busy::Busy           # taken while a call runs, shared with the objects over the same buffers
 end
-KronFreeSciMLOperator(op, N::Int, batch::Bool, hermitian::Bool, constant::Bool) =
+KronFreeSciMLOperator(op, N::Int, batch::Bool; hermitian::Bool, constant::Bool=true) =
     KronFreeSciMLOperator(op, N, batch, hermitian, constant, Busy())
 _busy(L::KronFreeSciMLOperator) = L.busy
 
@@ -190,7 +189,7 @@ LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
 # shares H0 with `L` and so its flag. The Liouvillians get SciMLOperators' lazy wrapper, which applies `L` itself.
 Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : _adjoint(L.op, L)
 _adjoint(A::KronFreeApply, L) =
-    KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch, false, L.constant)
+    KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch; hermitian=false, constant=L.constant)
 _adjoint(A, L) = SMO.AdjointOperator(L)
 
 function SMO.update_coefficients!(L::KronFreeSciMLOperator, u, p, t; kwargs...)
@@ -240,19 +239,16 @@ function _check_output(w, v, realok::Bool=false)
     realok && eltype(v) <: Real && _host(w) && return nothing
     throw(ArgumentError("the output has element type $(eltype(w)), and it must be complex (ComplexF64 or ComplexF32)"))
 end
-_host(x) = (p = parent(x); p === x ? x isa Array : _host(p))
+_host(x) = _innermost(x) isa Array
 _realok(A) = A isa KronFreeApply && eltype(A.H) <: Real
 
 # An operator applied to a state on the other device (host or GPU) is refused before any kernel runs, since a kernel
-# would fail there with a compiler error that does not name the cause. `_op_storage` gives an array of the object
-# (`nothing` for an object without the check), and the input and output must be on its device. The check reads the
-# backend of three arrays and allocates nothing.
-_op_storage(A) = nothing
+# would fail there with a compiler error that does not name the cause. `_op_storage` gives an array of the object, and
+# the input and output must be on its device. The check reads the backend of three arrays and allocates nothing.
 _op_storage(A::KronFreeApply) = A.H.diag
 _on_host(x) = get_backend(x) isa KernelAbstractions.CPU
 function _check_device(A, w, v)
     S = _op_storage(A)
-    S === nothing && return nothing
     h = _on_host(S)
     _on_host(v) == h && _on_host(w) == h && return nothing
     place(x) = _on_host(x) ? "the host" : "the device"
@@ -352,27 +348,12 @@ function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})
     return ComplexF64(sum(diag(_observe(O, ρ.data))))
 end
 
-# The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed. `names`
-# (the drives' keys) is given where the coefficients must be real.
-_coefficients!(c, ::Tuple{}, p, t, k, names) = c
-function _coefficients!(c, fs::Tuple, p, t, k, names)
-    x = first(fs)(p, t)
-    c[k] = names === nothing ? x : _real_coefficient(x, k, names)
-    return _coefficients!(c, Base.tail(fs), p, t, k + 1, names)
+# The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed.
+_coefficients!(c, ::Tuple{}, p, t, k=1) = c
+function _coefficients!(c, fs::Tuple, p, t, k=1)
+    c[k] = first(fs)(p, t)
+    return _coefficients!(c, Base.tail(fs), p, t, k + 1)
 end
-# A real value, or a complex one whose imaginary part is exactly zero, at its real part. Anything else is refused.
-@inline _real_coefficient(x::Real, k, names) = x
-@inline _real_coefficient(x::Complex, k, names) = iszero(imag(x)) ? real(x) : _not_real(k, names[k], x)
-_real_coefficient(x, k, names) = _not_real(k, names[k], x)
-@noinline _not_real(k, name, x) =
-    throw(ArgumentError("the coefficient of drive $k, $name, returned $(repr(x)) of type $(typeof(x)). The coefficients " *
-                        "of drive_liouvillian must be real. A complex value is taken only when its imaginary part is " *
-                        "exactly zero"))
-
-# The operator over the callable `f` on a basis of dimension N: on an N-vector (`batch = false`) or on N×m blocks of
-# any m (`batch = true`).
-_scimlop(f, N::Int, batch::Bool; hermitian::Bool, constant::Bool=true) =
-    KronFreeSciMLOperator(f, N, batch, hermitian, constant)
 
 _bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
 
@@ -386,7 +367,7 @@ function qt_hamiltonian(sys::System, node::Node=sys.root.node; basis::Symbol=:dr
     basis === :dressed && return Qobj(2π * Diagonal(E[1:n] .- E₀); type=Operator(), dims=n)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    return _bare_qobjevo(_scimlop(KronFreeApply(H, 2π, E₀), N, batch; hermitian=true), N)
+    return _bare_qobjevo(KronFreeSciMLOperator(KronFreeApply(H, 2π, E₀), N, batch; hermitian=true), N)
 end
 
 function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array,
@@ -396,7 +377,7 @@ function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Sy
     basis === :dressed && return Qobj(_dressed_port(sys, key, node, n); type=Operator(), dims=n)
     O = port_operator(sys, key, node; on)
     N = size(O, 1)
-    return _bare_qobjevo(_scimlop(KronFreeApply(O, 1.0, 0.0), N, batch; hermitian=ishermitian(O)), N)
+    return _bare_qobjevo(KronFreeSciMLOperator(KronFreeApply(O, 1.0, 0.0), N, batch; hermitian=ishermitian(O)), N)
 end
 
 # The index of `label` in the requested basis (1-based), with errors naming the label.
@@ -492,24 +473,26 @@ function _check_drives(drives)
     return drives
 end
 
-# The coefficient of a real dressed port in the lab frame, whose term QuantumToolbox keeps real. A real value passes as
-# it is, a complex one with zero imaginary part as its real part, and any other throws naming the drive, where it would
-# otherwise fail inside the solver.
-struct RealCoefficient{F} <: Function
+# The coefficient f of drive k where it must be real. A real value passes as it is, a complex one whose imaginary part
+# is exactly zero as its real part, and any other throws naming the drive. `why(x)` ends that message.
+struct RealCoefficient{F,W} <: Function
     f::F
     k::Int
     name::String
+    why::W
 end
-@inline function (g::RealCoefficient)(p, t)
-    x = g.f(p, t)
-    x isa Real && return x
-    iszero(imag(x)) || _complex_on_real(g, x)
-    return real(x)
-end
-@noinline _complex_on_real(g, x) =
-    throw(ArgumentError("the coefficient of drive $(g.k), $(g.name), returned $(repr(x)). Its port is real in the " *
-                        "dressed basis and the lab frame keeps such a term real. frame=:interaction or basis=:bare takes " *
-                        "a complex coefficient"))
+@inline (g::RealCoefficient)(p, t) = _real_value(g, g.f(p, t))
+@inline _real_value(g, x::Real) = x
+@inline _real_value(g, x::Complex) = iszero(imag(x)) ? real(x) : _not_real(g, x)
+_real_value(g, x) = _not_real(g, x)
+@noinline _not_real(g, x) =
+    throw(ArgumentError("the coefficient of drive $(g.k), $(g.name), returned $(repr(x))" * g.why(x)))
+_real_port(x) = ". Its port is real in the dressed basis and the lab frame keeps such a term real. frame=:interaction or " *
+                "basis=:bare takes a complex coefficient"
+_real_liouvillian(x) = " of type $(typeof(x)). The coefficients of drive_liouvillian must be real. A complex value is " *
+                       "taken only when its imaginary part is exactly zero"
+# the coefficients of a master equation
+_real_drives(drives) = Tuple(RealCoefficient(f, k, string(key), _real_liouvillian) for (k, (key, f)) in enumerate(drives))
 
 function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            frame::Symbol=:lab, n=nothing, on=Array, batch::Bool=false)
@@ -517,19 +500,25 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
     n = _check_request(sys, node, basis, n, on)
     _check_drives(drives)
-    frame === :interaction && return _interaction_hamiltonian(sys, drives, node, basis, n, on, batch)
-    if basis === :dressed
+    lab = frame === :lab
+    if basis === :bare
+        # without drives the lab frame gives the static object, an observable as qt_hamiltonian's is
+        lab && isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
+        Ω = lab ? nothing : _bare_frequencies(_axis_frequencies(sys, node, operator(sys, node)))
+        F = _bare_driven(sys, drives, node, on, batch, Ω)
+        return _bare_qobjevo(F, F.N), Frame(Ω, false, :bare)
+    end
+    ports = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
+    if lab
         H0 = qt_hamiltonian(sys, node; n)
         isempty(drives) && return QobjEvo(H0), Frame(nothing, false, :dressed)
-        terms = [(P = 2π * _dressed_port(sys, k, node, n);
-                  (Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k)) : f))
-                 for (i, (k, f)) in enumerate(drives)]
+        terms = [(Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k), _real_port) : f)
+                 for (i, ((k, f), P)) in enumerate(zip(drives, ports))]
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
-    # without drives the static object, an observable as qt_hamiltonian's is
-    isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
-    F = _bare_driven(sys, drives, node, on, batch, nothing)
-    return _bare_qobjevo(F, F.N), Frame(nothing, false, :bare)
+    Ω = 2π .* (energies(sys, node)[1:n] .- _ground_energy(sys, node))
+    L = DressedInteraction(Ω, Tuple(ports), Tuple(f for (_, f) in drives))
+    return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
 end
 
 include("quantumtoolbox/bare_frame.jl")
@@ -537,10 +526,10 @@ include("quantumtoolbox/bare_frame.jl")
 # ---- interaction picture, in the frame Ω of the evolved basis:
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
 # Dressed: Ω is the diagonal of 2π(H0 − E₀). Bare: Ω is the frame of the individual subsystems (bare_frame.jl).
-# Dressed: H0 is diagonal and drops out; H_I(t) is a dense matrix refilled at each t (a MatrixOperator, so it takes a
-# ket or a block). Bare: a KronFreeSciMLOperator; the phase vector is formed once per call, buffers follow the block
-# width. The drives are tuples (operators of different element types, one closure type per coefficient), applied by
-# recursion so the loop is unrolled and every call is concretely typed.
+# Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: a `KronFreeSciMLOperator` over an
+# `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
+# are tuples (operators of different element types, one closure type per coefficient), applied by recursion so the loop
+# is unrolled and every call is concretely typed.
 # The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
 # applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
@@ -559,7 +548,7 @@ _op_storage(A::InteractionApply) = _op_storage(A.H0)
 
 function _update!(A::InteractionApply, p, t)
     A.t = t
-    _coefficients!(A.c, A.fs, p, t, 1, nothing)
+    _coefficients!(A.c, A.fs, p, t)
     return A
 end
 
@@ -573,23 +562,17 @@ function _adjoint(A::InteractionApply, L)
     return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant, L.busy)
 end
 
-_add_drives!(acc, X, ::Tuple{}, c, k) = acc
-function _add_drives!(acc, X, ops::Tuple, c, k)
-    _apply!(first(ops), acc, X, c[k], true)
-    return _add_drives!(acc, X, Base.tail(ops), c, k + 1)
-end
-
-# w = α Σ_k f_k 2π O_k v + w for the lab frame. A drive whose coefficient is zero adds nothing and is not applied.
-_lab_drives!(w, v, ::Tuple{}, c, α, k) = w
-function _lab_drives!(w, v, ops::Tuple, c, α, k)
+# w += α Σ_k c_k 2π O_k v. A drive whose coefficient is zero adds nothing and is not applied.
+_add_drives!(w, v, ::Tuple{}, c, α, k=1) = w
+function _add_drives!(w, v, ops::Tuple, c, α, k=1)
     iszero(c[k]) || _apply!(first(ops), w, v, α * c[k], true)
-    return _lab_drives!(w, v, Base.tail(ops), c, α, k + 1)
+    return _add_drives!(w, v, Base.tail(ops), c, α, k + 1)
 end
 
 function _apply!(A::InteractionApply, w, v, α, β)
     if !A.interaction
         _apply!(A.H0, w, v, α, β)
-        return _lab_drives!(w, v, A.ops, A.c, α, 1)
+        return _add_drives!(w, v, A.ops, A.c, α)
     end
     t = A.t
     N = length(A.Ω)
@@ -602,7 +585,7 @@ function _apply!(A::InteractionApply, w, v, α, β)
     A.X .= A.ph .* V
     _apply!(A.H0, A.acc, A.X, true, false)
     A.acc .-= A.Ω .* A.X
-    _add_drives!(A.acc, A.X, A.ops, A.c, 1)
+    _add_drives!(A.acc, A.X, A.ops, A.c, true)
     if iszero(β)
         W .= α .* conj.(A.ph) .* A.acc
     else
@@ -648,7 +631,7 @@ function SMO.update_coefficients!(L::DressedInteraction, u, p, t; kwargs...)
     _take!(L.busy)
     try
         L.ph .= cis.(L.Ω .* t)
-        _coefficients!(L.c, L.fs, p, t, 1, nothing)
+        _coefficients!(L.c, L.fs, p, t)
     finally
         _give!(L.busy)
     end
@@ -773,19 +756,6 @@ for T in (:KronFreeSciMLOperator, :DressedInteraction)
     end
 end
 
-function _interaction_hamiltonian(sys::System, drives, node::Node, basis::Symbol, n::Int, on, batch::Bool)
-    E = energies(sys, node); E₀ = _ground_energy(sys, node)
-    if basis === :dressed
-        Ω = 2π .* (E[1:n] .- E₀)
-        ops = Tuple(2π * _dressed_port(sys, k, node, n) for (k, _) in drives)
-        L = DressedInteraction(Ω, ops, Tuple(f for (_, f) in drives))
-        return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
-    end
-    Ω = _bare_frequencies(_axis_frequencies(sys, node, operator(sys, node)))
-    F = _bare_driven(sys, drives, node, on, batch, Ω)
-    return _bare_qobjevo(F, F.N), Frame(Ω, false, :bare)
-end
-
 # The driven bare Hamiltonian in the subsystem frame Ω, or in the lab frame for `Ω === nothing`, as one operator. With
 # drives it is not flagged Hermitian, since a coefficient may be complex.
 function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
@@ -796,7 +766,7 @@ function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply in a frame
     A = InteractionApply(Ωd, Ω !== nothing, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, _ground_energy(sys, node)),
                          ops, Tuple(f for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
-    return _scimlop(A, N, batch; hermitian=isempty(drives), constant=false)
+    return KronFreeSciMLOperator(A, N, batch; hermitian=isempty(drives), constant=false)
 end
 
 # The dressed Hamiltonian of the interaction frame is a DressedInteraction. QuantumToolbox's generic `expect` of a ket
@@ -808,13 +778,9 @@ QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Operator}) = _time_depe
 LinearAlgebra.dot(::AbstractVector, L::DressedInteraction, ::AbstractVector) = _time_dependent(L)   # e_ops of sesolve
 
 function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
-    KronFreeCircuits._check_density_kw(density)
     _check_state_type(ψ, "to_lab")
-    frame.ω === nothing && return ψ
-    d = KronFreeCircuits._lab_density(frame, density, size(ψ.data))
-    r = Qobj(_rotate_back(frame.ω, ψ.data, t, d); type=ψ.type, dims=ψ.dimensions)
-    KronFreeCircuits._bare_reminder(frame)                             # only once the call has succeeded
-    return r
+    x = to_lab(frame, ψ.data, t; density)
+    return x === ψ.data ? ψ : Qobj(x; type=ψ.type, dims=ψ.dimensions)
 end
 
 # ---- master equation in the dressed basis (secular model), on vec(ρ):
@@ -840,13 +806,12 @@ mutable struct DressedLiouvillian{V,C,M,RM,RV,O<:Tuple,F<:Tuple}
     pop::RV              # diag ρ
     gain::RV             # rates · pop
     c::Vector{Float64}   # f_k at the last update
-    names::Vector{String}    # the drives' keys, for errors
     t::Float64           # the time of the last update
 end
 
 function _update!(L::DressedLiouvillian, p, t)
     L.t = t
-    _coefficients!(L.c, L.fs, p, t, 1, L.names)
+    _coefficients!(L.c, L.fs, p, t)
     return L
 end
 
@@ -925,8 +890,7 @@ function _real_rates(x, name)
     h = Array(x)
     eltype(h) <: Number || all(z -> z isa Number, h) ||
         throw(ArgumentError("$name must hold numbers, got a $(typeof(x))"))
-    any(z -> !(z isa Real) && !iszero(imag(z)), h) &&
-        throw(ArgumentError("$name has a rate with an imaginary part. Rates must be real"))
+    isreal(h) || throw(ArgumentError("$name has a rate with an imaginary part. Rates must be real"))
     return real.(h)
 end
 
@@ -976,12 +940,11 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     hasc = any(P -> !(eltype(P) <: Real), ops)
     m = hasc ? n : 0                                              # complex buffers only for complex ports
     ph = fill!(similar(Ωd, ComplexF64), 1)
-    A = DressedLiouvillian(Ωd, frame === :interaction, ops, Tuple(f for (_, f) in drives), hasc, adapt(on, damp), Rd,
-                           ph, similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
-                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)),
-                           String[string(k) for (k, _) in drives], 0.0)
-    B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
-    F = _scimlop(B, n^2, false; hermitian=false, constant=false)
+    A = DressedLiouvillian(Ωd, frame === :interaction, ops, _real_drives(drives), hasc, adapt(on, damp), Rd, ph,
+                           similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
+                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
+    B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)
+    F = KronFreeSciMLOperator(B, n^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
 end
 
@@ -991,17 +954,6 @@ include("quantumtoolbox/bare_liouvillian.jl")
 function _liouville_dims(n::Int)
     S = QuantumToolbox.LiouvilleSpace(QuantumToolbox.Dimensions(QuantumToolbox.Space(n), QuantumToolbox.Space(n)))
     return QuantumToolbox.Dimensions(S, S)
-end
-
-# The callables as functions of (w, v, u, p, t[, α, β]) and (v, u, p, t), as SciMLOperators calls an operator. They are
-# internal entries past every check and the flag, reached only through the field `op` of the operator. The solvers call
-# the operator, whose update and apply take the flag.
-for T in (:KronFreeApply, :InteractionApply, :DressedLiouvillian, :DressedCollapse, :BareLiouvillian, :BareFast)
-    @eval begin
-        (A::$T)(w, v, u, p, t) = (_update!(A, p, t); _apply!(A, w, v, true, false))
-        (A::$T)(w, v, u, p, t, α, β) = (_update!(A, p, t); _apply!(A, w, v, α, β))
-        (A::$T)(v, u, p, t) = (_update!(A, p, t); _apply!(A, similar(v, ComplexF64), v, true, false))
-    end
 end
 
 end # module

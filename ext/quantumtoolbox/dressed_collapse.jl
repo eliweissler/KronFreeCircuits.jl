@@ -21,7 +21,7 @@ end
 end
 
 mutable struct DressedCollapse{T<:DressedLiouvillian,V,M}
-    tables::T            # the drives and the rate tables, today's operator
+    tables::T            # the drives and the rate tables
     Ω::V                 # rad/ns
     interaction::Bool
     Ls::Vector{M}        # the collapse operators, complex n×n
@@ -42,7 +42,7 @@ function _apply!(C::DressedCollapse, w, v, α, β)
     ρ = reshape(v, n, n); W = reshape(w, n, n)
     backend = get_backend(C.ρr)
     _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n))
-    _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, as before
+    _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, so w may be v
     mul!(C.Mb, C.K, C.ρr, -0.5, false)
     for L in C.Ls
         mul!(C.A, L, C.ρr)
@@ -52,13 +52,19 @@ function _apply!(C::DressedCollapse, w, v, α, β)
     return w
 end
 
-# The general operators of `c_ops` as complex n×n host matrices. `nothing` and an empty collection give none.
-function _dressed_cops(c_ops, n::Int)
-    c_ops === nothing && return Matrix{ComplexF64}[]
-    c_ops isa Union{AbstractMatrix,QuantumObject} &&
+# `c_ops` must be a collection of operators, in either basis.
+function _check_collection(c_ops)
+    c_ops isa Union{AbstractMatrix,QuantumObject,KronFreeOperator,Pair} &&
         throw(ArgumentError("c_ops must be a collection of operators, got a single $(typeof(c_ops)), wrap it in [ ]"))
     c_ops isa Union{AbstractVector,Tuple,Base.Generator} ||
         throw(ArgumentError("c_ops must be a vector, tuple or generator of operators, got a $(typeof(c_ops))"))
+    return nothing
+end
+
+# The general operators of `c_ops` as complex n×n host matrices. `nothing` and an empty collection give none.
+function _dressed_cops(c_ops, n::Int)
+    c_ops === nothing && return Matrix{ComplexF64}[]
+    _check_collection(c_ops)
     return Matrix{ComplexF64}[_dressed_cop(c, k, n) for (k, c) in enumerate(c_ops)]
 end
 

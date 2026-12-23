@@ -30,13 +30,31 @@ end
                 check=true) -> String
 
 The record of a run that solved `spec`, as JSON text.
-It is a kronfree-spec document whose spec fields are those of `spec`, written as [`spec_json`](@ref) writes them, so `parse_spec` of the text gives `spec` back.
-The document also carries what rebuilds the run.
-That is `circuit`, the circuit-quantization `Result` the spec came from, in the frame `frame`, written by `circuit_quantization.to_record` so that `circuit_quantization.load_record` rebuilds it.
-It also holds the parameter values `values` in the frame of `circuit`, as `QuantizedCircuit(circuit; values)` takes them, and the round-off zeroing tolerances `zero_rtol` and `zero_atol` the spec was built with.
-This package's version and git commit are written under `_generator.kronfree`, and `metadata` under `_metadata`.
-With `check = true` the spec rebuilt from `circuit`, `frame`, `values` and the tolerances must agree with `spec`, and a mismatch is an `ArgumentError`.
-`check = false` writes the record without comparing.
+It is a kronfree-spec document whose spec fields are those of `spec`, written as [`spec_json`](@ref) writes them, so `parse_spec` of the text gives `spec` back coefficient for coefficient.
+It also carries what rebuilds the run, and `circuit_quantization.load_record` can read it too.
+
+Keywords
+- `circuit` is the circuit-quantization `Result` the run started from.
+- `frame` is the real square matrix `S` that takes `circuit` to the coordinates `φ = S φ′` of `spec`, under the rules of `Spec(circuit; frame)`.
+- `values` are the parameter values in the frame of `circuit`, one for every parameter, as `QuantizedCircuit(circuit; values)` takes them.
+  A spec of constants needs them.
+  In a new frame the sector label `n_g{j}` of a compact mode is a new parameter, and the record gives it the transformed offset `S_ccᵀ n_g`, with `S_cc` the compact block of `S`.
+- `zero_rtol` and `zero_atol` are the round-off zeroing tolerances `spec` was built with.
+  They need circuit-quantization 0.1.0 or later.
+- `metadata` is written under `_metadata` and must be JSON-serializable.
+  It takes `nothing`, `Bool`s, integers, finite floats, strings, and vectors, tuples, `NamedTuple`s and `Dict`s of these.
+- `check = true` rebuilds the spec from the other keywords, and a mismatch is an `ArgumentError` that names the first field that differs, with both values.
+  `check = false` writes the record without comparing.
+
+The check rebuilds `Spec(QuantizedCircuit(circuit; values), frame)` with `values` and `Spec(circuit; frame)` without, in both cases with the mode names of `spec` and the given tolerances.
+The parameters, mode names and mode types must be the same.
+Numbers must agree to a relative `1e-9`, so round-off passes against an exact zero, and so does an entry that another zeroing tolerance would have removed.
+Symbolic coefficients are compared at one fixed sample point of the parameters, and one that cannot be evaluated there, such as the square root of a negative number, is an `ArgumentError`.
+A spec built with `subs` that replaces parameters, or edited by hand, does not match its circuit and needs `check = false`.
+A loop that writes many records can use `check = false` to save time.
+
+A spec that circuit-quantization cannot read, such as one with `charge_cosines`, is an `ArgumentError` whatever `check` is.
+This package's version and git commit are written under `_generator.kronfree`, the commit as `null` when it is not known.
 Defined by the PythonCall extension. Load PythonCall to use the circuit-quantization interface.
 """
 function record_json end
@@ -45,7 +63,9 @@ function record_json end
     save_record(path::AbstractString, spec::Spec; circuit, frame=nothing, values=nothing, metadata=(;),
                 zero_rtol=1e-12, zero_atol=0.0, check=true) -> path
 
-Write [`record_json`](@ref) of `spec` to `path`, followed by a newline, and return `path`. [`load_record`](@ref) reads it back.
+Write [`record_json`](@ref) of `spec`, with the same keywords, to `path`, followed by a newline, and return `path`.
+Nothing is written when `record_json` throws.
+[`load_record`](@ref) reads the file back.
 Defined by the PythonCall extension. Load PythonCall to use the circuit-quantization interface.
 """
 function save_record end
@@ -53,24 +73,41 @@ function save_record end
 """
     load_record(source) -> (; result, spec, frame, values, zero_rtol, zero_atol)
 
-Read a record written by [`save_record`](@ref) or [`record_json`](@ref), from JSON text or a file.
-`spec` is the spec the run solved, and `result` is the symbolic `Result` that was passed as `circuit`, in its own frame, so `Spec(result; frame)` is the symbolic spec of the run.
-`values` are the parameter values that were passed, in the frame of `result`, and `zero_rtol` and `zero_atol` the run's round-off zeroing tolerances.
+Read a record written by [`save_record`](@ref) or [`record_json`](@ref).
+`source` is JSON text when its first non-blank character is `{`, and otherwise the path of a file.
+Write a path that begins with `{` as `./{...`.
+
+- `spec` is the spec the run solved, as it was given to `record_json`.
+- `result` is the symbolic `Result` that was passed as `circuit`, in its own frame.
+- `frame` is the frame that was passed, a `Matrix{Float64}` or `nothing`.
+- `values` are the parameter values that were passed, in the frame of `result`, a `NamedTuple` of `Float64` or `nothing`.
+- `zero_rtol` and `zero_atol` are the round-off zeroing tolerances of the run.
+
+`Spec(result; frame, zero_rtol, zero_atol)` is the symbolic spec of the run.
+With `values`, `Spec(QuantizedCircuit(result; values), frame; zero_rtol, zero_atol)` rebuilds the spec of constants.
+A record written with `check = false` may differ from both.
+Nothing in the document is evaluated as code.
+Numbers are read as JSON numbers, and expressions by circuit-quantization's parser.
 Defined by the PythonCall extension. Load PythonCall to use the circuit-quantization interface.
 """
 function load_record end
 
 const _PYINTERFACE_HINT = "load PythonCall to use the circuit-quantization interface"
 
-# A MethodError on an interface function with no method means the extension is not loaded; say how to load it.
-function _pyinterface_hint(io::IO, exc::MethodError, argtypes, kwargs)
-    exc.f in (circuit_quantization, record_json, save_record, load_record) || return
-    Base.get_extension(@__MODULE__, :KronFreeCircuitsPythonCallExt) === nothing || return
-    print(io, "\n", _PYINTERFACE_HINT)
+# The functions whose methods live in an extension, and how to load it.
+const _EXTENSION_HINTS = (
+    (:KronFreeCircuitsPythonCallExt, _PYINTERFACE_HINT, (circuit_quantization, record_json, save_record, load_record)),
+    (:KronFreeCircuitsQuantumToolboxExt, _QT_HINT,
+     (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian)))
+
+# A MethodError on one of them while its extension is not loaded says how to load it.
+function _extension_hint(io::IO, exc::MethodError, argtypes, kwargs)
+    for (extension, hint, functions) in _EXTENSION_HINTS
+        exc.f in functions && Base.get_extension(@__MODULE__, extension) === nothing && print(io, "\n", hint)
+    end
 end
 
 function __init__()
-    Base.Experimental.register_error_hint(_pyinterface_hint, MethodError)
-    Base.Experimental.register_error_hint(_qt_hint, MethodError)
+    Base.Experimental.register_error_hint(_extension_hint, MethodError)
     _REMINDED[] = false                          # once per session, also when a precompile image baked the flag in
 end
