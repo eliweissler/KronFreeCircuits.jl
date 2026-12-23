@@ -36,6 +36,7 @@ makedocs(;
             "A soft zero-pi qubit" => "examples/soft_zero_pi.md",
             "Two coupled soft zero-pi qubits" => "examples/two_zero_pi.md",
             "Time evolution of two transmons" => "examples/time_evolution.md",
+            "Tuning a readout with gradients" => "examples/readout_gradient.md",
         ],
         "Limitations and pitfalls" => "limitations.md",
         "Extending" => "extending.md",
