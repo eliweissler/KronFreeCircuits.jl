@@ -95,6 +95,18 @@ function kron_three_oscillators(d::Int)::Matrix{ComplexF64}
     return kron_reference([d, d, d], terms)
 end
 
+"""
+    branch_peak_phase(C, amps; mask=nothing) -> (comp, α)
+
+The branch phase rule of `:positive_sector` on one coefficient tensor `C`, composed as `materialize` composes it. `comp`
+is the linear index of the dominant component of `C` (over `mask`, or over everything when `C` has no weight on `mask`),
+and `α` is the full-space amplitude at the joint peak of that component. `amps` holds one amplitude matrix per axis.
+"""
+function branch_peak_phase(C::AbstractArray{<:Number}, amps::AbstractVector{<:AbstractMatrix}; mask=nothing)
+    comp = mask === nothing ? argmax(abs.(vec(C))) : KronFreeCircuits._sector_peak(vec(C), findall(vec(mask)))[1]
+    return comp, KronFreeCircuits._joint_peak_amplitude(C, amps, comp)
+end
+
 using JSON3
 
 """
@@ -179,6 +191,18 @@ end
 _embed(c::KronFreeCircuits.MaterializedNode) = _primitive(c)
 _embed(b) = Matrix{ComplexF64}(I, KronFreeCircuits.dimension(b), KronFreeCircuits.dimension(b))
 _primitive(mn) = foldl((acc, c) -> kron(_embed(c), acc), mn.children; init=ones(ComplexF64, 1, 1)) * mn.vectors
+
+# A `MaterializedNode` built by hand from any matrices, which keeps every state it holds and has no joint ports.
+function hand_node(node, dims, energies, V, kept, ports, children, peak_component, peak_amplitudes)
+    T = promote_type(eltype(V), eltype(peak_amplitudes))
+    return KronFreeCircuits.MaterializedNode{T}(node, dims, energies, V, kept, ports,
+        Dict{KronFreeCircuits._FactorKey,KronFreeCircuits.NodeMatrix}(), children, peak_component, peak_amplitudes,
+        KronFreeCircuits._kept_only(T, energies, V, dims, false))
+end
+# The same with placeholder energies, ports and peaks.
+hand_node(node, dims, V, children) =
+    hand_node(node, dims, zeros(size(V, 2)), V, collect(1:size(V, 2)), Dict{Tuple{Symbol,KronFreeCircuits.Port},Matrix{ComplexF64}}(),
+              children, ones(Int, size(V, 2)), Matrix{ComplexF64}(I, size(V, 2), size(V, 2)))
 
 # Per column, the true residual norm ‖H v − λ v‖ with an independently assembled H.
 _residuals(H, E, V) = [norm(H * V[:, j] - E[j] * V[:, j]) for j in eachindex(E)]

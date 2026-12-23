@@ -180,22 +180,25 @@ end
     @test maximum(abs, A - B) <= 1e-13 * max(1, maximum(abs, B))
 end
 
-@testset "_real_axisterms: Re(c ⊗ O) over the imaginary and paired factors" begin
+@testset "_real_expansion: Re(c ⊗ O) over the imaginary and paired factors" begin
+    using KronFreeCircuits: _real_expansion, _canonical_port
     fb = FockBasis(5; phi_zpf=0.5)
     P = KronFreeCircuits.PortCharacter
+    real_axisterms(c, factors) = KronFreeCircuits.AxisTerm{Float64}[KronFreeCircuits.AxisTerm(r.coeff, r.factors) for r in
+        _real_expansion(c, Tuple{Int,KronFreeCircuits.LocalOp,Symbol,Int}[(a, op, ch.kind, last(_canonical_port(ch))) for (a, op, ch) in factors])]
     fs(ports) = Tuple{Int,KronFreeCircuits.LocalOp,P}[(a, localop(fb, p), character(fb, p)) for (a, p) in enumerate(ports)]
     c = 0.7 - 1.9im
     full(ts) = Matrix(KronFreeOperator([5, 5, 5], ts))
     for ports in ((phiport(), nport(), expiphi(-1)), (expiphi(1), expiphi(-2), expiphi(1)))
-        ts = KronFreeCircuits._real_axisterms(c, fs(ports))
+        ts = real_axisterms(c, fs(ports))
         @test ts isa Vector{KronFreeCircuits.AxisTerm{Float64}}
         Oc = full([KronFreeCircuits.AxisTerm(c, Tuple{Int,KronFreeCircuits.LocalOp}[(a, localop(fb, p)) for (a, p) in enumerate(ports)])])
         @test maximum(abs, full(ts) - real(Oc)) <= 1e-14 * maximum(abs, Oc)
     end
-    @test length(KronFreeCircuits._real_axisterms(c, fs((phiport(), nport(), expiphi(-1))))) == 2     # n always in S, phi never
-    @test length(KronFreeCircuits._real_axisterms(2.0, fs((nport(),)))) == 0                          # Re(2i) = 0 is dropped
+    @test length(real_axisterms(c, fs((phiport(), nport(), expiphi(-1))))) == 2     # n always in S, phi never
+    @test length(real_axisterms(2.0, fs((nport(),)))) == 0                          # Re(2i) = 0 is dropped
     g = Tuple{Int,KronFreeCircuits.LocalOp,P}[(1, localop(fb, phiport()), P(:general, phiport()))]
-    @test_throws ErrorException KronFreeCircuits._real_axisterms(c, g)
+    @test_throws ErrorException real_axisterms(c, g)
 end
 
 @testset "real node operator: a node child carrying several modes on one axis" begin
@@ -238,26 +241,32 @@ end
     @test all(f -> f in classified, _ALLOWED_CALLS)
 end
 
-@testset "_key_character" begin
-    using KronFreeCircuits: _key_character, _mode_leaves, expiphi, nport, phiport
+@testset "_key_kind" begin
+    using KronFreeCircuits: _key_kind, _factor_character, _mode_leaves, expiphi, nport, phiport
     leaves = _mode_leaves(Node([Node([:c => ChargeBasis(3), :e => PhaseGrid(-2.0, 2.0, 8; order=2)]), :h => FockBasis(4; phi_zpf=0.6)]))
-    @test _key_character(leaves, [(:c, expiphi(1)), (:c, expiphi(1))]).kind === :real          # charge-basis expiphi is real
-    kc = _key_character(leaves, [(:c, expiphi(1)), (:e, expiphi(-1))])
-    @test kc.kind === :paired && kc.partner == [(:c, expiphi(1)), (:e, expiphi(1))]
-    @test _key_character(leaves, [(:e, nport()), (:h, phiport())]).kind === :imaginary
-    @test _key_character(leaves, [(:e, nport()), (:h, nport())]).kind === :real
-    @test _key_character(leaves, [(:e, nport()), (:h, expiphi(1))]).kind === :paired
+    @test _key_kind(leaves, [(:c, expiphi(1)), (:c, expiphi(1))]) === :real                    # charge-basis expiphi is real
+    K = [(:c, expiphi(1)), (:e, expiphi(-1))]
+    partners = [(m, _factor_character(leaves, KronFreeCircuits.Factor(m, p)).partner) for (m, p) in K]
+    @test _key_kind(leaves, K) === :paired && partners == [(:c, expiphi(1)), (:e, expiphi(1))]
+    @test _key_kind(leaves, [(:e, nport()), (:h, phiport())]) === :imaginary
+    @test _key_kind(leaves, [(:e, nport()), (:h, nport())]) === :real
+    @test _key_kind(leaves, [(:e, nport()), (:h, expiphi(1))]) === :paired
 end
 
 @testset "_real_expansion: the (axis, op, kind, s) core carries the signs it is given" begin
-    using KronFreeCircuits: _real_expansion, _canonical_port, LocalOp, PortCharacter, dense
+    using KronFreeCircuits: _real_expansion, _canonical_port, LocalOp, PortCharacter, dense, realpart, imagpart
     b = PhaseGrid(-2.0, 2.0, 8; order=2)
     fs = Tuple{Int,LocalOp,PortCharacter}[(a, localop(b, p), character(b, p)) for (a, p) in enumerate((phiport(), nport(), expiphi(-1)))]
     core(s) = Tuple{Int,LocalOp,Symbol,Int}[(a, op, ch.kind, s(ch)) for (a, op, ch) in fs]
     c = 0.7 - 0.3im
-    old, new = _real_expansion(c, fs), _real_expansion(c, core(ch -> last(_canonical_port(ch))))
+    new = _real_expansion(c, core(ch -> last(_canonical_port(ch))))
+    # by hand: φ is real, n = i I₂ always gives its imaginary component, and expiphi(-1) = R₃ + i I₃ gives either, so
+    # Re(c φ n e) = Re(ic) φ I₂ R₃ + Re(i²c) φ I₂ I₃
+    φ, I2, R3, I3 = realpart(fs[1][2]), imagpart(fs[2][2]), realpart(fs[3][2]), imagpart(fs[3][2])
+    expected = [(coeff=0.3, sign=1, S=[false, true, false], factors=[(1, φ), (2, I2), (3, R3)]),
+                (coeff=-0.7, sign=-1, S=[false, true, true], factors=[(1, φ), (2, I2), (3, I3)])]
     summary(rs) = [(r.coeff, r.sign, r.S, [(a, dense(op)) for (a, op) in r.factors]) for r in rs]
-    @test summary(old) == summary(new)
+    @test summary(new) == summary(expected)
     @test [r.sign for r in new] == [r.S[3] ? -1 : 1 for r in new]                   # expiphi(-1) has s = -1, n has s = 1
     ones_ = _real_expansion(c, core(_ -> 1))
     @test all(r -> r.sign == 1, ones_) && [r.coeff for r in ones_] == [r.coeff for r in new]

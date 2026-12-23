@@ -474,7 +474,7 @@ end
         @test close(x, r)                                                              # the output is the input
         x = copy(v); mul!(x, F, x, α, β)
         @test _cop_close(x, α * r + β * vec(ρ), 2s, ρ, Ω)
-        x = copy(v); F.op(x, x, x, p2, 0.4, α, β)
+        x = copy(v); F(x, x, x, p2, 0.4, α, β)
         @test _cop_close(x, α * ref(0.11, 0.7, 0.4) + β * vec(ρ), 2s, ρ, Ω)
         w = on(fill(complex(NaN, NaN), N^2)); mul!(w, F, v, 2.0, 0.0)                  # β = 0 does not read w
         @test _cop_close(w, 2 * ref(0.11, 0.7, 0.4), 2s, ρ, Ω)

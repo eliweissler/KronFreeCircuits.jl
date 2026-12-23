@@ -3,6 +3,102 @@
 # and 1 × nb rows cross to the host, plus the seed going in and the result coming out. This file is the algorithm.
 # Every rule that decides whether its input or output can be trusted is a named call into chebyshev_checks.jl.
 
+# The largest `degree` a ChebyshevFilter accepts.
+const _MAX_DEGREE = 10_000
+
+# The default number of Krylov cycles (the `krylov` option). A second cycle pays when the product seed places the
+# first filter poorly (three-mode Fock leaf, 4 filter steps after one cycle against none after two).
+const _KRYLOV_CYCLES = 2
+
+# Completeness is not certified. A state outside the span of the seed is found only if the filter lifts its admixture of
+# about 1e-2/√N to O(1) before the wanted and the guard columns lock. It is missed when its overlap with the seed is
+# below about 1e-2 G^(−k), with G ≈ 1/√eps the capped gain of one filter step and k the iterations until the columns
+# lock. The tests on invariant seeds, weak filters, level crossings and degenerate blocks found no wrong result, which is
+# evidence and not a proof.
+"""
+    ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
+                    bound=:gershgorin, seed=:product, on=Array, callback=nothing, krylov=2)
+
+Block leaf solver using Chebyshev-filtered subspace iteration (Zhou–Saad ChFSI) on the package operator, on the host
+or a device. Each iteration filters a block of `m + extra` columns with a Chebyshev polynomial that damps the upper
+part of the spectrum, then orthonormalizes it and performs Rayleigh–Ritz. By default a few block Krylov cycles start
+the solve. Results are host arrays. See [Solvers](../manual/solvers.md).
+
+- `tol` is the acceptance threshold on each true residual norm `‖H v − E v‖` of a unit vector, in the Hamiltonian's
+  energy units. When it lies below the roundoff floor `10 eps·‖H‖`, the floor is the threshold instead, as for
+  [`ShiftInvert`](@ref).
+- `degree ∈ 1:10000` is the largest polynomial degree per iteration. Each iteration lowers it as far as the block's
+  conditioning requires, so the default filters as hard as the block allows.
+- `extra ≥ 2` sets the columns beyond `m`. They set the convergence rate and absorb near-degenerate states, and up to
+  four of them are guards that must converge before the iteration stops. A small `extra` can take many more
+  iterations.
+- `maxiter` bounds the iterations. Running out raises an error naming the converged count and the applied degree.
+- `rescale_every` sets how often the recurrence is rescaled against overflow.
+- `ortho` is `:cholqr` (CholeskyQR2, the default) or `:svqb`, each with two passes. A `:cholqr` pass that fails hands
+  its block to SVQB.
+- `bound` is the upper end `λ_max` of the filtered interval. `:gershgorin` uses
+  [`gershgorin_bound`](@ref KronFreeCircuits.gershgorin_bound), a rigorous bound, and a finite number is used as given.
+  A number below the largest eigenvalue is detected and raises an error naming the bound.
+- `seed=:product` starts from [`product_seed`](@ref KronFreeCircuits.product_seed), the lowest product states of the
+  separable part, plus a fixed random admixture of relative size `1e-2` per column, and `:random` starts from a random
+  block. An operator with an axis above 2000 states has no product seed and starts from a random block.
+- `on` is the array storage the block lives on (`Array`, or a device array type).
+- `callback` is `nothing` or a function called once per iteration, after locking, with the named tuple
+  `(; iteration, λ, residuals, n_locked, λ_cut, λ_max, degree)` of host copies. `λ_cut` and `degree` are those of the
+  last filter, or `NaN` and `0` before the first, and the residuals at iteration 0 are `Inf` when a Krylov cycle comes
+  first. Its return value is ignored.
+- `krylov` is the largest number of block Krylov cycles that start a solve from the `:product` seed, each counted as
+  one iteration. `krylov=0` runs the filter iterations alone. A node with `solver=Auto()` uses the default, so give a
+  leaf `solver=ChebyshevFilter(krylov=0)` to turn them off there. A small block or operator, and `seed=:random`, run
+  no cycles. A solve that starts again after a failed check keeps counting its iterations against `maxiter`.
+
+The random parts come from a fixed generator, so a default solve is repeatable and leaves the global one alone.
+
+!!! warning
+    There is no completeness certificate. A lower state outside the seed's span is found only through the random
+    admixture and the guard columns, and a solve can miss it with passing residuals. This is likelier with a weak
+    filter (a low `degree`, or a spectral bound far above the block), a loose `tol` or a small `extra`. Keep
+    `tol ≤ 1e-6` and the default or a larger `extra`, and use `ShiftInvert()` (certified) or `Dense()` when
+    completeness matters.
+
+# References
+
+- Y. Zhou, Y. Saad, M. L. Tiago and J. R. Chelikowsky, "Self-consistent-field calculations using
+  Chebyshev-filtered subspace iteration", J. Comput. Phys. 219, 172–184 (2006),
+  [doi:10.1016/j.jcp.2006.03.017](https://doi.org/10.1016/j.jcp.2006.03.017). The filtered subspace iteration.
+- Y. Zhou and Y. Saad, "A Chebyshev–Davidson algorithm for large symmetric eigenproblems", SIAM J. Matrix
+  Anal. Appl. 29, 954–971 (2007), [doi:10.1137/050630404](https://doi.org/10.1137/050630404). The scaled
+  three-term recurrence on the interval mapped to `[−1, 1]`.
+- A. Stathopoulos and K. Wu, "A block orthogonalization procedure with constant synchronization
+  requirements", SIAM J. Sci. Comput. 23, 2165–2182 (2002),
+  [doi:10.1137/S1064827500370883](https://doi.org/10.1137/S1064827500370883). SVQB and Cholesky-QR.
+- T. Fukaya, Y. Nakatsukasa, Y. Yanagisawa and Y. Yamamoto, "CholeskyQR2: a simple and communication-avoiding
+  algorithm for computing a tall-skinny QR factorization on a large-scale parallel system", ScalA 2014, 31–38,
+  [doi:10.1109/ScalA.2014.11](https://doi.org/10.1109/ScalA.2014.11). Two Cholesky-QR passes.
+- J. Winkelmann, P. Springer and E. Di Napoli, "ChASE: Chebyshev accelerated subspace iteration eigensolver
+  for sequences of Hermitian eigenvalue problems", ACM Trans. Math. Softw. 45(2), 21 (2019),
+  [doi:10.1145/3313828](https://doi.org/10.1145/3313828). A related ChFSI implementation with locking.
+"""
+Base.@kwdef struct ChebyshevFilter <: Solver
+    tol::Float64 = 1e-8
+    degree::Int = 2000
+    extra::Int = 40
+    maxiter::Int = 50
+    rescale_every::Int = 20
+    ortho::Symbol = :cholqr
+    bound::Union{Symbol,Float64} = :gershgorin
+    seed::Symbol = :product
+    on::Any = Array
+    callback::Any = nothing
+    krylov::Int = _KRYLOV_CYCLES
+    function ChebyshevFilter(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
+                             ortho::Symbol, bound::Union{Symbol,Real}, seed::Symbol, on, callback, krylov::Integer=_KRYLOV_CYCLES)
+        _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, krylov)   # chebyshev_checks.jl
+        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback, krylov)
+    end
+end
+storage(s::ChebyshevFilter) = s.on
+
 # Relative eigenvalue cutoff of the unit-diagonal Gram matrix in SVQB.
 const _SVQB_CUTOFF = 1e-12
 
@@ -37,7 +133,7 @@ _chebyshev_step!(C::AbstractMatrix, H::KronFreeOperator, B::AbstractMatrix, A::A
 
 `Z = T_degree((H − c) / e) X` with `c = (λmax + λcut) / 2`, `e = (λmax − λcut) / 2`, up to a positive
 scale per column. Every `rescale_every` steps the live pair is divided column-wise by the norm of the
-newer member. `A`, `B` and `C` are scratch of `X`'s size, and the result is one of them.
+newer member. The recurrence is linear, so this changes only the column scales. `A`, `B` and `C` are scratch of `X`'s size, and the result is one of them.
 """
 function _chebyshev_filter!(A, B, C, H, X, λcut::Real, λmax::Real, degree::Int, rescale_every::Int)
     c, e = (λmax + λcut) / 2, (λmax - λcut) / 2
@@ -158,15 +254,6 @@ function _rayleigh_ritz!(Xa, HXa, W, HW)
     return F.values
 end
 
-# Residual norms ‖HX_j − θ_j X_j‖ (host vector), with S scratch of X's size (it may be HX itself).
-function _residual_norms!(S, X, HX, θ::AbstractVector)
-    S .= HX .- X .* _to_storage(X, reshape(θ, 1, :))
-    return vec(Array(_colnorms(S)))
-end
-
-# True residual norms of the pairs (E, V), with a fresh application of `H`.
-_true_residuals(H, E::AbstractVector, V::AbstractMatrix) = (HV = mul!(similar(V), H, V); _residual_norms!(HV, V, HV, E))
-
 # The lower end of the damped interval is the largest Ritz value θ_nb of the block (Zhou–Saad's choice), so every
 # block direction is amplified. A cut at θ_{m+1} took 2 to 3 times the iterations on the zero-pi leaf. A block that
 # reaches the top of the spectrum can hold Ritz values at λ_max up to round-off, so the cut is the largest Ritz
@@ -204,57 +291,32 @@ function _log_gain(t::Real, λcut::Real, λmax::Real)
 end
 
 """
-    ChebyshevFilterEigen(; seed=:product, tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20,
-                         ortho=:cholqr, bound=:gershgorin, on=Array, callback=nothing, krylov=2)
+    ChebyshevFilterEigen(; seed=:product, options...)
     ChebyshevFilterEigen(solver::ChebyshevFilter, seed=solver.seed)
 
-Chebyshev-filtered subspace iteration as a LinearSolve eigenvalue algorithm, a subtype of
-`LinearSolve.AbstractEigenvalueAlgorithm`. It holds a [`ChebyshevFilter`](@ref), which documents the method, the
-options, the Krylov cycles, the stop rule and the references, and a start block `seed`. The options read as
-properties of the algorithm, as in `alg.tol`.
+[`ChebyshevFilter`](@ref) as a LinearSolve eigenvalue algorithm, with the same options (readable as `alg.tol` and so
+on) and a start block `seed`.
 
 ```julia
 using LinearSolve
-prob = EigenvalueProblem(H, num_eigenpairs=m, eigentarget=EigenvalueTarget.SmallestRealPart)
+prob = EigenvalueProblem(H; num_eigenpairs=m, eigentarget=EigenvalueTarget.SmallestRealPart)
 sol = solve(prob, KronFreeCircuits.ChebyshevFilterEigen(on=Array))
 sol.u, sol.vectors, sol.resid, sol.stats
 ```
 
-The problem's operator must be Hermitian. An operator that defines `ishermitian` is checked with it, and any other
-operator is taken to be Hermitian. Only `EigenvalueTarget.SmallestRealPart` (the lowest `num_eigenpairs`) is
-supported. A generalized problem, a shift or another target raises an `ArgumentError`.
+The operator is a `KronFreeOperator` or any object with `size`, `eltype` and `mul!` on blocks stored as `on`. It must be
+Hermitian, which is checked only when it defines `ishermitian`. Only the lowest `num_eigenpairs` can be asked for. An
+operator that is neither a `KronFreeOperator` nor an `AbstractMatrix` needs a number as `bound`.
 
-The operator is a `KronFreeOperator` or any object with `size`, `eltype` and `mul!` on blocks stored as `on`. A
-`KronFreeOperator` is copied to `on` for the solve when it is stored elsewhere, and any other operator is passed
-through `Adapt.adapt(on, A)`. With `bound=:gershgorin` the upper end of the filter interval is `gershgorin_bound`
-for a `KronFreeOperator` and the largest absolute row sum for an `AbstractMatrix`. Other operator types need a number.
+`seed` is `:product` (product states, or a random block for an operator without them), `:random`, a matrix, or a
+function `A -> block` called at every solve. The keyword `X0` of the problem or of `solve`, or a matrix in the problem's
+`u0`, is a warm start and takes precedence. A given block is used as it stands, with no random admixture, so one that
+spans an invariant subspace can miss a low state. A block of fewer than `num_eigenpairs + extra` columns is filled up
+from the `:product` start, whose columns can find that state.
 
-# The start block
-
-- `seed=:product` (the default) starts a `KronFreeOperator` from its product states, as `ChebyshevFilter` does.
-  An operator with no product structure starts from a random block. Only this seed runs Krylov cycles.
-- `seed=:random` starts from a random block.
-- `seed` may be a matrix, or a function `A -> block` called with the problem's operator at every solve. A
-  function keeps one algorithm object reusable across a parameter sweep.
-- A warm start for one solve is the problem keyword `X0`, as in `EigenvalueProblem(H, num_eigenpairs=m,
-  eigentarget=EigenvalueTarget.SmallestRealPart, X0=V)`. `X0` may also be a keyword of `solve`, and a matrix in the
-  problem's `u0` is read the same way. A warm start takes precedence over `seed`.
-
-A block given as a matrix, by a function or as a warm start is used as it stands, with no random admixture. It may
-live on the host or on `on`. A block of `k` columns, fewer than the `num_eigenpairs + extra` the iteration holds, is
-filled up with columns `k + 1` onward of the `:product` start, which carry its random admixture, or with random
-columns for an operator without product states. Extra columns are dropped. Give fewer columns than the block holds
-when the given ones could span an invariant subspace that misses a low state, so that the filling columns can find it.
-
-# The solution
-
-`sol.u` holds the energies in ascending order and `sol.vectors` the eigenvectors as columns, both on the host.
-`sol.resid` holds the true residual norm of every returned pair, from a fresh application of the operator.
-`sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
-polish_rounds, krylov)`. `krylov` is `nothing` when no cycle ran, and otherwise `(; block, cycles, rejected, matvecs,
-fallback, checked)` with the start block's width, the cycles accepted and rejected, their column applies, whether
-the solve started again with filter iterations alone and whether a wide level was tested for completeness. A solve
-that does not converge raises an error, so a returned solution always has the return code `Success`.
+`sol.u` holds the ascending energies, `sol.vectors` the eigenvectors and `sol.resid` the true residual norms, all on the
+host. `sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
+polish_rounds, krylov)`, with `matvecs` counted in columns. A solve that does not converge raises an error.
 """
 struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
     solver::ChebyshevFilter
@@ -277,30 +339,18 @@ _chebyshev_upper_bound(A::AbstractMatrix) = maximum(sum(abs, A; dims=2))
 _chebyshev_upper_bound(A) = nothing
 
 # The operator stored as `on`, ready to apply blocks of `nb` columns.
-function _chebyshev_operator(H::KronFreeOperator, on, nb::Int)
-    _check_storage(on)
-    H = _on_storage(H, on; capacity=max(nb, _block_capacity(H)))
-    return _block_capacity(H) < nb ? with_block_capacity(H, nb) : H
-end
+_chebyshev_operator(H::KronFreeOperator, on, nb::Int) = (_check_storage("ChebyshevFilter", on); _solver_operator(H, on, nb))
 _chebyshev_operator(A, on, nb::Int) = adapt(on, A)
 
 # The lowest `nb` orthonormal product states on the storage `on`, or `nothing` when the operator has none.
 _product_block(H::KronFreeOperator, on, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? product_seed(H, nb, on) : nothing
 _product_block(A, on, nb::Int) = nothing
 
-# The start block of `seed = :product` on the host, or `nothing`. It is the product states plus, column by column, a
-# random vector of norm `_SEED_ADMIXTURE` times the column's, from a fixed generator, so the seed is reproducible.
+# The start block of `seed = :product` on the host, or `nothing`. It is the product states plus the random admixture
+# `_SEED_ADMIXTURE`, which is the same in every solve.
 function _product_start(A, ::Type{T}, nb::Int) where {T}
     P = _product_block(A, Array, nb)
-    P === nothing && return nothing
-    X = convert(Matrix{T}, P)
-    rng = Random.MersenneTwister(0x4346)
-    for j in axes(X, 2)
-        c = view(X, :, j)
-        r = randn(rng, T, length(c))
-        c .+= (_SEED_ADMIXTURE * norm(c) / norm(r)) .* r
-    end
-    return X
+    return P === nothing ? nothing : _perturb_columns!(convert(Matrix{T}, P), _SEED_ADMIXTURE, 0x4346)
 end
 
 # The host start block of `nb` columns from `start`, which is `:product`, `:random` or a matrix. A matrix of k columns
@@ -345,7 +395,8 @@ const _KRYLOV_RNG_SEED = 0x4b52594c
 const _KRYLOV_PASSES = 1
 
 # The Krylov dimension of a cycle over the number of unlocked columns (1.3 and 1.8 measured within noise of 1.5),
-# and the number of blocks of width `b` that gives for `n` columns.
+# and the number of blocks of width `b` that gives for `n` columns. The two blocks of that size are released when the
+# cycles end.
 const _KRYLOV_NCV = 1.5
 _krylov_blocks(n::Int, b::Int) = max(cld(ceil(Int, _KRYLOV_NCV * n), b), 2)
 
@@ -458,7 +509,7 @@ function _chebyshev_accept(s, H, θ::AbstractVector, X::AbstractMatrix, m::Int, 
         _release!(V)
         E, V, resid = Ep, Vp, rp
     end
-    _check_accepted(s, resid, floor)
+    _check_accepted(s, resid, floor, " on return")
     return E, V, resid, floor, rounds, applies
 end
 
@@ -621,6 +672,8 @@ function _chebyshev_solve(s::ChebyshevFilter, op, m::Int, start)
     E, V, resid, floor, polish_rounds, mv = _chebyshev_accept(s, H, view(θ, 1:nlock), X, m, hbound, λcut, λmax, deg, rng)
     Vh = adapt(Array, V)                                         # the only host copy of the vectors
     foreach(_release!, (Q, HQ, bufs..., X, HX, V))
+    # `fallback` says whether the solve started again with filter steps alone, `checked` whether a wide level was tested
+    # for completeness
     krylov = cycles + rejected == 0 ? nothing : (; block=kb, cycles, rejected, matvecs=kmatvecs, fallback, checked)
     stats = (; converged=m, iterations=it, matvecs=matvecs + mv, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut,
              λ_max=λmax, floor, polish_rounds, krylov)

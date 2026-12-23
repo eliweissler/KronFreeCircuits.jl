@@ -71,7 +71,7 @@ The energies differ from those of a re-solve at the displaced point (at fixed se
 function block_levels(b::NearDegenerateBlock, displacement::NamedTuple)
     for k in keys(displacement)
         k in b.parameters ||
-            throw(ArgumentError("the block's parameters are $(join(":" .* string.(b.parameters), ", ")); the " *
+            throw(ArgumentError("the block's parameters are $(_name_list(b.parameters)); the " *
                                 "displacement names :$k"))
     end
     δ(x) = Float64(get(displacement, x, 0.0))

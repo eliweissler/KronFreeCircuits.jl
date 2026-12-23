@@ -41,15 +41,6 @@ function circuit_quantization()
     return _CQ
 end
 
-const _NUMPY = PythonCall.pynew()      # numpy, filled on first use
-
-function _numpy()
-    lock(_CQ_LOCK) do
-        PythonCall.pyisnull(_NUMPY) && PythonCall.pycopy!(_NUMPY, pyimport("numpy"))
-    end
-    return _NUMPY
-end
-
 # Why the circuit-quantization function `to_spec`, from the module file `origin`, cannot take the round-off zeroing
 # keywords `zero_rtol` and `zero_atol`, or `nothing` when it can; read from the function's signature.
 function _zero_keywords_missing(to_spec::Py, origin::AbstractString)::Union{Nothing,String}
@@ -96,8 +87,7 @@ function _subs_value(v, symbols::Dict{String,Py}, replaced::Py)
     sympy = pyimport("sympy")
     v isa Py && return v
     v isa Bool && throw(ArgumentError("subs: a value must be a number, a name or a SymPy expression, got $v"))
-    v isa Integer && return sympy.Integer(string(v))
-    v isa Rational && return sympy.Rational(string(numerator(v)), string(denominator(v)))
+    v isa Union{Integer,Rational} && return _sympy_number(sympy, v)
     v isa Real && return sympy.Float(Float64(v))
     if v isa Union{AbstractString,Symbol}
         name = string(v)
@@ -137,18 +127,19 @@ function _check_frame(S::AbstractMatrix, N::Int)
     return nothing
 end
 
-# `f()`, a circuit-quantization frame change, with the `ValueError` of an inadmissible frame as an `ArgumentError`
-# carrying the Python message, whose matrix indices are circuit-quantization's, counted from 0; any other exception
-# passes through.
-function _frame_call(f)
-    return try
-        f()
+# `f()`, with a Python `ValueError` as an `ArgumentError` whose text is `message` of the Python text. Any other
+# exception passes through.
+function _value_error(f, message)
+    try
+        return f()
     catch err
         err isa PythonCall.PyException && pyisinstance(err.v, pybuiltins.ValueError) || rethrow()
-        throw(ArgumentError("frame: " * pyconvert(String, pystr(err.v)) *
-                            " (circuit-quantization's message: its matrix indices count from 0)"))
+        throw(ArgumentError(message(pyconvert(String, pystr(err.v)))))
     end
 end
+
+# `f()`, a circuit-quantization frame change, which refuses an inadmissible frame with a `ValueError`.
+_frame_call(f) = _value_error(f, m -> "frame: $m (circuit-quantization's message: its matrix indices count from 0)")
 
 # A frame entry as an exact SymPy number: integers and rationals as they are, a float by its shortest round-trip
 # decimal string.
@@ -312,15 +303,14 @@ end
 # The numeric Hamiltonian `h` in the frame φ = S φ′, by circuit-quantization's NumPy frame change, whose `ValueError`
 # becomes an `ArgumentError`; the caller has checked the size and finiteness of `S`.
 function _transformed(h::Py, S::AbstractMatrix{<:Real})::Py
-    S_np = _numpy().array(Matrix{Float64}(S))
+    S_np = pyimport("numpy").array(Matrix{Float64}(S))
     return _frame_call(() -> h.transformed(S_np))
 end
 
 """
-    Spec(qc::QuantizedCircuit{Py}; zero_rtol=1e-12, zero_atol=0.0) -> Spec
-    Spec(qc::QuantizedCircuit{Py}, S::AbstractMatrix{<:Real}; zero_rtol=1e-12, zero_atol=0.0) -> Spec
+    Spec(qc::QuantizedCircuit{Py}, S=nothing; zero_rtol=1e-12, zero_atol=0.0) -> Spec
 
-The spec of constants of `qc` in its base frame, or in the frame `φ = S φ′`.
+The spec of constants of `qc` in the frame `φ = S φ′`, `S` a real matrix, or in its base frame without `S`.
 It is [`numeric_spec`](@ref) of the arrays of `circuit_quantization`'s NumPy frame change `transformed(S)`, with no symbolic work.
 `S` follows the rules of `Spec(res; frame=S)`, and the modes are named and retyped as there.
 The size and finiteness of `S` are checked in Julia, its admissibility by circuit-quantization, and an inadmissible `S` is an `ArgumentError`.
@@ -328,19 +318,13 @@ In the new frame each compact mode's offset charge is the source part transforme
 `zero_rtol` and `zero_atol` are passed to `numeric_spec`, whose round-off zeroing they set as in `Spec(res)`.
 A negative or non-finite tolerance is an `ArgumentError` naming it, raised before any Python call.
 """
-function KronFreeCircuits.Spec(qc::QuantizedCircuit{Py}; zero_rtol::Real=_ZERO_RTOL,
-                               zero_atol::Real=_ZERO_ATOL)
-    zero_rtol = _check_zero_tolerance(zero_rtol, :zero_rtol)
-    zero_atol = _check_zero_tolerance(zero_atol, :zero_atol)
-    return _numeric_spec(qc.handle, qc.mode_names; zero_rtol, zero_atol)
-end
-
-function KronFreeCircuits.Spec(qc::QuantizedCircuit{Py}, S::AbstractMatrix{<:Real};
+function KronFreeCircuits.Spec(qc::QuantizedCircuit{Py}, S::Union{Nothing,AbstractMatrix{<:Real}}=nothing;
                                zero_rtol::Real=_ZERO_RTOL, zero_atol::Real=_ZERO_ATOL)
     zero_rtol = _check_zero_tolerance(zero_rtol, :zero_rtol)
     zero_atol = _check_zero_tolerance(zero_atol, :zero_atol)
-    _check_frame(S, length(qc.mode_names))
-    return _numeric_spec(_transformed(qc.handle, S), qc.mode_names; zero_rtol, zero_atol)
+    S === nothing || _check_frame(S, length(qc.mode_names))
+    h = S === nothing ? qc.handle : _transformed(qc.handle, S)
+    return _numeric_spec(h, qc.mode_names; zero_rtol, zero_atol)
 end
 
 # --- Run records -----------------------------------------------------------------------------------------------------
@@ -396,7 +380,6 @@ function _json_value(x, where::AbstractString)::Py
                         "(use nothing, Bool, integers, finite floats, strings, vectors, tuples, NamedTuples or Dicts)"))
 end
 
-
 # The values that the parameters of `framed`, a Result `res` in the frame `frame`, take when `res` is at the
 # parameter values of `qc`, its quantization in its own frame, as the SymPy substitution `to_record` takes.
 # The fresh sector label `n_g{j}` of a compact mode `j` takes that mode's sector offset in the new frame, the
@@ -431,18 +414,47 @@ _sample_point(names::Vector{Symbol}) =
 
 _shown(x::Number) = isreal(x) ? real(x) : x
 
+# The numbers of `spec` at the parameter values `θ`, as (field, numbers, kind) in the order the check compares them. The
+# kind sets the scale of the comparison in `_record_mismatch`. A coefficient that cannot be evaluated at `θ` is an
+# `ArgumentError` naming it, `which` being the name of the spec there.
+function _record_numbers(spec::Spec, θ, which)
+    function value(field, c::Coefficient)
+        try
+            return c(θ)
+        catch err
+            err isa InterruptException && rethrow()
+            throw(ArgumentError("record_json: the check could not evaluate $field of the $which at its sample point " *
+                                "$θ ($(sprint(showerror, err))); check = false skips the check"))
+        end
+    end
+    value(field, cs::AbstractArray) = [value("$field[$(join(Tuple(i), ", "))]", cs[i]) for i in CartesianIndices(cs)]
+    numbers = Tuple{String,Any,Symbol}[]
+    add(field, c::AbstractArray, kind) = push!(numbers, (field, value(field, c), kind))
+    add(field, c::Coefficient, kind) = push!(numbers, (field, fill(value(field, c)), kind))      # a 0-dimensional array
+    for (k, c) in enumerate(spec.cosines)
+        push!(numbers, ("cosines[$k].omega", c.omega, :dimensionless))
+    end
+    for (k, c) in enumerate(spec.charge_cosines)
+        push!(numbers, ("charge_cosines[$k].kappa", c.kappa, :dimensionless))
+    end
+    add("E_C", spec.E_C, :energy)
+    add("E_L", spec.E_L, :energy)
+    add("flux_linear", spec.flux_linear, :linear)
+    add("n_g", spec.n_g, :dimensionless)
+    for (field, cosines) in (("cosines", spec.cosines), ("charge_cosines", spec.charge_cosines)), (k, c) in enumerate(cosines)
+        add("$field[$k].energy", c.energy, :energy)
+        add("$field[$k].offset", c.offset, :dimensionless)
+    end
+    add("constant", spec.constant, :linear)
+    return numbers
+end
+
 # Where the spec `a`, given to `record_json`, and the spec `b`, rebuilt from the record's provenance, first differ, as
-# the text of an error, or `nothing` when they agree.
-# The parameters, the mode names, the mode types, the number of cosines and the cosine vectors are compared first.
-# Every coefficient is then evaluated (at `_sample_point` of the parameters when there are any) and compared with the
-# relative tolerance `_RECORD_RTOL` of a scale that is the largest magnitude of the numbers compared together, in
-# either spec, but at least a floor: an entry of `E_C` or `E_L` against its matrix (no floor); an entry of
-# `flux_linear` against that vector, with the spec's largest energy as floor; an entry of `n_g`, an omega or a kappa
-# entry against its vector, with floor 1 (they are dimensionless); a cosine's energy against the two energies (no
-# floor); its offset (a phase) against the two offsets, with floor 1; and the constant against itself, with the
-# spec's largest energy as floor.
-# The spec's largest energy is the largest magnitude among `E_C`, `E_L` and the cosine energies of both specs.
-# A coefficient that cannot be evaluated at the sample point is an `ArgumentError` naming it.
+# the text of an error, or `nothing` when they agree. The parameters, the modes and the numbers of cosines must be the
+# same. The numbers of each field, with the coefficients taken at `_sample_point`, must agree to `_RECORD_RTOL` of the
+# field's largest magnitude in either spec, or of a floor if that is larger. The floor is 1 for a dimensionless field
+# and zero for energies. For `flux_linear` and the constant it is the largest energy of the two specs, since these are
+# often round-off against an exact zero.
 function _record_mismatch(a::Spec, b::Spec)::Union{Nothing,String}
     differ(field, x, y) = "$field: $x in the spec, $y in the spec rebuilt from circuit, frame, values and the zero " *
                           "tolerances"
@@ -454,106 +466,22 @@ function _record_mismatch(a::Spec, b::Spec)::Union{Nothing,String}
     for (field, x, y) in (("cosines", a.cosines, b.cosines), ("charge_cosines", a.charge_cosines, b.charge_cosines))
         length(x) == length(y) || return differ("the number of $field", length(x), length(y))
     end
-    # numbers `x` and `y` of the field `field`, indexed alike, within `_RECORD_RTOL` of their largest magnitude (at
-    # least `floor`)
-    within(field, x::Number, y::Number; floor=0.0) = within(field, fill(x), fill(y); floor)   # 0-dimensional
-    function within(field, x::AbstractArray, y::AbstractArray; floor=0.0)
-        scale = max(floor, maximum(abs, x; init=0.0), maximum(abs, y; init=0.0))
+    θ = _sample_point(a.parameters)
+    A, B = _record_numbers(a, θ, "spec"), _record_numbers(b, θ, "rebuilt spec")
+    largest(x) = maximum(abs, x; init=0.0)
+    energy = maximum(largest(x) for (_, x, kind) in [A; B] if kind === :energy; init=0.0)
+    for ((field, x, kind), (_, y, _)) in zip(A, B)
+        floor = kind === :dimensionless ? 1.0 : kind === :linear ? energy : 0.0
+        scale = max(floor, largest(x), largest(y))
         for i in CartesianIndices(x)
             (isequal(x[i], y[i]) || abs(x[i] - y[i]) <= _RECORD_RTOL * scale) && continue
             index = ndims(x) == 0 ? "" : "[$(join(Tuple(i), ", "))]"
             return differ(field * index, _shown(x[i]), _shown(y[i]))
         end
-        return nothing
     end
-    cosines = (("cosines", a.cosines, b.cosines, c -> c.omega, "omega"),
-               ("charge_cosines", a.charge_cosines, b.charge_cosines, c -> c.kappa, "kappa"))
-    for (field, x, y, vector, name) in cosines, k in eachindex(x)
-        m = within("$field[$k].$name", vector(x[k]), vector(y[k]); floor=1.0)
-        m === nothing || return m
-    end
-    # The coefficients at the sample point; `which` and `field` name a coefficient that cannot be evaluated there.
-    θ = _sample_point(a.parameters)
-    function at(which, field, c::Coefficient)
-        try
-            return c(θ)
-        catch err
-            err isa InterruptException && rethrow()
-            throw(ArgumentError("record_json: the check could not evaluate $field of the $which at its sample point " *
-                                "$θ ($(sprint(showerror, err))); check = false skips the check"))
-        end
-    end
-    function at(which, field, cs::AbstractArray{Coefficient})
-        return [at(which, "$field[$(join(Tuple(i), ", "))]", cs[i]) for i in CartesianIndices(cs)]
-    end
-    both(field, get) = (at("spec", field, get(a)), at("rebuilt spec", field, get(b)))
-    ec, el = both("E_C", s -> s.E_C), both("E_L", s -> s.E_L)
-    energies = [both("$field[$k].energy", s -> getfield(s, Symbol(field))[k].energy)
-                for (field, x, _...) in cosines for k in eachindex(x)]
-    energy = maximum(abs, Iterators.flatten((ec..., el..., Iterators.flatten(energies)...)); init=0.0)
-    for (field, (x, y), floor) in (("E_C", ec, 0.0), ("E_L", el, 0.0),
-                                   ("flux_linear", both("flux_linear", s -> s.flux_linear), energy),
-                                   ("n_g", both("n_g", s -> s.n_g), 1.0))
-        m = within(field, x, y; floor)
-        m === nothing || return m
-    end
-    for (field, x, _...) in cosines, k in eachindex(x)
-        m = within("$field[$k].energy", both("$field[$k].energy", s -> getfield(s, Symbol(field))[k].energy)...)
-        m === nothing || return m
-        m = within("$field[$k].offset", both("$field[$k].offset", s -> getfield(s, Symbol(field))[k].offset)...;
-                   floor=1.0)
-        m === nothing || return m
-    end
-    return within("constant", both("constant", s -> s.constant)...; floor=energy)
+    return nothing
 end
 
-"""
-    record_json(spec::Spec; circuit::Py, frame=nothing, values=nothing, metadata::NamedTuple=(;), zero_rtol=1e-12,
-                zero_atol=0.0, check::Bool=true) -> String
-
-The record of a run that solved `spec`, as JSON text.
-It is a kronfree-spec version 1 document whose spec fields are those of `spec` as [`spec_json`](@ref) writes them, so `parse_spec` of the text gives `spec` back coefficient for coefficient.
-It is also a circuit-quantization record that `circuit_quantization.load_record` rebuilds.
-Nothing in the spec fields is recomputed from `circuit`, `frame` or `values`.
-
-`circuit` is the circuit-quantization `Result` the run started from, and `frame` a square real matrix `S` (or `nothing`) taking it to the coordinates `φ = S φ′` of the spec, checked exactly as `Spec(res; frame)` checks it.
-The blocks `_circuit`, `_frame`, `_values` and `_generator` are those of `circuit_quantization.to_record` of `circuit` in the frame `frame`.
-The spec fields that `to_record` also writes are not kept.
-`values` gives the parameter values in the frame of `circuit`, exactly as `QuantizedCircuit(circuit; values)` takes them and checked by the same rules.
-It is a `NamedTuple`, or an `AbstractDict` keyed by `Symbol`s or strings, with a finite real number for every parameter of `Spec(circuit)`.
-In the new frame a compact mode's sector label `n_g{j}` is a fresh parameter (see `Spec(res; frame)`), so `_values` gives it `S_ccᵀ n_g`, the base sector offsets transformed as circuit-quantization's numeric frame change transforms them, and every other parameter its value in `values`.
-`zero_rtol` and `zero_atol` are the round-off zeroing tolerances `spec` was built with, recorded so that the run can be rebuilt.
-They are checked as `Spec(res)` checks them and need circuit-quantization 0.1.0 or later.
-`_generator.kronfree` holds this package's version and git commit (`null` when not available), and `metadata` is written under `_metadata` and must be JSON-serializable.
-The Julia-only key `_kronfree` records the frame of `circuit` itself, `frame`, the base-frame `values` in the circuit's parameter order, and `zero_rtol` and `zero_atol`, so that [`load_record`](@ref) gives back `circuit`, `frame`, `values` and the tolerances separately.
-
-With `check = true` (the default), the spec is rebuilt from the provenance before anything is returned and compared with `spec`.
-With `values` it is rebuilt by the loop route, `Spec(QuantizedCircuit(circuit; values, mode_names), frame; zero_rtol, zero_atol)` (without `frame` when `frame === nothing`).
-Without `values` it is `Spec(circuit; frame, mode_names, zero_rtol, zero_atol)`, read from the spec fields of `to_record`'s output, which are that spec's JSON.
-In both, `mode_names` are the names of `spec`'s modes.
-The two specs must have the same parameters, mode names and mode types, the same number of cosines, and the same cosine vectors and coefficients, the coefficients evaluated at a fixed sample point of the parameters when there are any.
-Numbers are compared with relative tolerance `1e-9` of a scale.
-The scale is the largest magnitude of the numbers compared together, in either spec, but at least a floor.
-The largest energy below means the largest magnitude among `E_C`, `E_L` and the cosine energies of both specs.
-
-- An entry of `E_C` or `E_L` is compared against the largest magnitude in its matrix, with no floor.
-- An entry of `flux_linear` is compared against that vector, with the largest energy as floor.
-- An entry of `n_g`, an omega or a kappa entry is compared against its vector, with floor 1, since they are dimensionless.
-- A cosine's energy is compared against the larger of the two energies, with no floor.
-- A cosine's offset, a phase, is compared against the larger offset, with floor 1.
-- The constant is compared with the largest energy as floor.
-
-So a spec zeroed with a different tolerance than the one recorded still passes when every entry zeroed by one and not the other is below `1e-9` of its scale, and a vector of round-off passes against exact zeros.
-A mismatch is an `ArgumentError` that names the first field that differs, with both values.
-The rebuilt spec takes the mode names of `spec`, so a spec built with `mode_names` passes, and the record's circuit-quantization fields carry the same names.
-The parameters of a spec built with `subs` that replaces some of them are a mismatch, and such specs need `check = false`.
-A coefficient that cannot be evaluated at the sample point (a square root of a negative number, say) is an `ArgumentError` that names it and says that `check = false` skips the check.
-`check = false` skips the comparison, for a spec edited by hand or a loop that writes many records.
-The provenance blocks are still written from `circuit`, `frame` and `values`.
-
-Whatever `check` is, the assembled document is validated by circuit-quantization's `load_spec` before it is returned, because `circuit_quantization.load_record`, and so [`load_record`](@ref), reads the spec fields with it.
-A spec that circuit-quantization cannot read (one with `charge_cosines`, for example) is an `ArgumentError` carrying circuit-quantization's message, and no record is returned or, by `save_record`, written.
-"""
 function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Nothing,AbstractMatrix{<:Real}}=nothing,
                                       values=nothing, metadata::NamedTuple=(;), zero_rtol::Real=_ZERO_RTOL,
                                       zero_atol::Real=_ZERO_ATOL, check::Bool=true)
@@ -573,10 +501,7 @@ function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Noth
     if values !== nothing
         qc = QuantizedCircuit(res; values, mode_names=names)
         subs = _framed_subs(framed, qc, frame)
-        if check
-            rebuilt = frame === nothing ? Spec(qc; zero_rtol, zero_atol) : Spec(qc, frame; zero_rtol, zero_atol)
-            _check_record(spec, rebuilt)
-        end
+        check && _check_record(spec, Spec(qc, frame; zero_rtol, zero_atol))
     end
     data = cq.to_record(framed; subs, mode_names=pynames, zero_rtol, zero_atol)
     # Without values, `to_record`'s spec fields are `to_spec(framed; mode_names, zero_rtol, zero_atol)`: the JSON of
@@ -613,13 +538,8 @@ function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Noth
     text = pyconvert(String, json.dumps(doc; indent=2, ensure_ascii=false, allow_nan=false))
     # `circuit_quantization.load_record` reads the spec fields with `load_spec` before anything else, so a document it
     # rejects is a record that `load_record` cannot read.
-    try
-        cq.load_spec(text)
-    catch err
-        err isa PythonCall.PyException && pyisinstance(err.v, pybuiltins.ValueError) || rethrow()
-        throw(ArgumentError("record_json: circuit-quantization cannot read the spec of the record, so the record was " *
-                            "not written: " * pyconvert(String, pystr(err.v))))
-    end
+    _value_error(() -> cq.load_spec(text), m -> "record_json: circuit-quantization cannot read the spec of the record, " *
+                                                "so the record was not written: $m")
     return text
 end
 
@@ -631,13 +551,6 @@ function _check_record(spec::Spec, rebuilt::Spec)
     return nothing
 end
 
-"""
-    save_record(path::AbstractString, spec::Spec; circuit::Py, frame=nothing, values=nothing,
-                metadata::NamedTuple=(;), zero_rtol=1e-12, zero_atol=0.0, check::Bool=true) -> path
-
-Write [`record_json`](@ref) of `spec`, with the same keywords, to `path`, followed by a newline, and return `path`, as [`save_spec`](@ref) does for a spec.
-[`load_record`](@ref) reads the file back.
-"""
 function KronFreeCircuits.save_record(path::AbstractString, spec::Spec; circuit::Py, kwargs...)
     write(path, KronFreeCircuits.record_json(spec; circuit, kwargs...), "\n")
     return path
@@ -652,20 +565,6 @@ end
 
 _record_error(what) = throw(ArgumentError("load_record: malformed _kronfree block: $what"))
 
-"""
-    load_record(source::AbstractString) -> (; result::Py, spec::Spec, frame, values, zero_rtol, zero_atol)
-
-Read a record written by [`save_record`](@ref) or [`record_json`](@ref), from JSON text or from a file.
-`source` is JSON text when its first non-blank character is `{`, and otherwise the path of a file (write a path that begins with `{` as `./{...`).
-A missing file is an `ArgumentError`.
-`spec` is `parse_spec` of the document, the spec the run solved, as it was given to `record_json`.
-`result` is the symbolic circuit-quantization `Result` that was passed as `circuit`, rebuilt in its own frame (with its own residual frame change, if it had one) by `circuit_quantization.load_record`.
-`frame` is the `frame` that was passed (a `Matrix{Float64}`, or `nothing`), so `Spec(result; frame, zero_rtol, zero_atol)` is the symbolic spec of the run.
-`values` is the `NamedTuple` of `Float64` parameter values that was passed, in the frame of `result` and in the circuit's parameter order, or `nothing`.
-So `Spec(QuantizedCircuit(result; values), frame; zero_rtol, zero_atol)` rebuilds the spec of the run, which the check of `record_json` compared with `spec` unless the record was written with `check = false`.
-`zero_rtol` and `zero_atol` are the round-off zeroing tolerances of the run, as `Float64`.
-Nothing in the document is evaluated. Numbers are read as JSON numbers and expressions by circuit-quantization's parser.
-"""
 function KronFreeCircuits.load_record(source::AbstractString)
     text = _record_text(source)
     spec = parse_spec(text)

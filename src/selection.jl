@@ -1,5 +1,5 @@
-# The data a node stores and a selection rule inspects: real for a real node (and a real-character port of it), complex
-# otherwise (spec Section 20f, "Outputs").
+# The data a node stores and a selection rule inspects, real for a real node (and a real-character port of it) and
+# complex otherwise.
 const NodeMatrix = Union{Matrix{Float64},Matrix{ComplexF64}}
 
 # `A` as a `NodeMatrix`: `Matrix{Float64}` for a real element type, else `Matrix{ComplexF64}` (no copy when it already is one).

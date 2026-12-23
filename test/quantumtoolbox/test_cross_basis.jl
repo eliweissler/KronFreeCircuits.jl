@@ -355,8 +355,8 @@ end
 end
 
 # A complex coefficient on a real port. The dressed lab frame keeps the term real, so it refuses the coefficient with
-# a message that names the drive, and takes a complex value with zero imaginary part. The other three combinations take
-# it and agree with a dense solve.
+# a message that names the drive, as it refuses a value that is no number, and takes a complex value with zero imaginary
+# part. The other three combinations take it and agree with a dense solve.
 @testset "complex coefficient on a real port" begin
     sys = _XB_S12; node = sys.root.node; V = eigenvectors(sys); T = 0.15; tl = [0.0, T]
     fc = (p, t) -> 0.1 * cis(28.0t); f0 = (p, t) -> complex(0.1 * cos(28.0t))
@@ -364,6 +364,8 @@ end
     H, _ = drive_hamiltonian(sys, dr)
     m = errmsg(() -> sesolve(H, to_dressed(sys, _xb_k(ψ0)), tl; _XB_KW...))
     @test m isa String && occursin("drive 2", m) && occursin("phi_2", m) && occursin("frame=:interaction", m)
+    m = errmsg(() -> first(drive_hamiltonian(sys, [_n(2) => (p, t) -> missing]))(nothing, 0.0))     # not a number
+    @test m isa String && occursin("drive 1", m) && occursin("returned missing", m)
     s0 = sesolve(first(drive_hamiltonian(sys, [_n(2) => f0])), to_dressed(sys, _xb_k(ψ0)), tl; _XB_KW...).states[end]
     sr = sesolve(first(drive_hamiltonian(sys, [_n(2) => (p, t) -> 0.1 * cos(28.0t)])), to_dressed(sys, _xb_k(ψ0)), tl;
                  _XB_KW...).states[end]

@@ -24,11 +24,11 @@ Second derivatives are not differentiated through. A loss that needs them calls 
 """
 function spectrum(root::Node, spec::Spec, θ::NamedTuple; ports::AbstractVector=Tuple{Symbol,Port}[],
                   derivative_options::NamedTuple=(;))
-    _check_spectrum_options(ports, derivative_options)
-    return _spectrum_output(materialize(root, spec, θ), ports)
+    return last(_spectrum_solve(root, spec, θ, ports, derivative_options))
 end
 
-function _check_spectrum_options(ports::AbstractVector, derivative_options::NamedTuple)
+# Checks the options, solves the tree, and returns the system with the output of `spectrum`.
+function _spectrum_solve(root::Node, spec::Spec, θ::NamedTuple, ports::AbstractVector, derivative_options::NamedTuple)
     for p in ports
         p isa Tuple{Symbol,Port} ||
             throw(ArgumentError("`ports` must hold (mode, port) pairs such as (:phi_1, nport()), got $(repr(p))"))
@@ -38,29 +38,15 @@ function _check_spectrum_options(ports::AbstractVector, derivative_options::Name
             throw(ArgumentError("`derivative_options` may not set `$k`: the rules of `spectrum` differentiate along " *
                                 "the parameters of θ to first order"))
     end
-    return nothing
-end
-
-# The output of `spectrum` for the materialized `sys`: copies of the root's kept energies and of its ports `ports`.
-function _spectrum_output(sys::System, ports::AbstractVector)
+    sys = materialize(root, spec, θ)
     P = isempty(ports) ? Matrix{Float64}[] : [copy(port(sys, p...)) for p in ports]
-    return (; energies=copy(energies(sys)), ports=P)
-end
-
-# The keys of `sys.θ` that some term or the constant depends on, in the order of `sys.θ`.
-function _spectrum_parameters(sys::System)
-    deps = Set{Symbol}(sys.constant.deps)
-    for t in sys.terms
-        union!(deps, t.coeff.deps)
-    end
-    return Symbol[x for x in keys(sys.θ) if x in deps]
+    return sys, (; energies=copy(energies(sys)), ports=P)
 end
 
 # The first derivatives of `spectrum`'s output, `x => (; energies, ports)` for each key `x` of `sys.θ` that some term
 # or the constant depends on (keys absent from the result have zero derivatives), from one call of `derivatives`.
 function _spectrum_derivatives(sys::System, ports::AbstractVector, derivative_options::NamedTuple)
-    _check_spectrum_options(ports, derivative_options)
-    wrt = _spectrum_parameters(sys)
+    wrt = Symbol[x for x in keys(sys.θ) if x in sys.constant.deps || any(t -> x in t.coeff.deps, sys.terms)]
     out = Dict{Symbol,Any}()
     if isempty(wrt)          # nothing to differentiate; a tree the pass refuses is refused all the same
         _check_differentiable(sys; given_independent=get(derivative_options, :given_independent, false))

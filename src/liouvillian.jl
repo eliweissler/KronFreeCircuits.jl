@@ -1,6 +1,8 @@
 # Elementwise passes of the dressed master equation (`drive_liouvillian`, QuantumToolbox extension), as
 # KernelAbstractions kernels on `get_backend(ρ)`, so the host and the device share one source. The products between
-# them stay BLAS/cuBLAS. Conventions of the extension: n states, Ω in rad/ns, ph = e^{iΩt}, ρ_I = D ρ D† with D = diag ph.
+# them stay BLAS/cuBLAS. No launch is followed by a synchronization, since a host kernel returns when it is done and
+# device kernels on one stream stay in order with each other and with cuBLAS. Conventions of the extension: n states,
+# Ω in rad/ns, ph = e^{iΩt}, ρ_I = D ρ D† with D = diag ph.
 
 # ph = e^{iΩt} (interaction only) and pop = Re diag ρ, in one launch.
 @kernel function _density_prep_kernel!(ph, pop, @Const(ρ), @Const(Ω), t, interaction::Bool)
@@ -11,13 +13,8 @@
     end
 end
 
-# Device kernels on one stream need no synchronization between them (no host reads); the host backend waits.
-_density_sync(backend) = backend isa KernelAbstractions.CPU && KernelAbstractions.synchronize(backend)
-
 function _density_prep!(ph, pop, ρ, Ω, t, interaction::Bool)
-    backend = get_backend(pop)
-    _density_prep_kernel!(backend)(ph, pop, ρ, Ω, Float64(t), interaction; ndrange=length(pop))
-    _density_sync(backend)
+    _density_prep_kernel!(get_backend(pop))(ph, pop, ρ, Ω, Float64(t), interaction; ndrange=length(pop))
     return pop
 end
 
@@ -37,9 +34,7 @@ end
 
 function _density_pack!(xr, ρr, ρ, ph, interaction::Bool, keep::Bool)
     n = size(ρ, 1)
-    backend = get_backend(xr)
-    _density_pack_kernel!(backend)(xr, ρr, ρ, ph, interaction, keep, n; ndrange=(n, n))
-    _density_sync(backend)
+    _density_pack_kernel!(get_backend(xr))(xr, ρr, ρ, ph, interaction, keep, n; ndrange=(n, n))
     return xr
 end
 
@@ -80,21 +75,14 @@ end
 
 function _density_rhs!(W, ρ, yr, Yc, damp, ph, Ω, gain, interaction::Bool, hasc::Bool, α, β)
     n = size(ρ, 1)
-    backend = get_backend(W)
-    _density_rhs_kernel!(backend)(W, ρ, yr, Yc, damp, ph, Ω, gain, interaction, hasc, ComplexF64(α), ComplexF64(β), n;
-                                  ndrange=(n, n))
-    _density_sync(backend)
+    _density_rhs_kernel!(get_backend(W))(W, ρ, yr, Yc, damp, ph, Ω, gain, interaction, hasc, ComplexF64(α),
+                                         ComplexF64(β), n; ndrange=(n, n))
     return W
 end
 
 # ---- the bare master equation (`drive_liouvillian(...; basis=:bare)`): N product states, Ω the subsystem frame,
 # ph = e^{iΩt}. The operators act on the lab-frame density ρr, and the generator is accumulated as Z with
 # dρr/dt = Z + Z† (Z = −i H ρr for the commutator, with ρ Hermitian).
-
-@kernel function _phase_kernel!(ph, @Const(Ω), t)
-    i = @index(Global, Linear)
-    @inbounds ph[i] = cis(Ω[i] * t)
-end
 
 # ρr = D† ρh D (interaction) or ρh (lab), ρh = (ρ + ρ†)/2 the Hermitian part of ρ, and with `pack` also
 # xr = [Re ρr | Im ρr] for the real operators. ρr is Hermitian to the bit, so an anti-Hermitian part of ρ (from the
@@ -126,10 +114,8 @@ end
 
 function _bare_density_in!(ph, ρr, xr, ρ, Ω, t, interaction::Bool, pack::Bool)
     n = size(ρ, 1)
-    backend = get_backend(ρr)
-    interaction && _phase_kernel!(backend)(ph, Ω, Float64(t); ndrange=n)
-    _bare_in_kernel!(backend)(ρr, xr, ρ, ph, interaction, pack, n; ndrange=(n, n))
-    _density_sync(backend)
+    interaction && (ph .= cis.(Ω .* Float64(t)))
+    _bare_in_kernel!(get_backend(ρr))(ρr, xr, ρ, ph, interaction, pack, n; ndrange=(n, n))
     return ρr
 end
 
@@ -144,9 +130,7 @@ end
 
 function _bare_accumulate!(Z, yr, yc, c, packed::Bool, overwrite::Bool)
     n = size(Z, 1)
-    backend = get_backend(Z)
-    _bare_acc_kernel!(backend)(Z, yr, yc, ComplexF64(c), packed, overwrite, n; ndrange=(n, n))
-    _density_sync(backend)
+    _bare_acc_kernel!(get_backend(Z))(Z, yr, yc, ComplexF64(c), packed, overwrite, n; ndrange=(n, n))
     return Z
 end
 
@@ -169,18 +153,14 @@ end
 
 function _bare_adjoint!(xc, xr, yr, yc, packed::Bool, sub::Bool)
     n = packed ? size(yr, 1) : size(yc, 1)
-    backend = get_backend(packed ? yr : yc)
-    _bare_adj_kernel!(backend)(xc, xr, yr, yc, packed, sub, n; ndrange=(n, n))
-    _density_sync(backend)
+    _bare_adj_kernel!(get_backend(packed ? yr : yc))(xc, xr, yr, yc, packed, sub, n; ndrange=(n, n))
     return packed ? xr : xc
 end
 
 # W = α T + β W with T = Z + Z† (lab) or D (Z + Z†) D† + i (Ω_i − Ω_j) ρh (interaction, ρh the Hermitian part of
-# ρ = ρ_I). β == 0 does not read W. T is formed in Hermitian pairs, bitwise. The work item with i ≤ j forms T[i, j] and
-# writes conj(T[i, j]) as T[j, i], and the diagonal is real (in the interaction frame it is that of Z + Z†, the phases
-# cancel). So with a real α the solver's state stays Hermitian to the bit in both frames. W may be ρ itself (w === v).
-# The item reads ρ and W at (i, j) and (j, i) before it writes them, and no other item touches either entry. ρ is not
-# marked @Const, since it may alias W.
+# ρ = ρ_I). β == 0 does not read W. The item i ≤ j forms T[i, j] and writes its conjugate as T[j, i], with a real
+# diagonal, so for a real α the solver's state stays Hermitian to the bit. W may be ρ itself, since each item reads its
+# entries before it writes them, and so ρ is not marked @Const.
 @kernel function _bare_out_kernel!(W, @Const(Z), ρ, @Const(ph), @Const(Ω), interaction::Bool, α, β)
     i, j = @index(Global, NTuple)
     @inbounds if i <= j
@@ -205,9 +185,7 @@ end
 
 function _bare_density_out!(W, Z, ρ, ph, Ω, interaction::Bool, α, β)
     n = size(Z, 1)
-    backend = get_backend(W)
-    _bare_out_kernel!(backend)(W, Z, ρ, ph, Ω, interaction, ComplexF64(α), ComplexF64(β); ndrange=(n, n))
-    _density_sync(backend)
+    _bare_out_kernel!(get_backend(W))(W, Z, ρ, ph, Ω, interaction, ComplexF64(α), ComplexF64(β); ndrange=(n, n))
     return W
 end
 
@@ -244,8 +222,6 @@ end
 
 function _bare_tables!(Z, ρr, idx, dims, st, doff, roff, dtab, rtab)
     n = size(Z, 1)
-    backend = get_backend(Z)
-    _bare_table_kernel!(backend)(Z, ρr, idx, dims, st, doff, roff, dtab, rtab, length(dims); ndrange=(n, n))
-    _density_sync(backend)
+    _bare_table_kernel!(get_backend(Z))(Z, ρr, idx, dims, st, doff, roff, dtab, rtab, length(dims); ndrange=(n, n))
     return Z
 end

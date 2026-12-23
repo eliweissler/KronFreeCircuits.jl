@@ -7,22 +7,25 @@ _peak_amps(mn::MaterializedNode) = Any[c isa MaterializedNode ? c.peak_amplitude
 
 """
     _peak_map(mn, X, amps) -> Matrix
+    _peak_map(dims, peak, X, amps) -> Matrix
 
 The node's peak functionals applied to the columns of `X` (on the node's product basis), that is
 `out[p, j] = Σ X[(i₁,…,iₙ), j] · amps[1][c₁(p), i₁] ⋯ amps[n][cₙ(p), iₙ]`, with `(c₁(p), …)` the product-basis index
 `mn.peak_component[p]` of kept state `p`'s peak. `amps[a] === nothing` is the identity on axis `a`.
-With `X = mn.vectors` and `amps = _peak_amps(mn)` it is the stored `mn.peak_amplitudes`.
+With `X = mn.vectors` and `amps = _peak_amps(mn)` it is the stored `mn.peak_amplitudes`. The second form takes the
+node's `dims` and `peak_component` themselves, with which `materialize` forms those.
 """
-function _peak_map(mn::MaterializedNode, X::AbstractMatrix, amps::Vector{Any})
-    length(amps) == length(mn.dims) ||
-        throw(ArgumentError("$(length(amps)) amplitude matrices for a node with $(length(mn.dims)) axes"))
-    all(isnothing, amps) && return X[mn.peak_component, :]
+_peak_map(mn::MaterializedNode, X::AbstractMatrix, amps::AbstractVector) = _peak_map(mn.dims, mn.peak_component, X, amps)
+function _peak_map(dims::Vector{Int}, peak::Vector{Int}, X::AbstractMatrix, amps::AbstractVector)
+    length(amps) == length(dims) ||
+        throw(ArgumentError("$(length(amps)) amplitude matrices for a node with $(length(dims)) axes"))
+    all(isnothing, amps) && return X[peak, :]
     S = promote_type(eltype(X), (eltype(A) for A in amps if A !== nothing)...)
-    out = Matrix{S}(undef, length(mn.peak_component), size(X, 2))
-    cis = CartesianIndices(Tuple(mn.dims))
-    for (p, comp) in enumerate(mn.peak_component)
+    out = Matrix{S}(undef, length(peak), size(X, 2))
+    cis = CartesianIndices(Tuple(dims))
+    for (p, comp) in enumerate(peak)
         ci = cis[comp]
-        rows = [A === nothing ? _unit(mn.dims[a], ci[a]) : view(A, ci[a], :) for (a, A) in enumerate(amps)]
+        rows = [A === nothing ? _unit(dims[a], ci[a]) : view(A, ci[a], :) for (a, A) in enumerate(amps)]
         out[p, :] = _contract_rows(X, rows)
     end
     return out
@@ -51,9 +54,6 @@ function _port_derivatives(mn::MaterializedNode, V1::AbstractMatrix, dx::Vector{
     joint = Dict{_FactorKey,NodeMatrix}(K => derivative(K) for K in keys(mn.joint_ports))
     return ports, joint
 end
-
-# The columns of `R` that are not finite.
-_nonfinite_columns(R::AbstractMatrix) = Int[j for j in axes(R, 2) if !all(isfinite, view(R, :, j))]
 
 # Whether a child's derivative data holds a value that is not finite.
 _undefined(d) = d isa NodeDerivative &&
@@ -84,7 +84,7 @@ Energies by Hellmann–Feynman, `∂E_j = Re⟨ψ_j|H1|ψ_j⟩`.
 States by `∂ψ_j = w_j + i a_j ψ_j`, with `w_j = Σ_{l≠j} ψ_l ⟨ψ_l|H1|ψ_j⟩ / (E_j − E_l)` and the gauge `a_j` that keeps
 the peak amplitude `ℓ_j · ψ_j` real (zero on a real node).
 A kept state degenerate with a state it couples to has `NaN` derivatives, with one warning per call.
-A column of `H1 V` that is not finite (a child's derivative is undefined, design P5) is kept out of the resolvent, the
+A column of `H1 V` that is not finite (a child's derivative is undefined) is kept out of the resolvent, the
 selection-boundary test and the block search, and every output of that state is `NaN` (its gauge too, on a real node),
 with one warning per call naming the children whose derivatives are undefined.
 The result's `children` is `dx` itself.
@@ -97,7 +97,7 @@ function _node_first_order(mn::MaterializedNode{T}, H1::KronFreeOperator, res::R
     E = mn.energies
     n = length(E)
     R = Array(H1 * adapt(H1.on, V))
-    inherited = _nonfinite_columns(R)          # a child's derivative is undefined (design P5): NaN here too
+    inherited = _nonfinite_columns(R)          # a child's derivative is undefined, so NaN here too
     R[:, inherited] .= 0                        # kept out of the resolvent, of the boundary test and of the blocks
     dE = Float64[real(dot(view(V, :, j), view(R, :, j))) for j in 1:n]
     W, clashes = _apply_resolvent(res, R, E, [[j] for j in 1:n])
@@ -202,7 +202,7 @@ The result's `gauge` is `b`, its `children` is `dxλ` itself.
 A kept state degenerate with a state its right-hand side couples to, or already `NaN` at first order, has `NaN`
 derivatives, with one warning per call.
 When a child's first- or second-order data is undefined, the columns of the right-hand side that are not finite and the
-node's own first-order `NaN` states are inherited from it (design P5). They are kept out of the resolvent, are `NaN`
+node's own first-order `NaN` states are inherited from it. They are kept out of the resolvent, are `NaN`
 (gauge included), and are reported by one warning naming those children, not as degeneracies of this node.
 With `boundary = (; records, key)` the clashes of kept states with unkept computed states at second order are recorded
 by `_selection_boundary!` (its clash records only) under the pass's key `key`, `_pairkey(x, λ)`, and pushed to `records`.
@@ -223,7 +223,7 @@ function _node_second_order(mn::MaterializedNode{T}, Hx::KronFreeOperator, Hλ::
     undefined(d::NodeDerivative, j) = isnan(d.energies[j]) || any(isnan, view(d.vectors, :, j))
     first_bad = [j for j in 1:n if undefined(dX, j) || undefined(dΛ, j)]
     # A child's undefined derivative (at first or second order) makes columns of the right-hand side not finite, and
-    # the node's own first-order NaNs then came from it too (design P5): those columns are inherited, not degenerate.
+    # the node's own first-order NaNs then came from it too, so those columns are inherited, not degenerate.
     nonfinite = setdiff(_nonfinite_columns(RHS), first_bad)     # the own first-order NaN columns are NaN here too
     child_undefined = !isempty(_undefined_children(mn, dx, dλ, dxλ))
     inherited = child_undefined ? sort!(union(nonfinite, first_bad)) : nonfinite
@@ -320,6 +320,7 @@ end
 # The pass through the whole tree, and the API.
 
 _pairkey(x::Symbol, λ::Symbol) = x <= λ ? (x, λ) : (λ, x)
+_name_list(names) = join(":" .* string.(names), ", ")                              # for messages
 
 """
     Derivatives
@@ -339,9 +340,9 @@ computed pairs), with `coupling` `NaN` when it was not computed. `parameter` is 
 or the pair `_pairkey(x, λ)` of a second-order pass, which records only clashes (an exact degeneracy with a coupling).
 `linear_solves` holds one record `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)` per
 linear solve on the complement of a node's computed states. `residual` is the largest true residual, relative to the
-column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` counts the columns converged
-from the start (no solve), `at_floor` the columns that stopped at the round-off floor, and `floor_residual` is their
-largest true residual relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
+column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` lists the columns converged
+from the start (no solve), `at_floor` lists the columns that stopped at the round-off floor, and `floor_residual` is the
+largest true residual of the latter relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
 """
 struct Derivatives
     sys::System
@@ -355,32 +356,14 @@ struct Derivatives
     linear_solves::Vector{Any}
 end
 
-# derivatives, notes for developers.
-# - Each node's ∂H/∂x has three contributions, the derivatives of the coefficients of the terms routed to it (and of
-#   the constant at the root), its children's port and joint-port derivatives, and its children's energy derivatives.
-#   At second order ∂²H/∂x∂λ has the same three by the product rule. The element types are those materialize stores.
-# - Cost. One first-order pass per parameter and, with order = 2, one second-order pass per parameter and per mixed
-#   pair (n(n − 1)/2 of them for `mixed = :all`), each about one resolvent application (a linear solve at an iterative
-#   node) per kept state per node it visits. A second-order pass rebuilds ∂H/∂x, ∂H/∂λ and ∂²H/∂x∂λ at each node.
-#   Only the first-order data and each node's resolvent are kept between passes, and every parameter's first-order
-#   data stays in the result, so memory grows with the number of parameters. A block's second-order pieces cost two
-#   resolvent applications per pass, on as many columns as the block has states.
-# - Selection boundary. Without a `scale` entry for the parameter, a kept state is close to an unkept one when their
-#   detuning is at most 1e-6 times their distance from the node's lowest computed energy. A second-order pass records
-#   only clashes (an exact degeneracy with a coupling), with the pair _pairkey(x, λ) as its `parameter`.
-# - NaN (design P5). A child whose derivative is NaN makes its ancestors' states that involve it NaN, with one warning
-#   per node and pass naming the child, and no error, degeneracy warning or block there. The child's own block stays.
-# - Linear solve. The part of each state derivative orthogonal to the node's computed states solves
-#   (E_j − H) w_j = (∂H/∂x) ψ_j on their complement by a Jacobi-preconditioned conjugate gradient (LinearSolve's
-#   KrylovJL_CG) on groups of about 20 columns with neighbouring energies, to lintol times ‖Q (∂H/∂x) ψ_j‖. For a
-#   parameter internal to a weakly coupled child that target can lie below round-off. Such a column stops at the floor,
-#   when its true residual has stopped decreasing and is at most 1000 eps ‖(∂H/∂x) ψ_j‖, and a column already below
-#   that cap is converged from the start. The floor error exceeds 1e-6 of ‖∂ψ_j‖ when
-#   ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with a grid leaf's point count.
-# - An augmented child's stored states are the whole spectrum of its projected problem, so its resolvent is the sum over
-#   them, with no linear solve, no re-diagonalization and no selection boundary. Its ∂H/∂x is the derivative of its
-#   stored bare terms (not the terms the tree routes to it) and, when its children are nodes, their port and energy
-#   derivatives from the ordinary pass. Its gauge is its own phase rule, and the basis coefficients do not move.
+# Cost of `derivatives`. There is one first-order pass per parameter and, with `order = 2`, one second-order pass per
+# parameter and per mixed pair. Each pass applies the resolvent once per kept state at every node it visits, and at an
+# iterative node that is a linear solve. Every parameter's data stays in the result, so memory grows with the number of
+# parameters. A near-degenerate block adds two resolvent applications per second-order pass, on one column per state of
+# the block.
+# Accuracy of the linear solve (`_complement_solve`). A column that stops at the round-off floor has an error above 1e-6 of
+# ‖∂ψ_j‖ when ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with the number of points of
+# a grid leaf.
 """
     derivatives(sys::System; wrt, order=1, mixed=(), scale=(;), r=0.1, degenerate_tol=1e-9, lintol=1e-10,
                 linmaxiter=5000, given_independent=false) -> Derivatives
@@ -436,7 +419,7 @@ function derivatives(sys::System; wrt, order::Int=1, mixed=(), scale::NamedTuple
     isempty(mixed_pairs) || order == 2 ||
         throw(ArgumentError("`mixed` pairs are second derivatives and need order = 2, got order = $order"))
     for (k, v) in pairs(scale)
-        k in params || throw(ArgumentError("`scale` has an entry for :$k, which is not in `wrt` ($(join(":" .* string.(params), ", ")))"))
+        k in params || throw(ArgumentError("`scale` has an entry for :$k, which is not in `wrt` ($(_name_list(params)))"))
         v isa Real && isfinite(v) && v > 0 ||
             throw(ArgumentError("`scale` for :$k must be a positive finite number, got $v"))
     end
@@ -482,7 +465,7 @@ function _check_mixed(mixed, params::Vector{Symbol})
                                        "along one parameter alone is computed for every parameter of `wrt`"))
         for s in (x, λ)
             s in params || throw(ArgumentError("the mixed pair $(repr(p)) names :$s, which is not in `wrt` " *
-                                               "($(join(":" .* string.(params), ", ")))"))
+                                               "($(_name_list(params)))"))
         end
         key = _pairkey(x, λ)
         key in out || push!(out, key)
@@ -498,7 +481,7 @@ function _check_wrt(wrt, θ::NamedTuple)
     for x in names
         x isa Symbol || throw(ArgumentError("`wrt` must hold parameter names (Symbols), got $(repr(x))"))
         x in keys(θ) || throw(ArgumentError("`wrt` names :$x, which is not a parameter of the system; its parameters " *
-                                            "are $(join(":" .* string.(keys(θ)), ", "))"))
+                                            "are $(_name_list(keys(θ)))"))
     end
     return unique(Symbol[x for x in names])
 end
@@ -513,7 +496,7 @@ function _check_used(sys::System, routed, params::Vector{Symbol})
         used && continue
         sys.spec !== nothing && !(x in sys.spec.parameters) &&
             throw(ArgumentError("`wrt` names :$x, which nothing in this system depends on and which its spec does not " *
-                                "declare; the spec's parameters are $(join(":" .* string.(sys.spec.parameters), ", "))"))
+                                "declare; the spec's parameters are $(_name_list(sys.spec.parameters))"))
         @warn "nothing in this system depends on :$x; its derivatives are zero"
     end
     return nothing
@@ -522,9 +505,7 @@ end
 # The tree may hold no node the pass cannot differentiate: a node whose phases followed a previous solution, or a
 # `GivenSystem` child unless `given_independent` declares it independent of the parameters.
 function _check_differentiable(sys::System; given_independent::Bool)
-    stack = MaterializedNode[sys.root]
-    while !isempty(stack)
-        mn = pop!(stack)
+    for mn in _all_nodes(sys.root)
         if mn.node isa GivenSystem
             given_independent && continue
             throw(ArgumentError("the tree has the child GivenSystem :$(mn.node.mode), whose energies and operators are " *
@@ -534,7 +515,6 @@ function _check_differentiable(sys::System; given_independent::Bool)
         mn.retained.followed &&
             throw(ArgumentError("the phases of the node on modes $(modes(mn.node)) followed a previous solution, " *
                                 "which cannot be differentiated; re-materialize at this point without `previous`"))
-        append!(stack, reverse!([c for c in mn.children if c isa MaterializedNode]))       # axis order
     end
     return nothing
 end
@@ -547,14 +527,7 @@ function _derivative_terms(sys::System)
     routed = route(sys.root.node, sys.terms)
     for a in sys.augmented
         below = [routed[n] for n in _all_nodes(a.node) if n !== a.node]
-        for t in Iterators.flatten((a.terms, below...)), p in t.coeff.deps
-            haskey(a.θ, p) && haskey(sys.θ, p) && a.θ[p] == sys.θ[p] && continue
-            built = haskey(a.θ, p) ? repr(a.θ[p]) : "(absent)"
-            now = haskey(sys.θ, p) ? repr(sys.θ[p]) : "(absent)"
-            throw(ArgumentError("the augmented child on modes $(modes(a.node)) was built at $p = $built, but the system " *
-                                "has $p = $now, and a term inside the augmented child depends on $p; rebuild the " *
-                                "augmented child (and its bare solve) at the system's θ"))
-        end
+        _check_augmented_θ(a, sys.θ, Iterators.flatten((a.terms, below...)))
         routed[a.node] = a.terms
     end
     return routed
@@ -659,10 +632,37 @@ function _node_derivative(root_data, sys::System, node::Node)
     throw(ArgumentError("the node on modes $(modes(node)) is not part of this system's tree"))
 end
 
-function _first_data(d::Derivatives, x::Symbol)
+# The root's derivative data along `x`, or along the pair `(x, λ)`.
+function _root_data(d::Derivatives, x::Symbol)
     haskey(d.first, x) ||
-        throw(ArgumentError("no first derivative along :$x was computed; available: $(join(":" .* string.(d.wrt), ", "))"))
+        throw(ArgumentError("no first derivative along :$x was computed; available: $(_name_list(d.wrt))"))
     return d.first[x]
+end
+function _root_data(d::Derivatives, x::Symbol, λ::Symbol)
+    key = _pairkey(x, λ)
+    haskey(d.second, key) && return d.second[key]
+    computed = isempty(d.second) ? "none (order = $(d.order))" :
+               join(("(:$a, :$b)" for (a, b) in sort!(collect(keys(d.second)))), ", ")
+    throw(ArgumentError("no second derivative along (:$x, :$λ) was computed; computed pairs: $computed"))
+end
+
+# `quantity` of the derivative data of `node`, found in the root's `data`. A node that does not depend on the parameters has
+# no such data and gives zeros shaped like the `quantity` of its `MaterializedNode`, whose fields have the same names.
+function _read_derivative(quantity, d::Derivatives, data, node::Node)
+    nd = _node_derivative(data, d.sys, node)
+    return nd === nothing ? zero(quantity(materialized(d.sys, node))) : quantity(nd)
+end
+_read_energies(d, data, node) = _read_derivative(x -> x.energies, d, data, node)
+_read_vectors(d, data, node) = _read_derivative(x -> x.vectors, d, data, node)
+function _read_port(d, data, mode::Symbol, p::Port, node)
+    port(d.sys, mode, p, node)                                       # an error when the node did not form this port
+    return _read_derivative(x -> x.ports[(mode, p)], d, data, node)
+end
+function _read_port(d, data, key::AbstractVector{Tuple{Symbol,Port}}, node)
+    length(key) == 1 && return _read_port(d, data, only(key)..., node)
+    port(d.sys, key, node)
+    K = _sortkey!(collect(Tuple{Symbol,Port}, key))
+    return _read_derivative(x -> x.joint_ports[K], d, data, node)
 end
 
 """
@@ -673,46 +673,29 @@ root's include the derivative of the constant, a child's do not.
 They are derivatives of the calculation as performed, with the selection, bases, solvers, arithmetic and peak indices
 held fixed (see [`derivatives`](@ref)).
 """
-function energies(d::Derivatives, x::Symbol, node::Node=d.sys.root.node)
-    nd = _node_derivative(_first_data(d, x), d.sys, node)
-    return nd === nothing ? zeros(length(materialized(d.sys, node).energies)) : nd.energies
-end
+energies(d::Derivatives, x::Symbol, node::Node=d.sys.root.node) = _read_energies(d, _root_data(d, x), node)
 
 """
     eigenvectors(d::Derivatives, x, node=root) -> Matrix
 
 The first derivatives along `x` of the kept eigenvectors of `node` in its product basis, one column per kept state, in
-the element type of the stored vectors, with the selection, bases, solvers, arithmetic and peak indices held fixed
-(see [`derivatives`](@ref)). On a complex node they include the term that keeps the phase convention.
+the element type of the stored vectors. On a complex node they include the term that keeps the phase convention.
+[`derivatives`](@ref) says what is held fixed.
 """
-function eigenvectors(d::Derivatives, x::Symbol, node::Node=d.sys.root.node)
-    nd = _node_derivative(_first_data(d, x), d.sys, node)
-    return nd === nothing ? zero(materialized(d.sys, node).vectors) : nd.vectors
-end
+eigenvectors(d::Derivatives, x::Symbol, node::Node=d.sys.root.node) = _read_vectors(d, _root_data(d, x), node)
 
 """
     port(d::Derivatives, x, mode, p, node=root) -> Matrix
     port(d::Derivatives, x, key::AbstractVector{Tuple{Symbol,Port}}, node=root) -> Matrix
 
 The first derivative along `x` of the port `p` of `mode`, or of the joint port of the factors `key`, in the kept
-eigenbasis of `node`, in the element type of the stored port, with the selection, bases, solvers, arithmetic and peak
-indices held fixed (see [`derivatives`](@ref)).
+eigenbasis of `node`, in the element type of the stored port. [`derivatives`](@ref) says what is held fixed.
 A port or joint port the node did not form is an `ArgumentError`, as for [`port`](@ref) of a `System`.
 """
-function port(d::Derivatives, x::Symbol, mode::Symbol, p::Port, node::Node=d.sys.root.node)
-    data = _first_data(d, x)
-    P = port(d.sys, mode, p, node)
-    nd = _node_derivative(data, d.sys, node)
-    return nd === nothing ? zero(P) : nd.ports[(mode, p)]
-end
-
-function port(d::Derivatives, x::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=d.sys.root.node)
-    length(key) == 1 && return port(d, x, only(key)..., node)
-    data = _first_data(d, x)
-    P = port(d.sys, key, node)
-    nd = _node_derivative(data, d.sys, node)
-    return nd === nothing ? zero(P) : nd.joint_ports[_sortkey!(collect(Tuple{Symbol,Port}, key))]
-end
+port(d::Derivatives, x::Symbol, mode::Symbol, p::Port, node::Node=d.sys.root.node) =
+    _read_port(d, _root_data(d, x), mode, p, node)
+port(d::Derivatives, x::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=d.sys.root.node) =
+    _read_port(d, _root_data(d, x), key, node)
 
 """
     port(d::Derivatives, x, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
@@ -724,26 +707,15 @@ coefficient of the exponential ports.
 port(d::Derivatives, x::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=0.0) =
     port(d, x, mode, port_of_kind(kind, k), node)
 
-function _second_data(d::Derivatives, x::Symbol, λ::Symbol)
-    key = _pairkey(x, λ)
-    haskey(d.second, key) && return d.second[key]
-    computed = isempty(d.second) ? "none (order = $(d.order))" :
-               join(("(:$a, :$b)" for (a, b) in sort!(collect(keys(d.second)))), ", ")
-    throw(ArgumentError("no second derivative along (:$x, :$λ) was computed; computed pairs: $computed"))
-end
-
 """
     energies(d::Derivatives, x, λ, node=root) -> Vector{Float64}
 
 The second derivatives `∂²E/∂x∂λ` of the kept energies of `node` (`x == λ` for the second derivative along one
-parameter), absolute as at first order, with the selection, bases, solvers, arithmetic and peak indices held fixed (see
-[`derivatives`](@ref)). They are symmetric in `(x, λ)`.
+parameter), absolute as at first order. They are symmetric in `(x, λ)`.
 The pair must have been computed, `x == λ` with `order = 2`, else `(x, λ)` in `mixed`.
 """
-function energies(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node)
-    nd = _node_derivative(_second_data(d, x, λ), d.sys, node)
-    return nd === nothing ? zeros(length(materialized(d.sys, node).energies)) : nd.energies
-end
+energies(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node) =
+    _read_energies(d, _root_data(d, x, λ), node)
 
 """
     eigenvectors(d::Derivatives, x, λ, node=root) -> Matrix
@@ -751,10 +723,8 @@ end
 The second derivatives along `(x, λ)` of the kept eigenvectors of `node` in its product basis, as
 [`energies`](@ref)`(d, x, λ, node)` and the first-order `eigenvectors(d, x, node)` describe them.
 """
-function eigenvectors(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node)
-    nd = _node_derivative(_second_data(d, x, λ), d.sys, node)
-    return nd === nothing ? zero(materialized(d.sys, node).vectors) : nd.vectors
-end
+eigenvectors(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node) =
+    _read_vectors(d, _root_data(d, x, λ), node)
 
 """
     port(d::Derivatives, x, λ, mode, p, node=root) -> Matrix
@@ -763,20 +733,10 @@ end
 The second derivative along `(x, λ)` of the port `p` of `mode`, or of the joint port of the factors `key`, in the kept
 eigenbasis of `node`, as [`energies`](@ref)`(d, x, λ, node)` and the first-order `port(d, x, ...)` describe them.
 """
-function port(d::Derivatives, x::Symbol, λ::Symbol, mode::Symbol, p::Port, node::Node=d.sys.root.node)
-    data = _second_data(d, x, λ)
-    P = port(d.sys, mode, p, node)
-    nd = _node_derivative(data, d.sys, node)
-    return nd === nothing ? zero(P) : nd.ports[(mode, p)]
-end
-
-function port(d::Derivatives, x::Symbol, λ::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=d.sys.root.node)
-    length(key) == 1 && return port(d, x, λ, only(key)..., node)
-    data = _second_data(d, x, λ)
-    P = port(d.sys, key, node)
-    nd = _node_derivative(data, d.sys, node)
-    return nd === nothing ? zero(P) : nd.joint_ports[_sortkey!(collect(Tuple{Symbol,Port}, key))]
-end
+port(d::Derivatives, x::Symbol, λ::Symbol, mode::Symbol, p::Port, node::Node=d.sys.root.node) =
+    _read_port(d, _root_data(d, x, λ), mode, p, node)
+port(d::Derivatives, x::Symbol, λ::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=d.sys.root.node) =
+    _read_port(d, _root_data(d, x, λ), key, node)
 
 """
     port(d::Derivatives, x, λ, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix

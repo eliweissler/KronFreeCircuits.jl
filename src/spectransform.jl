@@ -65,7 +65,7 @@ function substitute(spec::Spec, values::NamedTuple)
                 sub.(spec.flux_linear), sub.(spec.n_g), keep(cosines), keep(charge_cosines), sub(spec.constant))
 end
 
-# Promoting a mode of a `Spec` to a parameter (design Section 4.1).
+# Promoting a mode of a `Spec` to a parameter.
 
 """
     PromotedSpec
@@ -115,12 +115,7 @@ function promote_mode(spec::Spec, mode::Symbol; parameter::Symbol=mode)
         throw(ArgumentError("promote_mode: the new parameter :$parameter is already a parameter of the spec"))
     parameter in names[fast] &&
         throw(ArgumentError("promote_mode: the new parameter :$parameter is the name of a remaining mode"))
-    try
-        check_parameter_names([parameter])
-    catch e
-        e isa ArgumentError && throw(ArgumentError("promote_mode: $(e.msg)"))
-        rethrow()
-    end
+    _prefix_errors(() -> check_parameter_names([parameter]), "promote_mode: ")
     for f in fast, (i, j) in ((s, f), (f, s))
         _iszero(spec.E_C[i, j]) ||
             throw(ArgumentError("promote_mode: E_C[$(names[i]),$(names[j])] = $(expr_string(spec.E_C[i, j].ex)) couples the slow mode " *
@@ -134,7 +129,6 @@ function promote_mode(spec::Spec, mode::Symbol; parameter::Symbol=mode)
     end
 
     p = _make(parameter, [parameter])
-    drop_s(v) = v[fast]
     constant = spec.constant
     constant = _add(constant, 0.5 * spec.E_L[s, s] * p * p)
     constant = _add(constant, spec.flux_linear[s] * p)
@@ -145,19 +139,19 @@ function promote_mode(spec::Spec, mode::Symbol; parameter::Symbol=mode)
     cosines = CosineSpec[]
     for c in spec.cosines
         ω = c.omega[s]
-        rest = drop_s(c.omega)
+        rest = c.omega[fast]
         if ω == 0
             push!(cosines, CosineSpec(c.energy, rest, c.offset))
             continue
         end
-        offset = _make(:($(c.offset.ex) + $ω * $parameter), union(c.offset.deps, [parameter]))
+        offset = c.offset + ω * p
         if all(iszero, rest)
             constant = _add(constant, _make(:(-($(c.energy.ex)) * cos($(offset.ex))), union(c.energy.deps, offset.deps)))
         else
             push!(cosines, CosineSpec(c.energy, rest, offset))
         end
     end
-    charge_cosines = [ChargeCosineSpec(c.energy, drop_s(c.kappa), c.offset) for c in spec.charge_cosines]
+    charge_cosines = [ChargeCosineSpec(c.energy, c.kappa[fast], c.offset) for c in spec.charge_cosines]
 
     @info "promote_mode: E_C[$mode,$mode] and n_g[$mode] are dropped from the fast spec; they are kept in the PromotedSpec for the slow stage"
     fastspec = Spec([spec.parameters; parameter], spec.modes[fast], spec.E_C[fast, fast], spec.E_L[fast, fast], flux_linear[fast],

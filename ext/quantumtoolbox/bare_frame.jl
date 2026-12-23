@@ -23,10 +23,7 @@ end
 # the contraction sum (a single-axis matrix that is not a `DiagonalOp` contributes its diagonal too).
 function _single_axis_diagonal(H::KronFreeOperator, a::Int)
     d = zeros(H.dims[a])
-    for t in H.diagterms
-        length(t.factors) == 1 && first(only(t.factors)) == a && (d .+= real.(t.coeff .* diagonal(only(t.factors)[2])))
-    end
-    for t in H.terms
+    for t in Iterators.flatten((H.diagterms, H.terms))
         length(t.factors) == 1 && first(only(t.factors)) == a && (d .+= real.(t.coeff .* diagonal(only(t.factors)[2])))
     end
     return d

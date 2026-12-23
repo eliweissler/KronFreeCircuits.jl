@@ -4,6 +4,68 @@
 # by one step of block inverse iteration, checks the true residuals against the package operator, and certifies the
 # count of the lowest states by Sylvester inertia.
 
+# The default `shift_margin` was measured on the zero-pi circuits of the tests (GHz).
+"""
+    ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
+                certify=:auto, maxnnz=10^8)
+
+Leaf solver on the CPU. It runs KrylovKit's Lanczos, through LinearSolve.jl's `EigenvalueProblem` with the
+`KrylovKitEigen` backend, on `(H − σI)⁻¹`, with `H − σI` factored once from the sparse matrix `sparse(H; maxnnz)`.
+Arithmetic is real when `eltype(H) <: Real` and complex otherwise. It then polishes the pairs, checks every true
+residual and certifies the count of the lowest states. See [Solvers](../manual/solvers.md).
+
+- `tol` is the acceptance threshold on each true residual norm `‖H v − E v‖` of a unit vector, in the Hamiltonian's
+  energy units. A pair above it raises an error naming the worst residual. When `tol` lies below what double
+  precision can deliver, the threshold is the roundoff floor `10 eps·‖H‖` instead, with `‖H‖` the larger of
+  `gershgorin_bound(H)` and the lowest energy's magnitude. `‖H‖` grows like `1/h²` on a phase grid and like `ncut²`
+  in a charge basis.
+- `shift=:auto` puts `σ` a distance `shift_margin` below a lower estimate of the lowest eigenvalue, so `H − σI` is
+  positive definite and is factored by sparse Cholesky. A failed Cholesky is retried further down, and LU with a
+  warning is the last resort. A number is used as `σ` itself, factored by Cholesky when `H − σI` is positive definite
+  and by LU otherwise, and the `m` eigenvalues nearest `σ` are returned.
+- `shift_margin` is that distance, in the Hamiltonian's energy units. The default suits GHz and must be set for other
+  energy scales.
+- `inner_tol`, `krylovdim` and `maxiter` are KrylovKit's tolerance on the inverted operator (not the acceptance
+  criterion), Krylov dimension (`0` lets the solver choose `2m + 10`) and restart bound.
+- `certify` checks completeness by counting the eigenvalues below a cut above the `m`-th energy with an `LDLᵀ`
+  inertia, and raises on a mismatch. `:auto` (the default) certifies whenever the lowest `m` are sought, that is
+  whenever `σ` lies below the spectrum, and not for an explicit interior shift. `true` certifies always, so an
+  interior shift then raises unless the states nearest `σ` are the lowest. `certify=false` runs no check, and a
+  degenerate level may be undercounted without an error.
+- `maxnnz` is the nonzero cap of `sparse(H)`. A larger operator is refused before assembly.
+
+Lanczos can return too few copies of an exactly degenerate level. The certificate then raises, as it does when a
+degenerate level straddles the `m`-th energy and leaves no gap to cut in. `Dense()` or `ChebyshevFilter()` is the
+solver for such a leaf.
+"""
+Base.@kwdef struct ShiftInvert <: Solver
+    tol::Float64 = 1e-8
+    shift::Union{Symbol,Float64} = :auto
+    shift_margin::Float64 = 5.0
+    inner_tol::Float64 = 1e-13
+    krylovdim::Int = 0
+    maxiter::Int = 100
+    certify::Union{Bool,Symbol} = :auto
+    maxnnz::Int = 10^8
+    function ShiftInvert(tol::Real, shift::Union{Symbol,Real}, shift_margin::Real, inner_tol::Real, krylovdim::Integer,
+                         maxiter::Integer, certify::Union{Bool,Symbol}, maxnnz::Integer)
+        tol > 0 && isfinite(tol) || throw(ArgumentError("ShiftInvert: tol must be positive and finite, got $tol"))
+        shift === :auto || (shift isa Real && isfinite(shift)) ||
+            throw(ArgumentError("ShiftInvert: shift must be :auto or a finite number, got $(repr(shift))"))
+        shift_margin > 0 && isfinite(shift_margin) ||
+            throw(ArgumentError("ShiftInvert: shift_margin must be positive and finite, got $shift_margin"))
+        inner_tol > 0 && isfinite(inner_tol) ||
+            throw(ArgumentError("ShiftInvert: inner_tol must be positive and finite, got $inner_tol"))
+        krylovdim >= 0 || throw(ArgumentError("ShiftInvert: krylovdim must be nonnegative, got $krylovdim"))
+        maxiter >= 1 || throw(ArgumentError("ShiftInvert: maxiter must be at least 1, got $maxiter"))
+        certify isa Bool || certify === :auto ||
+            throw(ArgumentError("ShiftInvert: certify must be :auto, true or false, got $(repr(certify))"))
+        maxnnz >= 1 || throw(ArgumentError("ShiftInvert: maxnnz must be positive, got $maxnnz"))
+        return new(tol, shift isa Real ? Float64(shift) : shift, shift_margin, inner_tol, krylovdim, maxiter,
+                   certify, maxnnz)
+    end
+end
+
 # The Krylov dimension of the one Lanczos run that estimates the lowest eigenvalue for the automatic shift.
 const _EMIN_KRYLOVDIM = 30
 
@@ -49,25 +111,17 @@ function _lowest_estimate(A::AbstractMatrix)
     return real(first(vals))
 end
 
-# Cholesky of A − σI, falling back to LU when it is not positive definite (`nothing` instead with
-# `fallback=false`); LU directly with `interior`. Returns the factorization
-# and whether it is a Cholesky.
-function _factor_shifted(A::SparseMatrixCSC, σ::Real, interior::Bool; fallback::Bool=true)
-    if !interior
-        try
-            return cholesky(Hermitian(A); shift=-σ), true
-        catch err
-            err isa PosDefException || rethrow()
-        end
-        fallback || return nothing, false
-    end
-    try
-        return lu(A - σ * I), false
-    catch err
-        err isa SingularException || rethrow()
+# Cholesky of A − σI. Where it is not positive definite, LU, or `nothing` with `fallback=false`. Returns the
+# factorization and whether it is a Cholesky.
+function _factor_shifted(A::SparseMatrixCSC, σ::Real; fallback::Bool=true)
+    F = cholesky(Hermitian(A); shift=-σ, check=false)
+    issuccess(F) && return F, true
+    fallback || return nothing, false
+    F = lu(A - σ * I; check=false)
+    issuccess(F) ||
         throw(ArgumentError("ShiftInvert: H − σI is singular at the shift σ = $σ (σ is an eigenvalue of H, to working " *
                             "precision); move the shift off the eigenvalue, or use shift = :auto"))
-    end
+    return F, false
 end
 
 # The Gershgorin lower bound min_i (Re A_ii − Σ_{j≠i} |A_ij|) of a Hermitian sparse matrix: at most its
@@ -96,14 +150,14 @@ function _auto_factor(A::SparseMatrixCSC, Emin::Real, margin::Real)
     # A step can land just below λ₁, where H − σI is ill-conditioned yet still Cholesky-factorable; the
     # true-residual check catches a Lanczos failure there.
     for (i, σ) in enumerate(σs)
-        F, ischol = _factor_shifted(A, σ, false; fallback=false)
+        F, ischol = _factor_shifted(A, σ; fallback=false)
         if ischol
             i > 1 && @debug "ShiftInvert: H − σI was not positive definite at σ = $(σs[1]) (E_min = $Emin); " *
                             "retried Cholesky down to σ = $σ ($(i - 1) failed)"
             return F, σ, true
         end
     end
-    F, _ = _factor_shifted(A, σs[1], false)
+    F, _ = _factor_shifted(A, σs[1])
     return F, σs[1], false
 end
 
@@ -131,8 +185,8 @@ end
 # The completeness certificate on the sorted computed energies `E` (at least m + 1 of them): the cut τ lies in the
 # first gap above E_m wider than 2·tol (computed energies closer than that may be one level), after the j-th
 # computed energy, and the inertia of H − τI must count exactly j eigenvalues below τ. A larger count means Lanczos
-# missed states, usually copies of an exactly degenerate level (single-vector Lanczos resolves one copy per level),
-# and raises.
+# missed states, usually copies of an exactly degenerate level (single-vector Lanczos resolves one copy per level and
+# returns it with a small residual), and raises. The certificate costs one more Lanczos pair and one factorization.
 function _certify(s::ShiftInvert, A::SparseMatrixCSC, σ::Real, E::AbstractVector, m::Int)
     n, k = size(A, 1), length(E)
     k == n && return nothing                                 # every eigenpair computed: complete
@@ -162,25 +216,11 @@ function _polish(A::SparseMatrixCSC, F, V::AbstractMatrix)
     return G.values, Q * G.vectors
 end
 
-# Acceptance: the true residual of every returned pair, with the package operator, at most max(tol, `floor`), the
-# rule shared with ChebyshevFilter (`_residual_floor`).
-function _check_residuals(s::ShiftInvert, H::KronFreeOperator, E::AbstractVector, V::AbstractMatrix, floor::Real)
-    worst, jw = _worst_true_residual(H, E, V)
-    bound = floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)"
-    worst <= max(s.tol, floor) ||
-        error("ShiftInvert: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound " *
-              "(inner_tol = $(s.inner_tol) on the inverted operator); tighten inner_tol")
-    worst > s.tol && @debug "ShiftInvert: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
-                            "at the roundoff floor 10 eps‖H‖ = $floor"
-    return nothing
-end
-
 function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     H.on === Array || throw(ArgumentError("ShiftInvert is a CPU solver, but the operator is stored on $(H.on); " *
                                           "use LOBPCG for device storage"))
     n = size(H, 1)
-    m >= 1 || throw(ArgumentError("ShiftInvert requires m >= 1, got $m"))
-    m <= n || throw(ArgumentError("ShiftInvert: m = $m exceeds the operator dimension $n"))
+    _check_count("ShiftInvert", m, n)
 
     A = sparse(H; maxnnz=s.maxnnz)
     # One exactly Hermitian matrix for the estimate and every factorization: the assembled matrix is
@@ -190,16 +230,16 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
                                "ShiftInvert: complex arithmetic (the operator is complex)")
 
     if s.shift === :auto
-        # A leaf built by `materialize` carries a lower bound (`_leaf_lower_bound`, its classical potential minimum
-        # plus the charge polynomial's), so σ = bound − margin factors at the first try. Otherwise one Lanczos run
-        # gives an upper estimate and `_auto_factor` descends from it.
+        # A leaf built by `materialize` carries a lower bound (`_leaf_lower_bound`), about one zero-point energy
+        # below the ground state, so σ = bound − margin factors at the first try. Otherwise one Lanczos run gives an
+        # upper estimate and `_auto_factor` descends from it.
         Emin = _spectral_lower_bound(H)
         Emin === nothing && (Emin = _lowest_estimate(A))
         F, σ, ischol = _auto_factor(A, Emin, s.shift_margin)
     else
         # Cholesky first (σ below the spectrum), LU when H − σI is indefinite (an interior shift).
         σ = s.shift
-        F, ischol = _factor_shifted(A, σ, false)
+        F, ischol = _factor_shifted(A, σ)
     end
     if s.shift === :auto && !ischol
         @warn "ShiftInvert: H − σI is not positive definite at the automatic shift σ = $σ (E_min = $Emin " *
@@ -228,7 +268,8 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     E = Vector{real(eltype(H))}(Eall[1:m])
     V = Matrix{eltype(H)}(Vall[:, 1:m])
     try
-        _check_residuals(s, H, E, V, _residual_floor(gershgorin_bound(H), E[1]))
+        _check_accepted(s, _true_residuals(H, E, V), _residual_floor(gershgorin_bound(H), E[1]),
+                        " (inner_tol = $(s.inner_tol) on the inverted operator); tighten inner_tol")
     catch err
         # An explicit shift within √eps of an eigenvalue factors (LU succeeds) but the inverse's huge
         # eigenvalue there swamps the others: name the shift rather than inner_tol.

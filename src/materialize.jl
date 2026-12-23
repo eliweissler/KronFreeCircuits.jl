@@ -65,7 +65,7 @@ basis child's index is its own point).
 kept state `p`. A leaf's is `vectors[peak_component, :]`.
 
 `retained` (a [`Retained`](@ref)) holds every computed energy and, when the node retains them, the eigenvectors its solver computed but did not keep.
-A node built by hand without it, a given system and an augmented child store their kept states only.
+A given system and an augmented child store their kept states only.
 """
 struct MaterializedNode{T<:Union{Float64,ComplexF64}}
     node::Union{Node,GivenSystem}
@@ -79,22 +79,6 @@ struct MaterializedNode{T<:Union{Float64,ComplexF64}}
     peak_component::Vector{Int}
     peak_amplitudes::Matrix{T}
     retained::Retained{T}
-end
-
-# Without `retained`: the kept states only (`_kept_only`).
-MaterializedNode{T}(node, dims, energies, vectors, kept, ports, joint_ports, children, peak_component,
-                    peak_amplitudes) where {T} =
-    MaterializedNode{T}(node, dims, energies, vectors, kept, ports, joint_ports, children, peak_component,
-                        peak_amplitudes, _kept_only(T, energies, vectors, dims, false))
-
-# From any matrices: `vectors` and `peak_amplitudes` in their promoted element type, the ports as stored, no joint ports
-# unless given.
-# For nodes built by hand; `materialize` gives the element type of a node's classification explicitly (`_check_eltype`).
-function MaterializedNode(node, dims, energies, vectors::AbstractMatrix, kept, ports::AbstractDict, children,
-                          peak_component, peak_amplitudes::AbstractMatrix; joint_ports=Dict{_FactorKey,NodeMatrix}())
-    T = promote_type(eltype(vectors), eltype(peak_amplitudes))
-    return MaterializedNode{T}(node, dims, energies, vectors, kept, ports, joint_ports, children, peak_component,
-                               peak_amplitudes)
 end
 
 """
@@ -120,12 +104,6 @@ System(root::MaterializedNode, spec, terms::Vector{Term}, θ::NamedTuple, consta
 const _EDGE_TOL = 1e-6
 const _HYBRID_RATIO = 0.5
 
-# materialize, notes for developers. The `follow` rule and the `:follow` phase compare physical overlaps. The previous
-# kept vectors are first transported into the current product basis through the overlaps of the previous and current
-# child kept states, computed recursively (the identity on basis axes). Overlaps across different primitive bases are
-# not implemented, and equal dimensions alone do not establish the same basis, hence the error. A retaining Dense node
-# computes its full decomposition and stores the whole spectrum. An augmented node's ports and joint ports that the
-# tree needs and it lacks are formed from its kept vectors, and its ancestors' operators are built as on a solved child.
 """
     materialize(root, spec, θ; previous=nothing, extra_terms=Term[], augmented=AugmentedChild[]) -> System
     materialize(root, terms, θ; constant=Coefficient(0), previous=nothing, modetypes=Dict(), augmented=AugmentedChild[]) -> System
@@ -167,36 +145,26 @@ These throw an `ArgumentError`.
   `previous` given as well, `arithmetic = :real` on an augmented node or an ancestor, and a `θ` that differs from the
   augmented child's in a parameter its stored terms depend on.
 """
-materialize(root::Node, terms::Vector{Term}, θ::NamedTuple; constant::Coefficient=Coefficient(0),
-            previous::Union{Nothing,System}=nothing, modetypes::Dict{Symbol,Symbol}=Dict{Symbol,Symbol}(),
-            augmented::AbstractVector=AugmentedChild[]) =
-    _materialize_terms(root, terms, θ, constant, previous, modetypes; augmented)
+function materialize(root::Node, terms::Vector{Term}, θ::NamedTuple; constant::Coefficient=Coefficient(0),
+                     previous::Union{Nothing,System}=nothing, modetypes::Dict{Symbol,Symbol}=Dict{Symbol,Symbol}(),
+                     augmented::AbstractVector=AugmentedChild[], _retain::Union{Nothing,Symbol}=nothing)
+    _retain in (nothing, :auto, :always, :never) ||
+        throw(ArgumentError("`_retain` must be nothing, :auto, :always or :never, got $(repr(_retain))"))
+    parents = isempty(augmented) ? nothing : _check_augmented(root, augmented, previous, θ)
+    routed, realnodes, needed, needed_joint = _plan(root, terms, θ, constant, modetypes)
+    # an augmented child enters as its solved node, and it and its ancestors run in complex arithmetic
+    aug = parents === nothing ? nothing : _augmented_nodes!(realnodes, parents, augmented, needed, needed_joint)
+    prev = previous === nothing ? nothing : previous.root
+    mroot = _materialize(root, θ, routed, needed, needed_joint, constant(θ), prev, realnodes; augmented=aug, retain=_retain)
+    return System(mroot, nothing, terms, θ, constant, collect(Any, augmented))
+end
 
 function materialize(root::Node, spec::Spec, θ::NamedTuple; previous::Union{Nothing,System}=nothing,
                      extra_terms::Vector{Term}=Term[], augmented::AbstractVector=AugmentedChild[],
                      _retain::Union{Nothing,Symbol}=nothing)
-    _retain in (nothing, :auto, :always, :never) ||
-        throw(ArgumentError("`_retain` must be nothing, :auto, :always or :never, got $(repr(_retain))"))
-    modetypes = Dict{Symbol,Symbol}(m.name => m.type for m in spec.modes)
-    _check_bases(root, modetypes)
-    sys = _materialize_terms(root, vcat(circuit_terms(spec), extra_terms), θ, constant_term(spec), previous, modetypes;
-                             augmented, retain=_retain)
+    sys = materialize(root, vcat(circuit_terms(spec), extra_terms), θ; constant=constant_term(spec), previous,
+                      modetypes=Dict{Symbol,Symbol}(m.name => m.type for m in spec.modes), augmented, _retain)
     return System(sys.root, spec, sys.terms, sys.θ, sys.constant, sys.augmented)
-end
-
-# The term-list form: the spec form delegates here with the spec's terms and constant.
-# The `augmented` children (`AugmentedChild`) reach `_materialize` as their solved nodes by node, and they and their
-# ancestors are marked complex after `classify` (`_augmented_nodes!`).
-function _materialize_terms(root::Node, terms::Vector{Term}, θ::NamedTuple, constant::Coefficient, previous,
-                            modetypes::Dict{Symbol,Symbol}; augmented::AbstractVector=AugmentedChild[],
-                            retain::Union{Nothing,Symbol}=nothing)
-    parents = isempty(augmented) ? nothing : _check_augmented(root, augmented, previous, θ)
-    routed, realnodes, needed, needed_joint = _plan(root, terms, θ, constant, modetypes)
-    aug = parents === nothing ? nothing : _augmented_nodes!(realnodes, parents, augmented, needed, needed_joint)
-    c = constant(θ)
-    prev = previous === nothing ? nothing : previous.root
-    mroot = _materialize(root, θ, routed, needed, needed_joint, c, prev, realnodes; augmented=aug, retain)
-    return System(mroot, nothing, terms, θ, constant, collect(Any, augmented))
 end
 
 # Everything `_materialize` needs for the tree under `root` solved on `terms`, after the checks (real parameters, bases
@@ -213,15 +181,13 @@ function _plan(root::Node, terms::Vector{Term}, θ::NamedTuple, constant::Coeffi
     routed = route(root, terms)
     _check_duplicate_modes(routed)
     realnodes = complex ? IdDict{Node,Bool}(n => false for n in _all_nodes(root)) : classify(root, routed, constant, θ)
-    needed = required_ports(root, routed)
-    needed_joint = required_joint_ports(root, routed)
+    needed, needed_joint = required_ports(root, routed)
     _add_keys!(needed, needed_joint, root, keys)
     return routed, realnodes, needed, needed_joint
 end
 
 # Add to the ports and joint ports of the tree under `root` those that the factor keys `keys` (inside `root`) need, as a
-# term of a strict ancestor of `root` with those factors would (`required_ports`, `required_joint_ports`): at each node,
-# a key's factors inside it make a port when there is one, a joint port when there are two or more.
+# term of a strict ancestor of `root` with those factors would (`required_ports`).
 function _add_keys!(needed::IdDict, needed_joint::IdDict, root::Node, keys::Vector{_FactorKey})
     inside = Set(modes(root))
     for K in keys
@@ -230,8 +196,7 @@ function _add_keys!(needed::IdDict, needed_joint::IdDict, root::Node, keys::Vect
             throw(ArgumentError("a requested key must have one or more factors on distinct modes of the node on modes " *
                                 "$(modes(root)); got $(_key_string(K))"))
         for node in _all_nodes(root)
-            here = Set(modes(node))
-            Kn = _sortkey!(filter(((m, _),) -> m in here, K))
+            Kn = _sortkey!(_key_in(K, Set(modes(node))))
             length(Kn) == 1 && only(Kn) ∉ needed[node] && push!(needed[node], only(Kn))
             length(Kn) >= 2 && Kn ∉ needed_joint[node] && push!(needed_joint[node], Kn)
         end
@@ -243,7 +208,7 @@ end
 # the whole term list (the spec's cosines and any extra terms alike): each `k` must be an integer and divide
 # the grid size (`check_sectors`).
 function _check_periodic_harmonics(root::Node, factors)
-    for (mode, b) in _tree_bases(root)
+    for (mode, b) in _mode_leaves(root)
         b isa PeriodicGrid || continue
         harmonics = Int[]
         for (m, p) in factors
@@ -257,15 +222,6 @@ function _check_periodic_harmonics(root::Node, factors)
         check_sectors(b, unique!(harmonics), mode)
     end
     return nothing
-end
-
-# Every `mode => basis` child in the tree.
-function _tree_bases(root::Node)
-    bases = Dict{Symbol,Basis}()
-    for node in _all_nodes(root), ch in node.children
-        ch isa Pair && (bases[ch.first] = ch.second)
-    end
-    return bases
 end
 
 const _MODE_TYPE_NAMES = Dict(:c => "compact", :e => "extended", :h => "harmonic")
@@ -302,6 +258,7 @@ end
 
 _childdim(b::Basis) = dimension(b)
 _childdim(mn::MaterializedNode) = length(mn.kept)
+_subnodes(mn::MaterializedNode) = (c for c in mn.children if c isa MaterializedNode)
 
 _childmask(b::Basis) = Vector{Bool}(positive_mask(b))
 _childmask(mn::MaterializedNode) = fill(true, length(mn.kept))
@@ -337,8 +294,9 @@ function _materialize_given(g::GivenSystem)
     k = dimension(g)
     natural(kind, M) = character(g, Port(kind, 0)).kind === :real ? Matrix{Float64}(real(M)) : M
     ports = Dict{Tuple{Symbol,Port},NodeMatrix}((g.mode, Port(kind, 0)) => natural(kind, M) for (kind, M) in g.operators)
-    return MaterializedNode{Float64}(g, [k], g.energies, Matrix{Float64}(I, k, k), collect(1:k), ports,
-                                     Dict{_FactorKey,NodeMatrix}(), Any[g], collect(1:k), Matrix{Float64}(I, k, k))
+    eye = Matrix{Float64}(I, k, k)
+    return MaterializedNode{Float64}(g, [k], g.energies, eye, collect(1:k), ports, Dict{_FactorKey,NodeMatrix}(), Any[g],
+                                     collect(1:k), copy(eye), _kept_only(Float64, g.energies, eye, [k], false))
 end
 
 # The previous solution of child `i`, or `nothing`.
@@ -356,7 +314,7 @@ _same_basis(a::GivenSystem, b::GivenSystem) = a.mode == b.mode && length(a.energ
 
 # Check that `prev` and the current `children` (with product dims `dims`) can be compared through
 # physical overlaps: the same dims, a node on the same axes, and the same basis (`_same_basis`) on the
-# basis axes.
+# basis axes. Equal dimensions alone do not establish the same basis.
 function _check_transportable(prev::MaterializedNode, children, dims)
     prev.dims == dims ||
         throw(ArgumentError("physical overlap with the previous solution: its product dims $(prev.dims) differ " *
@@ -386,19 +344,10 @@ Requires the checks of `_check_transportable`. `prev.vectors` is never written.
 """
 function _transport_previous(prev::MaterializedNode, children, dims)
     _check_transportable(prev, children, dims)
-    nodeaxes = [a for a in eachindex(children) if children[a] isa MaterializedNode]
-    isempty(nodeaxes) && return copy(prev.vectors)
-    S = Dict(a => _child_overlap(prev.children[a], children[a]) for a in nodeaxes)
-    T = promote_type(eltype(prev.vectors), (eltype(M) for M in values(S))...)
-    X = Matrix{T}(prev.vectors)                    # a copy
-    # apply_axis! forbids aliasing: alternate between two distinct work arrays, one application per axis.
-    W = similar(X)
-    shape = (dims..., size(X, 2))
-    for a in nodeaxes
-        apply_axis!(reshape(W, shape), DenseOp(Matrix{T}(S[a]')), reshape(X, shape), a)
-        X, W = W, X
-    end
-    return X
+    S = [(a, _child_overlap(prev.children[a], c)) for (a, c) in enumerate(children) if c isa MaterializedNode]
+    isempty(S) && return copy(prev.vectors)
+    T = promote_type(eltype(prev.vectors), (eltype(Sa) for (_, Sa) in S)...)
+    return _apply_ops(Matrix{T}(prev.vectors), dims, Tuple{Int,LocalOp}[(a, DenseOp(Matrix{T}(Sa'))) for (a, Sa) in S])
 end
 
 """
@@ -431,33 +380,6 @@ function _apply_ops(V::AbstractMatrix, dims::Vector{Int}, ops::AbstractVector{<:
     return reshape(X, size(V))
 end
 
-# ⟨v_i| ⊗ₐ Oₐ |v_j⟩ for the columns of V (`_apply_ops`, then one contraction with V').
-# On real `V` it takes only real operators (the components the method below passes).
-_port_matrix(V::NodeMatrix, dims::Vector{Int}, ops::AbstractVector{<:Tuple{Int,LocalOp}}) = V' * _apply_ops(V, dims, ops)
-_port_matrix(V::NodeMatrix, dims::Vector{Int}, axis::Int, op::LocalOp) = _port_matrix(V, dims, [(axis, op)])
-
-# The port with operator `op` and conjugation character `ch` (spec Section 20f).
-# On a complex node the character is not needed, and a real dense operator (a real child's port) is converted first,
-# since BLAS has no mixed real–complex gemm.
-# On a real node the port is formed from the components `R = realpart(op)`, `I = imagpart(op)` in real arithmetic, in
-# its natural type: a real port is `Vᵀ R V` (`Matrix{Float64}`), an imaginary one `i Vᵀ I V`, and a paired or general one
-# `Vᵀ R V + i Vᵀ I V` (`Matrix{ComplexF64}`, whose real and imaginary parts are the separately computed components).
-_port_matrix(V::Matrix{ComplexF64}, dims::Vector{Int}, axis::Int, op::LocalOp, ::PortCharacter) =
-    _port_matrix(V, dims, axis, op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op)
-function _port_matrix(V::Matrix{Float64}, dims::Vector{Int}, axis::Int, op::LocalOp, ch::PortCharacter)
-    ch.kind === :real && return _port_matrix(V, dims, axis, realpart(op))
-    Im = _port_matrix(V, dims, axis, imagpart(op))
-    ch.kind === :imaginary && return complex.(zero(Im), Im)
-    return complex.(_port_matrix(V, dims, axis, realpart(op)), Im)
-end
-
-# The port `p` of `mode` on the columns of `V`, a node's vectors over its materialized `children`; its character is
-# the port's in the leaf of its mode, which a real node child's ports carry (spec Section 20f).
-function _node_port(node::Node, leaves, children, dims::Vector{Int}, V::NodeMatrix, mode::Symbol, p::Port)
-    a = axis_of(node, mode)
-    return _port_matrix(V, dims, a, _childop(children[a], mode, p), _factor_character(leaves, Factor(mode, p)))
-end
-
 # A node child's joint port on the sorted key `K`, which spans two or more of its modes.
 function _jointop(mn::MaterializedNode, K::_FactorKey)
     haskey(mn.joint_ports, K) ||
@@ -472,43 +394,38 @@ _axis_ops(node::Node, children, K::_FactorKey) =
     Tuple{Int,LocalOp,_FactorKey}[(a, length(Ka) == 1 ? _childop(children[a], Ka[1]...) : _jointop(children[a], Ka), Ka)
                                   for (a, Ka) in _axis_groups(node, K)]
 
-# The joint port `V† (⊗ₐ Oₐ) V` on the columns of `V`, a node's vectors over its materialized `children`, of the sorted
-# key `K` spanning several of its modes: each child's operator for its group of `K` (`_axis_ops`) applied in the
-# product basis, then one contraction (`_port_matrix`).
-# On a complex node a real dense operator (a real child's port) is converted first, as for a single port.
-# On a real node it is formed from components in real arithmetic, in its natural type by the key's character
-# (`_key_character`): `R = Re(⊗ₐ Oₐ)` and `I = Im(⊗ₐ Oₐ) = Re(−i ⊗ₐ Oₐ)` are each a sum of products of the operators'
-# real and imaginary components (`_real_expansion` with `s = 1`, on each group's own character); a real port is `R`
-# (`Matrix{Float64}`), an imaginary one `i I` and a paired or general one `R + i I` (`Matrix{ComplexF64}`).
-function _joint_port(node::Node, leaves, children, dims::Vector{Int}, V::Matrix{ComplexF64}, K::_FactorKey)
-    ops = Tuple{Int,LocalOp}[(a, op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op)
-                             for (a, op, _) in _axis_ops(node, children, K)]
-    return _port_matrix(V, dims, ops)
+# `W† (⊗ₐ Oₐ) V` on the product basis of dimensions `dims`, for the sorted key `K` whose operators are `ops`, one per child
+# as `(axis, op, sub-key)` (`_axis_ops`).
+# On complex vectors a real dense operator (a real child's port) is converted first, since BLAS has no mixed
+# real–complex product.
+# On real vectors the real part R and the imaginary part I of ⊗ₐ Oₐ act separately in real arithmetic
+# (`_real_expansion`), and the result has the key's natural type. It is `W†RV` (`Matrix{Float64}`) for a real key,
+# `i W†IV` for an imaginary one and `W†RV + i W†IV` otherwise (`Matrix{ComplexF64}`).
+function _sandwich(leaves, dims::Vector{Int}, W::Matrix{ComplexF64}, V::Matrix{ComplexF64}, K::_FactorKey, ops)
+    converted(op) = op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op
+    return W' * _apply_ops(V, dims, Tuple{Int,LocalOp}[(a, converted(op)) for (a, op, _) in ops])
 end
-_joint_port(node::Node, leaves, children, dims::Vector{Int}, V::Matrix{Float64}, K::_FactorKey) =
-    _real_sandwich(leaves, dims, V, V, K, _axis_ops(node, children, K))
-
-# `W† (⊗ₐ Oₐ) V` on real `W` and `V` over a real node's product basis of dimensions `dims`, for the sorted key `K` with
-# the operators `ops` (`(axis, op, sub-key)`, as `_axis_ops` returns them), in its natural type by the key's character:
-# `R = Re(⊗ₐ Oₐ)` and `I = Im(⊗ₐ Oₐ) = Re(−i ⊗ₐ Oₐ)` are each a sum of products of the operators' real and imaginary
-# components (`_real_expansion` with `s = 1`, on each group's own character), and the result is `W†RV` (`Matrix{Float64}`)
-# for a real key, `i W†IV` for an imaginary one and `W†RV + i W†IV` for a paired or general one (`Matrix{ComplexF64}`).
-function _real_sandwich(leaves, dims::Vector{Int}, W::Matrix{Float64}, V::Matrix{Float64}, K::_FactorKey,
-                        ops::AbstractVector{<:Tuple{Int,LocalOp,_FactorKey}})
-    ch = _key_character(leaves, K)
-    fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, _key_character(leaves, Ka).kind, 1) for (a, op, Ka) in ops]
-    function component(c)
+function _sandwich(leaves, dims::Vector{Int}, W::Matrix{Float64}, V::Matrix{Float64}, K::_FactorKey, ops)
+    both(kind) = kind === :general ? :paired : kind          # no conjugation relation: real and imaginary parts, as for a pair
+    fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, both(_key_kind(leaves, Ka)), 1) for (a, op, Ka) in ops]
+    function component(c)                                    # W† Re(c ⊗ₐ Oₐ) V
         X = zeros(size(W, 2), size(V, 2))
         for r in _real_expansion(c, fs)
             X .+= r.coeff .* (W' * _apply_ops(V, dims, r.factors))
         end
         return X
     end
-    ch.kind === :real && return component(1.0)
+    kind = _key_kind(leaves, K)
+    kind === :real && return component(1.0)
     Im = component(-im)
-    ch.kind === :imaginary && return complex.(zero(Im), Im)
+    kind === :imaginary && return complex.(zero(Im), Im)
     return complex.(component(1.0), Im)
 end
+
+# The joint port `V† (⊗ₐ Oₐ) V` of the sorted key `K` on the columns of `V`, a node's vectors over its materialized
+# `children`. With one factor it is the port of that factor.
+_joint_port(node::Node, leaves, children, dims::Vector{Int}, V::NodeMatrix, K::_FactorKey) =
+    _sandwich(leaves, dims, V, V, K, _axis_ops(node, children, K))
 
 # Per column of V, the 2-norm of its entries on the first and last `w` points of axis `axis`.
 function _edge_support(V::AbstractMatrix, dims::Vector{Int}, axis::Int, w::Int)
@@ -518,41 +435,10 @@ function _edge_support(V::AbstractMatrix, dims::Vector{Int}, axis::Int, w::Int)
     return [sqrt(sum(abs2, view(X, :, edge, :, j))) for j in axes(V, 2)]
 end
 
-# The array storage a solver's block lives on.
-storage(::Solver) = Array
-storage(s::LOBPCG) = s.on
-storage(s::Lanczos) = s.on
-storage(::ShiftInvert) = Array
-storage(s::ChebyshevFilter) = s.on
-storage(a::Auto) = a.on
-
 # How many of the lowest eigenpairs the node's solver returns.
 # A node cannot compute more pairs than it has states: a child kept by an energy window (`within`) may keep fewer than it
 # computed, so the product dimension is only known here.
 _compute_count(node::Node, dims) = node.compute == 0 ? prod(dims) : min(node.compute, prod(dims))
-
-"""
-    resolve(solver, info) -> Solver
-
-The solver that diagonalizes a node, given its `solver` field and `info = (; isleaf, dims, m)`,
-which holds whether all its children are bases, its product dimensions, and the number of eigenpairs requested.
-Every solver resolves to itself. [`Auto`](@ref) resolves by the node's shape (see its docstring).
-`materialize` resolves each node once, before building its operator, and builds the operator's
-storage and scratch from the resolved solver.
-"""
-resolve(s::Solver, info) = s
-function resolve(a::Auto, info)
-    N = prod(info.dims)
-    N <= a.dense_cutoff && return Dense()
-    # A request for 0 < m pairs that the block solvers cannot serve (they need N ≥ 3m + 5) resolves to Dense; `compute == 0`
-    # (all pairs, m == N) keeps its own error below, so that a large node asking for everything stays explicit.
-    get(info, :compute, info.m) != 0 && N < 3 * info.m + 5 && return Dense()
-    # A single-mode leaf is banded, so its shifted factorization costs milliseconds, and ShiftInvert on the host beats
-    # every device solver measured there. It runs on the host whatever `on` is, and the parent copies its result over.
-    info.isleaf && length(info.dims) == 1 && return ShiftInvert()
-    info.isleaf && return ChebyshevFilter(on=a.on)
-    return LOBPCG(preconditioner=:ritz, seed=:product, on=a.on)
-end
 
 # The resolved solver of `node` over its materialized `children` (bases or `MaterializedNode`s);
 # `materialize` and `operator` both go through here, so they build the same operator.
@@ -568,7 +454,7 @@ function _resolve_node_solver(node::Node, children)
     return s
 end
 
-# (2)-(3) The node's operator at θ: its routed `terms` on the children's local operators, one per axis (`_axis_ops`: a
+# The node's operator at θ: its routed `terms` on the children's local operators, one per axis (`_axis_ops`: a
 # basis child's, a node child's port, or a node child's joint port for two or more factors inside it), each node child's
 # kept energies on its axis, and `constant`.
 # With `real` (a node classified real) it is built from real data only: `Float64` terms from
@@ -652,8 +538,8 @@ end
 # A joint port's sub-key is its own key with sign `+1`: conjugate joint ports are not merged, and each term's expansion
 # is a real operator on its own.
 # A summed term keeps the components of the first term on its key, its coefficient mapped onto them by that term's sign.
-# A factor's character is its port's in the leaf of its mode, and a joint port's its key's (`_key_character`), which a
-# real node child's ports carry (spec Section 20f).
+# A factor's character is its port's in the leaf of its mode, and a joint port's its key's (`_key_kind`), which a
+# real node child's ports carry.
 function _real_node_terms(node::Node, children, terms::Vector{Term}, θ::NamedTuple)
     leaves = _mode_leaves(node)
     index = Dict{Vector{Tuple{Int,_FactorKey,Bool}},Int}()
@@ -669,7 +555,7 @@ function _real_node_terms(node::Node, children, terms::Vector{Term}, θ::NamedTu
                 push!(fs, (a, op, ch.kind, sgn))
                 push!(canon, Tuple{Symbol,Port}[(first(only(Ka)), p)])
             else
-                push!(fs, (a, op, _key_character(leaves, Ka).kind, 1))
+                push!(fs, (a, op, _key_kind(leaves, Ka), 1))
                 push!(canon, Ka)
             end
         end
@@ -691,11 +577,9 @@ end
 # else a copy of its kept vectors (raw coefficients, in kept order) truncated to `m` columns or
 # padded on the right with `randn` columns (never zeros, which the solver rejects) of element type `T`.
 # Real previous vectors are converted for a complex operator; complex ones are dropped (a cold start) for a real
-# operator (spec Section 20f; only when `arithmetic` or the term list changed between the calls).
+# operator (only when `arithmetic` or the term list changed between the calls).
 # Truncation follows the kept order, not energy order (a previous kept with a reordered `indices`
 # rule contributes its first columns); the solver's guard columns recover any lower states.
-_initial_block(prev, dims, m::Int) =
-    _initial_block(prev, dims, m, prev === nothing ? Nothing : eltype(prev.vectors))
 function _initial_block(prev, dims, m::Int, ::Type{T}) where {T}
     (prev === nothing || prev.dims != dims) && return nothing
     T <: Real && !(eltype(prev.vectors) <: Real) && return nothing
@@ -706,13 +590,10 @@ function _initial_block(prev, dims, m::Int, ::Type{T}) where {T}
     return X
 end
 
-# Diagonalize: only LOBPCG takes an initial block, built from the previous solution.
-_solve(s::Solver, H, m, prev, dims) = solve(s, H, m)
-_solve(s::LOBPCG, H, m, prev, dims) = solve(s, H, m; X0=_initial_block(prev, dims, m, eltype(H)))
-
-# `_solve` plus the solver's work, for `node_timings`: `(E, V, stats)` with `stats` a named tuple
-# `(; iterations, n_matvec, warm)` for LOBPCG (the same call as `solve`, keeping its result) and `nothing` otherwise.
-_solve_stats(s::Solver, H, m, prev, dims) = (_solve(s, H, m, prev, dims)..., nothing)
+# Diagonalize. Returns `(E, V, stats)` with `stats` the solver's work for `node_timings`, `nothing` where it is not
+# counted. Only LOBPCG takes an initial block, built from the previous solution.
+const _NO_STATS = (; iterations=nothing, n_matvec=nothing, warm=nothing)
+_solve_stats(s::Solver, H, m, prev, dims) = (solve(s, H, m)..., _NO_STATS)
 function _solve_stats(s::LOBPCG, H, m, prev, dims)
     X0 = _initial_block(prev, dims, m, eltype(H))
     E, V, res = lobpcg_solve(s, H, m; X0)
@@ -797,15 +678,15 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
     # The LOBPCG initial block stays raw; the selection and the phase compare transported vectors.
     reference = _previous_reference(node, prev, children, dims)
 
-    # (2)-(3) The node's operator, built for the resolved solver (Auto() picks one by the node's shape).
-    # A node classified real (whose child nodes are then all real) runs in real arithmetic; its operator takes the
-    # children's ports by their components (spec Section 20f, "The real operator").
+    # The node's operator, built for the resolved solver (Auto() picks one by the node's shape).
+    # A node classified real (whose child nodes are then all real) runs in real arithmetic, and its operator takes the
+    # children's ports by their real and imaginary parts (`_real_node_terms`).
     t0 = time_ns()
     solver = _resolve_node_solver(node, children)
     H = _node_operator(node, solver, children, terms, θ, constant; real)
     t1 = time_ns()
 
-    # (4) Diagonalize.
+    # Diagonalize.
     _dense_too_large(solver, prod(dims)) &&
         @warn("Dense node on modes $(modes(node)) has product dimension $(prod(dims)) > $_DENSE_WARN_DIM; " *
               (all(c -> c isa Basis, children) ?
@@ -815,7 +696,7 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
     m = _compute_count(node, dims)
     N = prod(dims)
     retain = _retains(node, solver, N, retain)
-    Eall, Vall, stats = retain && solver isa Dense && m < N ? (solve(Dense(), H, 0)..., nothing) :
+    Eall, Vall, stats = retain && solver isa Dense && m < N ? (solve(Dense(), H, 0)..., _NO_STATS) :
                                                               _solve_stats(solver, H, m, prev, dims)
     t2 = time_ns()
     size(Vall, 2) >= m && length(Eall) >= m ||
@@ -823,14 +704,14 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
                             "$(min(size(Vall, 2), length(Eall))) eigenpairs, fewer than the $m it was asked to compute"))
     E, V = size(Vall, 2) == m ? (Eall, Vall) : (Eall[1:m], Vall[:, 1:m])
 
-    # (5)-(7) Ports the selection rule inspects, on all computed vectors; select; slice.
+    # Ports the selection rule inspects, on all computed vectors; select; slice.
     # Selection rules see only moduli (port elements, overlaps), so phases are fixed on the kept
     # vectors only (fixing them on every computed vector would cost a pass over all of them and
     # warn for high states with no weight on the mask), and `_assemble_node` rotates the selection ports to match.
     selports = Dict{Tuple{Symbol,Port},NodeMatrix}()
     leaves = _mode_leaves(node)
     for (mode, p) in ports_needed(node.keep)
-        selports[(mode, p)] = _node_port(node, leaves, children, dims, V, mode, p)
+        selports[(mode, p)] = _joint_port(node, leaves, children, dims, V, [(mode, p)])
     end
     idx = validate_selection(select(node.keep, SelectionContext(E, V, selports, prev, reference)), size(V, 2), node.keep)
     formed = Dict{Tuple{Symbol,Port},NodeMatrix}(k => P[idx, idx] for (k, P) in selports)
@@ -844,9 +725,7 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
         t3 = time_ns()
         push!(log, (; modes=modes(node), dims, dim=N, compute=m, kept=length(idx), solver=nameof(typeof(solver)), real,
                     operator_seconds=(t1 - t0) / 1e9, solve_seconds=(t2 - t1) / 1e9, assemble_seconds=(t3 - t2) / 1e9,
-                    iterations=stats === nothing ? nothing : stats.iterations,
-                    n_matvec=stats === nothing ? nothing : stats.n_matvec,
-                    warm=stats === nothing ? nothing : stats.warm))
+                    stats...))
     end
     return mn
 end
@@ -855,15 +734,14 @@ end
 # with one energy per column) whether solved for or given: phase fixing, peak amplitudes, the ports `ports` and joint
 # ports `joint_ports`, the PhaseGrid edge warning and the element-type check of a node classified `real`.
 # `vectors` are copied, never written, and must have the element type of the node's arithmetic.
-# `reference` (the transported previous kept vectors, by default from `prev`) drives the :follow phase; `kept` are the
+# `reference` (the transported previous kept vectors, or `nothing`) drives the :follow phase; `kept` are the
 # columns' indices among the computed eigenpairs (default: every given column); `formed` are ports already formed on
 # the unphased columns (the selection ports of `_solve_node`), rotated to the fixed phases.
 # `retained` is `(; energies, unkept, vectors, complete)` of `Retained` (the vectors in any element type, or `nothing`),
 # or `nothing` to store the kept states only (`_kept_only`).
 function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Float64}, vectors::AbstractMatrix;
                         ports::Vector{Tuple{Symbol,Port}}=Tuple{Symbol,Port}[], joint_ports::Vector{_FactorKey}=_FactorKey[],
-                        real::Bool=false, prev=nothing,
-                        reference=_previous_reference(node, prev, children, Int[_childdim(c) for c in children]),
+                        real::Bool=false, reference=nothing,
                         kept::Vector{Int}=collect(1:size(vectors, 2)),
                         formed::AbstractDict=Dict{Tuple{Symbol,Port},NodeMatrix}(), retained=nothing)
     dims = Int[_childdim(c) for c in children]
@@ -877,9 +755,9 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
     # :follow makes each physical overlap with the previous kept vector real and positive; with no previous
     # solution, :positive_sector is used instead.  :positive_sector makes, at a leaf, the largest
     # entry on the positive sector real and positive; at a branch, the exact full-space amplitude at
-    # the joint peak of the dominant product component (`branch_peak_phase`), the argmax restricted
+    # the joint peak of the dominant product component (`_joint_peak_amplitude` in phase.jl), the argmax restricted
     # to the positive sector on basis-child axes only (node-child masks are all true).
-    # Peaks are taken on the unphased vectors, as fix_phases! and branch_peak_phase do.
+    # Peaks are taken on the unphased vectors, as `fix_phases!` takes them.
     # On real vectors every phase is a sign (`_unphase`), so a real node never acquires complex vectors: at a real
     # branch the joint-peak amplitude is real (its children's peak amplitudes are), and its sign is used.
     mask = _kronaxes(_childmask(c) for c in children)
@@ -900,7 +778,7 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
             C = reshape(view(V0, :, j), dims...)
             last(peaks[j]) && @warn "Branch node on modes $(modes(node)): kept state $j has no weight on the " *
                                     "phase mask; using its largest entry" maxlog=10
-            α = _joint_peak_amplitude(C, amps, peak[j])          # = branch_peak_phase(C, amps; mask=mask)
+            α = _joint_peak_amplitude(C, amps, peak[j])
             d = _peak_denominator(C, amps, peak[j])
             if !isfinite(d) || d < 1e-12 * norm(C)
                 @warn "Branch node on modes $(modes(node)): kept state $j: its dominant product component's own " *
@@ -918,28 +796,19 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
     nodeports = Dict{Tuple{Symbol,Port},NodeMatrix}(k => conj.(ph) .* P .* transpose(ph) for (k, P) in formed)
 
     # Exact full-space amplitudes of the kept states at each kept state's peak point.
-    if isleaf
-        peak_amps = V[peak, :]
-    else
-        peak_amps = Matrix{eltype(V)}(undef, length(peak), length(peak))
-        cis = CartesianIndices(Tuple(dims))
-        for (p, comp) in enumerate(peak)
-            ci = cis[comp]
-            peak_amps[p, :] = _contract_rows(V, [view(amps[a], ci[a], :) for a in eachindex(dims)])
-        end
-    end
+    peak_amps = isleaf ? V[peak, :] : _peak_map(dims, peak, V, amps)
 
-    # (8) The remaining required ports, then the joint ports, on the phase-fixed kept vectors.
+    # The remaining required ports, then the joint ports, on the phase-fixed kept vectors.
     for (mode, p) in ports
         haskey(nodeports, (mode, p)) && continue
-        nodeports[(mode, p)] = _node_port(node, leaves, children, dims, V, mode, p)
+        nodeports[(mode, p)] = _joint_port(node, leaves, children, dims, V, [(mode, p)])
     end
     nodejoint = Dict{_FactorKey,NodeMatrix}()
     for K in joint_ports
         nodejoint[K] = _joint_port(node, leaves, children, dims, V, K)
     end
 
-    # (9) Grid edge support of the kept states.
+    # Grid edge support of the kept states.
     for (a, c) in enumerate(children)
         c isa PhaseGrid || continue
         s = _edge_support(V, dims, a, c.order ÷ 2)
@@ -980,12 +849,12 @@ _terms_at(node::Node, terms::Vector{Term}) = route(node, _terms_inside(node, ter
 
 # The element type a node is stored in, its classification's (`Float64` when `real`, else `ComplexF64`), asserted
 # against the data (vectors, peak amplitudes, every port and every joint port: `Float64` for a real-character port or
-# joint port (`_key_character`) of a real node, `ComplexF64` otherwise), so that a type leak cannot change a node's
+# joint port (`_key_kind`) of a real node, `ComplexF64` otherwise), so that a type leak cannot change a node's
 # arithmetic silently in either direction.
 function _check_eltype(node::Node, real::Bool, V, peak_amps, ports=Dict(), joint_ports=Dict(), leaves=nothing)
     T = real ? Float64 : ComplexF64
     port_ok((key, P)) = eltype(P) === (real && _factor_character(leaves, Factor(key...)).kind === :real ? Float64 : ComplexF64)
-    joint_ok((K, P)) = eltype(P) === (real && _key_character(leaves, K).kind === :real ? Float64 : ComplexF64)
+    joint_ok((K, P)) = eltype(P) === (real && _key_kind(leaves, K) === :real ? Float64 : ComplexF64)
     eltype(V) === T && eltype(peak_amps) === T && all(port_ok, ports) && all(joint_ok, joint_ports) ||
         error("internal error: the node on modes $(modes(node)) is classified $(real ? "real" : "complex"), but its " *
               "vectors are $(eltype(V)), its peak amplitudes $(eltype(peak_amps)), its port types " *
@@ -999,11 +868,8 @@ end
 The materialization of `node` (a node or a [`GivenSystem`](@ref) of the tree `sys` was built from).
 """
 function materialized(sys::System, node::Union{Node,GivenSystem})
-    stack = MaterializedNode[sys.root]
-    while !isempty(stack)
-        mn = pop!(stack)
+    for mn in _all_nodes(sys.root)
         mn.node === node && return mn
-        append!(stack, (c for c in mn.children if c isa MaterializedNode))
     end
     throw(ArgumentError("node is not part of this system's tree"))
 end
@@ -1098,21 +964,9 @@ mode of a leaf in real arithmetic), complex for a grid's imaginary `n` or on a c
 It equals `port(sys, mode, nport(), leaf)` when that port was formed.
 """
 function charge_port(sys::System, mode::Symbol)
-    leaf = _leaf_holding(sys.root, mode)
-    leaf === nothing && throw(ArgumentError("mode :$mode is not a basis child of any node of this system"))
-    a = axis_of(leaf.node, mode)
-    b = leaf.children[a]
-    V, dims = leaf.vectors, leaf.dims
-    return _port_matrix(V, dims, a, localop(b, nport()), character(b, nport()))
-end
-
-# The materialized node with a `mode => basis` child, or `nothing`.
-function _leaf_holding(root::MaterializedNode, mode::Symbol)
-    stack = MaterializedNode[root]
-    while !isempty(stack)
-        mn = pop!(stack)
-        mn.node isa Node && any(ch -> ch isa Pair && ch.first === mode, mn.node.children) && return mn
-        append!(stack, (c for c in mn.children if c isa MaterializedNode))
+    holds_mode(mn) = mn.node isa Node && any(ch -> ch isa Pair && ch.first === mode, mn.node.children)
+    for mn in _all_nodes(sys.root)
+        holds_mode(mn) && return _joint_port(mn.node, _mode_leaves(mn.node), mn.children, mn.dims, mn.vectors, [(mode, nport())])
     end
-    return nothing
+    throw(ArgumentError("mode :$mode is not a basis child of any node of this system"))
 end

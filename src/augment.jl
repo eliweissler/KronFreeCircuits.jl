@@ -39,9 +39,6 @@ function _reduced_terms(parent::Node, terms::Vector{Term})
     return Term[t for t in terms if t in straddling || reaches(t)]
 end
 
-# The sorted key of the factors of `t` on the modes in `inside`.
-_key_in(t::Term, inside) = filter(((m, p),) -> m in inside, _factor_key(t))
-
 """
     child_keys(parent, terms, child) -> Vector{_FactorKey}
 
@@ -57,6 +54,13 @@ function child_keys(parent::Node, terms::Vector{Term}, child::Node)
         isempty(K) || K in keys || push!(keys, K)
     end
     return keys
+end
+
+# The keys of `child_keys` split into the ports (one factor) and the joint ports (more) that `_solve_node` forms.
+function _split_keys(keys::Vector{_FactorKey})
+    ports = Tuple{Symbol,Port}[only(K) for K in keys if length(K) == 1]
+    joint = _FactorKey[K for K in keys if length(K) > 1]
+    return ports, joint
 end
 
 """
@@ -153,8 +157,6 @@ function union_basis(sources::Vector{BasisSource}; m::Integer, drop::Real = 1e-6
         size(s.vectors, 1) == nrow ||
             throw(ArgumentError("source \"$(s.label)\" has vectors of length $(size(s.vectors, 1)), " *
                                 "but source \"$(sources[1].label)\" has vectors of length $nrow"))
-        size(s.vectors, 2) == length(s.energies) ||
-            throw(ArgumentError("source \"$(s.label)\" has $(size(s.vectors, 2)) columns but $(length(s.energies)) energies"))
         for j in axes(s.vectors, 2)
             abs(norm(view(s.vectors, :, j)) - 1) <= 1e-8 ||
                 throw(ArgumentError("column $j of source \"$(s.label)\" is not a unit vector (norm $(norm(view(s.vectors, :, j))))"))
@@ -308,16 +310,17 @@ function _check_augmented(root::Node, augmented::AbstractVector, previous, θ::N
     return parents
 end
 
-# `a` must have been built at `θ` in every parameter its stored terms depend on (a parameter absent from either side differs).
-function _check_augmented_θ(a::AugmentedChild, θ::NamedTuple)
-    deps = unique!(reduce(vcat, (t.coeff.deps for t in a.terms); init=Symbol[]))
-    for p in deps
+# `a` must have been built at `θ` in every parameter that `terms` depend on (a parameter absent from either side differs).
+function _check_augmented_θ(a::AugmentedChild, θ::NamedTuple, terms=a.terms)
+    for t in terms, p in t.coeff.deps
+        haskey(a.θ, p) && haskey(θ, p) && a.θ[p] == θ[p] && continue
         built = haskey(a.θ, p) ? repr(a.θ[p]) : "(absent)"
         now = haskey(θ, p) ? repr(θ[p]) : "(absent)"
-        haskey(a.θ, p) && haskey(θ, p) && a.θ[p] == θ[p] && continue
-        throw(ArgumentError("the augmented child on modes $(modes(a.node)) was built at $p = $built, but this call has " *
-                            "$p = $now, and its terms depend on $p; rebuild the augmented child at the new θ"))
+        throw(ArgumentError("the augmented child on modes $(modes(a.node)) was built at $p = $built, but is used at " *
+                            "$p = $now, and a term inside it depends on $p; rebuild the augmented child (and its bare " *
+                            "solve) at the new θ"))
     end
+    return nothing
 end
 
 """
@@ -355,7 +358,7 @@ function _augmented_node(a::AugmentedChild, ports::Vector{Tuple{Symbol,Port}}, j
     P = copy(s.ports)
     J = copy(s.joint_ports)
     for (mode, p) in missing_ports
-        P[(mode, p)] = _node_port(s.node, leaves, s.children, s.dims, s.vectors, mode, p)
+        P[(mode, p)] = _joint_port(s.node, leaves, s.children, s.dims, s.vectors, [(mode, p)])
     end
     for K in missing_joint
         J[K] = _joint_port(s.node, leaves, s.children, s.dims, s.vectors, K)

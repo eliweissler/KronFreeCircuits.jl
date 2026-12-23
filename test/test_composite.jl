@@ -1,4 +1,4 @@
-using KronFreeCircuits: _port_matrix, DenseOp, Term, Factor, Coefficient, materialized, operator, _mode_leaves, _key_character
+using KronFreeCircuits: _sandwich, _apply_ops, DenseOp, Term, Factor, Coefficient, materialized, operator, _mode_leaves, _key_kind
 
 # Two modes, `c` compact and `e` extended, coupled by one cosine on both: its factors `expiphi(±1)` on `c` and `e`.
 const ce_json = """
@@ -11,17 +11,19 @@ const ce_json = """
  "cosines": [{"energy": "E_J", "omega": [1, 1], "offset": "0"}]}
 """
 
-@testset "_port_matrix over several axes equals the Kronecker sandwich" begin
+@testset "V' (⊗ₐ Oₐ) V over several axes equals the Kronecker sandwich" begin
+    port_matrix(V, dims, ops) = V' * _apply_ops(V, dims, ops)
     rng = MersenneTwister(11); dims = [3, 4, 2]
     V = randn(rng, ComplexF64, prod(dims), 5)
     A1 = randn(rng, ComplexF64, 3, 3); A3 = randn(rng, ComplexF64, 2, 2)
     ops = [(1, DenseOp(A1)), (3, DenseOp(A3))]
-    P = _port_matrix(V, dims, ops)
+    P = port_matrix(V, dims, ops)
     @test P ≈ V' * kron(A3, Matrix(I, 4, 4), A1) * V atol=1e-12 * norm(V)^2 * norm(A1) * norm(A3)
-    @test _port_matrix(V, dims, 1, DenseOp(A1)) == _port_matrix(V, dims, [(1, DenseOp(A1))])
+    key = [(:a, nport())]                                       # any key: on complex vectors only the operators count
+    @test _sandwich(nothing, dims, V, V, key, [(1, DenseOp(A1), key)]) == port_matrix(V, dims, [(1, DenseOp(A1))])
     Vr = randn(rng, prod(dims), 5)
-    @test _port_matrix(Vr, dims, [(1, DenseOp(real(A1))), (3, DenseOp(real(A3)))]) isa Matrix{Float64}
-    @test_throws ArgumentError _port_matrix(V, dims, [(1, DenseOp(A1)), (1, DenseOp(A1))])
+    @test port_matrix(Vr, dims, [(1, DenseOp(real(A1))), (3, DenseOp(real(A3)))]) isa Matrix{Float64}
+    @test_throws ArgumentError port_matrix(V, dims, [(1, DenseOp(A1)), (1, DenseOp(A1))])
 end
 
 # With `c` on a `ChargeBasis` (real `expiphi`) and `e` on a `PhaseGrid` (paired `expiphi`), the cosine's terms have no
@@ -111,6 +113,31 @@ projected_spectrum(sys, root, Hflat) = begin
     eigvals(Hermitian(P' * Hflat * P))
 end
 
+# A given operator with real and imaginary parts (character `:general`) in a joint port of a real child: the root's term
+# n_q ⊗ g_r ⊗ n_s makes the root complex, and the child, real on its own terms, forms the port of (n_q, g_r).
+@testset "joint port with a :general factor on a real child, against the complex child" begin
+    using KronFreeCircuits: dense, localop
+    G = ComplexF64[0 1+im 0; 1-im 0 0.5im; 0 -0.5im 0]
+    r = GivenSystem(:r; energies=[0.0, 4.0, 8.5], operators=Dict(:g => G))
+    grid = PhaseGrid(-8, 8, 81)
+    term(c, fs...) = Term(Coefficient(c), [Factor(m, p) for (m, p) in fs])
+    K = [(:q, nport()), (:r, Port(:g, 0))]
+    terms = [term(1.0, (:q, n2port())), term(2.0, (:q, phi2port())), term(1.1, (:s, n2port())), term(0.8, (:s, phi2port())),
+             term(0.2, K..., (:s, nport()))]
+    tree(ar) = Node([Node([:q => grid, r]; solver=Dense(), keep=lowest(9), arithmetic=ar), :s => FockBasis(8; phi_zpf=0.8)];
+                    solver=Dense(), keep=lowest(6))
+    ta, tc = tree(:auto), tree(:complex)
+    sa, sc = materialize(ta, terms, (;)), materialize(tc, terms, (;))
+    child = ta.children[1]
+    @test arithmetic(sa, child) === :real && arithmetic(sc, tc.children[1]) === :complex && arithmetic(sa) === :complex
+    @test _key_kind(_mode_leaves(ta), K) === :general
+    @test energies(sa) ≈ energies(sc) atol=1e-10
+    P, V = port(sa, K, child), eigenvectors(sa, child)
+    @test P isa Matrix{ComplexF64} && !all(iszero, real(P)) && !all(iszero, imag(P))
+    @test P ≈ V' * kron(G, dense(localop(grid, nport()))) * V atol=1e-11
+    @test P ≈ port(sc, K, tc.children[1]) atol=1e-9                                       # the same phase convention in both
+end
+
 # `g n_b φ_c n_d` makes the key `(n_b, φ_c)` imaginary: the real-arithmetic child `bc` forms it as a purely imaginary matrix, which the real root consumes.
 @testset "imaginary joint key consumed at a real root, against the complex twin and the projected flat Hamiltonian" begin
     using KronFreeCircuits: dense, localop
@@ -131,7 +158,7 @@ end
     @test arithmetic(sr) === :real && arithmetic(sr, bc) === :real
     @test arithmetic(sc) === :complex
     K = [(:b, nport()), (:c, phiport())]
-    @test _key_character(_mode_leaves(rootr), K).kind === :imaginary
+    @test _key_kind(_mode_leaves(rootr), K) === :imaginary
     Pj = port(sr, K, bc)
     @test Pj isa Matrix{ComplexF64} && iszero(real(Pj))
     Vbc = eigenvectors(sr, bc)

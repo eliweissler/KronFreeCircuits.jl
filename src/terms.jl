@@ -14,13 +14,13 @@ end
 Base.:(==)(a::Port, b::Port) = a.kind === b.kind && a.k == b.k
 Base.hash(p::Port, h::UInt) = hash(p.k, hash(p.kind, hash(:Port, h)))
 
-const _PORTS_DOC = """
+"""
     nport(), n2port(), phiport(), phi2port(), expiphi(k), exp2pin(k) -> Port
 
 The single-mode ports are the charge `n`, `n²`, the phase `φ`, `φ²`, `exp(i k φ)` and `exp(2π i k n)`.
 Which ports a mode serves depends on its basis. A compact mode in a `ChargeBasis` has no `φ`, for example.
 """
-@doc _PORTS_DOC nport() = Port(:n, 0)
+nport() = Port(:n, 0)
 "The port `n2port()`. See [`nport`](@ref)."
 n2port() = Port(:n2, 0)
 "The port `phiport()`. See [`nport`](@ref)."
@@ -32,8 +32,6 @@ expiphi(k::Real) = Port(:expiphi, k)
 "The port `exp2pin(k)`. See [`nport`](@ref)."
 exp2pin(k::Real) = Port(:exp2pin, k)
 
-const _POLY_PORTS = (n=nport, n2=n2port, phi=phiport, phi2=phi2port)
-
 """
     port_of_kind(kind::Symbol, k=0.0) -> Port
 
@@ -41,13 +39,11 @@ The `Port` named by `kind` (`:n, :n2, :phi, :phi2, :expiphi, :exp2pin`).
 `k` is the exponent coefficient of the exponential ports and must be zero for the others.
 """
 function port_of_kind(kind::Symbol, k::Real=0.0)
-    if haskey(_POLY_PORTS, kind)
-        iszero(k) || throw(ArgumentError("port kind :$kind takes no exponent, got k = $k"))
-        return _POLY_PORTS[kind]()
-    end
-    kind === :expiphi && return expiphi(k)
-    kind === :exp2pin && return exp2pin(k)
-    throw(ArgumentError("unknown port kind :$kind; expected :n, :n2, :phi, :phi2, :expiphi or :exp2pin"))
+    kind in (:n, :n2, :phi, :phi2, :expiphi, :exp2pin) ||
+        throw(ArgumentError("unknown port kind :$kind; expected :n, :n2, :phi, :phi2, :expiphi or :exp2pin"))
+    kind in (:expiphi, :exp2pin) || iszero(k) ||
+        throw(ArgumentError("port kind :$kind takes no exponent, got k = $k"))
+    return Port(kind, k)
 end
 
 """
@@ -90,7 +86,7 @@ function _iszero_ex(ex::Expr)
     op === :/ && return _iszero_ex(args[1])
     return false
 end
-_iszero(c::Coefficient) = iszero_expr(c) || _iszero_ex(c.ex)
+_iszero(c::Coefficient) = _iszero_ex(c.ex)
 
 # Sum of coefficients, skipping those that are identically zero.
 function _sum(cs)
@@ -114,7 +110,7 @@ the diagonal terms `4 E_C[i,i] n_i²` (`n2port()`), the cross terms `4 (E_C[i,j]
 constant of [`constant_term`](@ref), so the offset charge enters only through the linear and constant
 pieces.
 A compact mode on a [`PeriodicGrid`](@ref) is expanded exactly like one in the charge basis (the
-periodic gauge, design 2026-10-30). A literal `n_g = "0"` drops its linear term.
+periodic gauge). A literal `n_g = "0"` drops its linear term.
 """
 function circuit_terms(spec::Spec)
     N = length(spec.modes)

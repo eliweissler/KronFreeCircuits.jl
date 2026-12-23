@@ -17,12 +17,11 @@ A square dense matrix `M` as a [`LocalOp`](@ref KronFreeCircuits.LocalOp).
 """
 struct DenseOp{T<:Number} <: LocalOp
     M::Matrix{T}
-    function DenseOp{T}(M::Matrix{T}) where {T<:Number}
+    function DenseOp(M::Matrix{T}) where {T<:Number}
         size(M, 1) == size(M, 2) || throw(DimensionMismatch("DenseOp requires a square matrix, got $(size(M))"))
         return new{T}(M)
     end
 end
-DenseOp(M::Matrix{T}) where {T<:Number} = DenseOp{T}(M)
 DenseOp(A::AbstractMatrix{T}) where {T<:Number} = DenseOp(Matrix{float(T)}(A))
 
 """
@@ -44,7 +43,7 @@ struct BandedOp{T<:Number} <: LocalOp
     n::Int
     offsets::Vector{Int}
     weights::Vector{Vector{T}}
-    function BandedOp{T}(n::Int, offsets::Vector{Int}, weights::Vector{Vector{T}}) where {T<:Number}
+    function BandedOp(n::Int, offsets::Vector{Int}, weights::Vector{Vector{T}}) where {T<:Number}
         n >= 0 || throw(ArgumentError("BandedOp requires n >= 0, got $n"))
         length(offsets) == length(weights) ||
             throw(DimensionMismatch("BandedOp: $(length(offsets)) offsets but $(length(weights)) weight vectors"))
@@ -53,7 +52,6 @@ struct BandedOp{T<:Number} <: LocalOp
         return new{T}(n, offsets, weights)
     end
 end
-BandedOp(n::Int, offsets::Vector{Int}, weights::Vector{Vector{T}}) where {T<:Number} = BandedOp{T}(n, offsets, weights)
 
 """
     ShiftOp(n, s, factor)
@@ -65,12 +63,11 @@ struct ShiftOp{T<:Number} <: LocalOp
     n::Int
     s::Int
     factor::T
-    function ShiftOp{T}(n::Int, s::Int, factor::T) where {T<:Number}
+    function ShiftOp(n::Int, s::Int, factor::T) where {T<:Number}
         n >= 0 || throw(ArgumentError("ShiftOp requires n >= 0, got $n"))
         return new{T}(n, s, factor)
     end
 end
-ShiftOp(n::Int, s::Int, factor::T) where {T<:Number} = ShiftOp{T}(n, s, factor)
 
 # The element type of an operator's data (the type `diagonal`, `dense` and `sparse` return).
 Base.eltype(::DenseOp{T}) where {T} = T
@@ -121,13 +118,7 @@ function dense(op::BandedOp{T}) where {T}
     end
     return A
 end
-function dense(op::ShiftOp{T}) where {T}
-    A = zeros(T, op.n, op.n)
-    for i in 1:op.n
-        1 <= i + op.s <= op.n && (A[i+op.s, i] = op.factor)
-    end
-    return A
-end
+dense(op::ShiftOp) = Matrix(sparse(op))
 
 # Sparse matrices built from each operator's own data (never through `dense`), in the element
 # type `dense` returns.
@@ -157,14 +148,14 @@ For real data `imagpart` has zero data.
 function realpart end
 @doc (@doc realpart) imagpart
 function imagpart end
-realpart(op::DenseOp) = DenseOp(Matrix{Float64}(real.(op.M)))
-imagpart(op::DenseOp) = DenseOp(Matrix{Float64}(imag.(op.M)))
-realpart(op::DiagonalOp) = DiagonalOp(Vector{Float64}(real.(op.d)))
-imagpart(op::DiagonalOp) = DiagonalOp(Vector{Float64}(imag.(op.d)))
-realpart(op::BandedOp) = BandedOp(op.n, copy(op.offsets), [Vector{Float64}(real.(w)) for w in op.weights])
-imagpart(op::BandedOp) = BandedOp(op.n, copy(op.offsets), [Vector{Float64}(imag.(w)) for w in op.weights])
-realpart(op::ShiftOp) = ShiftOp(op.n, op.s, Float64(real(op.factor)))
-imagpart(op::ShiftOp) = ShiftOp(op.n, op.s, Float64(imag(op.factor)))
+realpart(op::LocalOp) = _mapdata(x -> Float64(real(x)), op)
+imagpart(op::LocalOp) = _mapdata(x -> Float64(imag(x)), op)
+
+# The operator of the same structure with `f` applied to every stored number.
+_mapdata(f, op::DenseOp) = DenseOp(f.(op.M))
+_mapdata(f, op::DiagonalOp) = DiagonalOp(f.(op.d))
+_mapdata(f, op::BandedOp) = BandedOp(op.n, copy(op.offsets), [f.(w) for w in op.weights])
+_mapdata(f, op::ShiftOp) = ShiftOp(op.n, op.s, f(op.factor))
 
 """
     infnorm(op::LocalOp) -> Float64
