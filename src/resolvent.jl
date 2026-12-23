@@ -277,9 +277,10 @@ function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::Abstra
     T .-= QB
     tr = vec(Array(_colnorms(T)))
     goal = tol .* b
+    # The residual tests below are written so that a NaN residual fails them.
     done() = all(met .| atfloor)
     for j in 1:n
-        met[j] || atfloor[j] || tr[j] > cap[j] || (atfloor[j] = true)      # at maxiter, but at the round-off floor
+        met[j] || atfloor[j] || (atfloor[j] = tr[j] <= cap[j])     # at maxiter, but at the round-off floor
     end
     if !done()
         j = findfirst(.!(met .| atfloor))
@@ -290,11 +291,11 @@ function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::Abstra
     met0 = copy(met)                                               # met the target by the recurrence
     for j in 1:n
         j in from_start && continue
-        if met[j] && tr[j] > 10 * goal[j]
+        if met[j] && !(tr[j] <= 10 * goal[j])
             met[j] = false
             atfloor[j] = true                                      # the recurrence went below the true floor
         end
-        atfloor[j] && tr[j] > cap[j] &&
+        atfloor[j] && !(tr[j] <= cap[j]) &&
             error("the linear solve on the complement did not converge at column $j: " *
                   (met0[j] ? "it met its tolerance $tol by the recurrence, but its true residual is " *
                              "$(tr[j] / b[j]) relative to its complement part, above 10 × $tol, and " :

@@ -40,6 +40,23 @@ using KronFreeCircuits: _complement_solve, _full_diagonal, with_block_capacity, 
     end
 end
 
+@testset "a solve whose residual is not a number is an error, not a result" begin
+    # The coupling is 1e160 u at u = 3e-161, so ∂H/∂u ≈ 1e160 is finite but the squares in its column norms overflow. The
+    # conjugate gradient then returns NaN with no iteration, where the dense route has finite derivatives.
+    text = replace(read(fixture("two_transmons.json"), String), "\"g\"]" => "\"u\"]", "g/8" => "1e160*u/8")
+    function solved(solver)
+        c = dc_two_transmons(; leafkeep=12, solver, compute=8)
+        θ = merge(Base.structdiff(c.θ, (; g=0)), (; u=3e-161))
+        return quiet(() -> materialize(c.root, KronFreeCircuits.parse_spec(text), θ))
+    end
+    @test all(isfinite, eigenvectors(derivatives(solved(Dense()); wrt=:u), :u))
+    @test_throws "did not converge at column 1: true residual NaN" derivatives(solved(LOBPCG(tol=1e-11)); wrt=:u)
+    # the internal solve itself, given one right-hand side that is not finite beside a good one
+    sys = dc_solve(dc_two_transmons(; leafkeep=8)); H = with_block_capacity(operator(sys), 4)
+    F = eigen(Hermitian(Matrix(operator(sys)))); B = randn(MersenneTwister(6), 64, 2); B[1, 2] = NaN
+    @test_throws "did not converge at column 2" _complement_solve(H, _full_diagonal(H), F.vectors[:, 1:6], B, F.values[1:2]; tol=1e-10, maxiter=5000)
+end
+
 @testset "the complement solve in groups of columns" begin
     c = dc_two_transmons(; leafkeep=8); sys = dc_solve(c)
     H = with_block_capacity(operator(sys), 4); M = Matrix(operator(sys)); F = eigen(Hermitian(M))
