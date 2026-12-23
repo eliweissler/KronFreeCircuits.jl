@@ -32,13 +32,12 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple,CO
     cx::M                # A† − A, A† or O†A for a complex collapse operator (0×0 without one)
     cxr::RM              # [Re | Im] of A† − A, A† or O†A for a real collapse operator (0×0 without one)
     c::Vector{Float64}   # f_k at the last update
-    names::Vector{String}    # the drives' keys, for errors
     t::Float64           # the time of the last update
 end
 
 function _update!(L::BareLiouvillian, p, t)
     L.t = t
-    _coefficients!(L.c, L.fs, p, t, 1, L.names)
+    _coefficients!(L.c, L.fs, p, t)
     return L
 end
 
@@ -397,10 +396,10 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     cplx = cc || any(O -> !(eltype(O) <: Real), all_ops)
     ρr = similar(Ωd, ComplexF64, N, N)
     xr = similar(Ωd, Float64, pack ? N : 0, pack ? 2N : 0)
-    A = BareLiouvillian(Ωd, frame === :interaction, H, ops, Tuple(f for (_, f) in drives), cops, pack,
+    A = BareLiouvillian(Ωd, frame === :interaction, H, ops, _real_drives(drives), cops, pack,
                         fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
                         xr, similar(xr), similar(ρr, cc ? N : 0, cc ? N : 0), similar(xr, cr ? N : 0, cr ? 2N : 0),
-                        zeros(length(drives)), String[string(k) for (k, _) in drives], 0.0)
+                        zeros(length(drives)), 0.0)
     B = kernels === :fast ? _bare_fast(A, collect(Int, materialized(sys, node).dims), on) : A
     F = _scimlop(B, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)

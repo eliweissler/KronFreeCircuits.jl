@@ -406,7 +406,7 @@ function _bare_fast(A::BareLiouvillian, dims::Vector{Int}, on)
     H0 = thin(A.H0, H0prog)
     ops = Tuple(thin(O, prog) for (O, prog) in zip(A.ops, drv))
     ref = BareLiouvillian(A.Ω, A.interaction, H0, ops, A.fs, rest, pack, A.ph, A.ρr, A.Z, yc, xr,
-                          pack ? A.yr : similar(A.yr, 0, 0), cx, cr ? A.cxr : similar(A.cxr, 0, 0), A.c, A.names, A.t)
+                          pack ? A.yr : similar(A.yr, 0, 0), cx, cr ? A.cxr : similar(A.cxr, 0, 0), A.c, A.t)
     tab = _fast_table_args(D, R, dims, on)
     return BareFast(ref, H0prog === nothing ? nothing : Vector{S}(H0prog),
                     Union{Nothing,Vector{S}}[s === nothing ? nothing : Vector{S}(s) for s in drv], Vector{S}(noise),

@@ -352,22 +352,12 @@ function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})
     return ComplexF64(sum(diag(_observe(O, ρ.data))))
 end
 
-# The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed. `names`
-# (the drives' keys) is given where the coefficients must be real.
-_coefficients!(c, ::Tuple{}, p, t, k, names) = c
-function _coefficients!(c, fs::Tuple, p, t, k, names)
-    x = first(fs)(p, t)
-    c[k] = names === nothing ? x : _real_coefficient(x, k, names)
-    return _coefficients!(c, Base.tail(fs), p, t, k + 1, names)
+# The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed.
+_coefficients!(c, ::Tuple{}, p, t, k=1) = c
+function _coefficients!(c, fs::Tuple, p, t, k=1)
+    c[k] = first(fs)(p, t)
+    return _coefficients!(c, Base.tail(fs), p, t, k + 1)
 end
-# A real value, or a complex one whose imaginary part is exactly zero, at its real part. Anything else is refused.
-@inline _real_coefficient(x::Real, k, names) = x
-@inline _real_coefficient(x::Complex, k, names) = iszero(imag(x)) ? real(x) : _not_real(k, names[k], x)
-_real_coefficient(x, k, names) = _not_real(k, names[k], x)
-@noinline _not_real(k, name, x) =
-    throw(ArgumentError("the coefficient of drive $k, $name, returned $(repr(x)) of type $(typeof(x)). The coefficients " *
-                        "of drive_liouvillian must be real. A complex value is taken only when its imaginary part is " *
-                        "exactly zero"))
 
 # The operator over the callable `f` on a basis of dimension N: on an N-vector (`batch = false`) or on N×m blocks of
 # any m (`batch = true`).
@@ -492,24 +482,26 @@ function _check_drives(drives)
     return drives
 end
 
-# The coefficient of a real dressed port in the lab frame, whose term QuantumToolbox keeps real. A real value passes as
-# it is, a complex one with zero imaginary part as its real part, and any other throws naming the drive, where it would
-# otherwise fail inside the solver.
-struct RealCoefficient{F} <: Function
+# The coefficient f of drive k where it must be real. A real value passes as it is, a complex one whose imaginary part
+# is exactly zero as its real part, and any other throws naming the drive. `why(x)` ends that message.
+struct RealCoefficient{F,W} <: Function
     f::F
     k::Int
     name::String
+    why::W
 end
-@inline function (g::RealCoefficient)(p, t)
-    x = g.f(p, t)
-    x isa Real && return x
-    iszero(imag(x)) || _complex_on_real(g, x)
-    return real(x)
-end
-@noinline _complex_on_real(g, x) =
-    throw(ArgumentError("the coefficient of drive $(g.k), $(g.name), returned $(repr(x)). Its port is real in the " *
-                        "dressed basis and the lab frame keeps such a term real. frame=:interaction or basis=:bare takes " *
-                        "a complex coefficient"))
+@inline (g::RealCoefficient)(p, t) = _real_value(g, g.f(p, t))
+@inline _real_value(g, x::Real) = x
+@inline _real_value(g, x::Complex) = iszero(imag(x)) ? real(x) : _not_real(g, x)
+_real_value(g, x) = _not_real(g, x)
+@noinline _not_real(g, x) =
+    throw(ArgumentError("the coefficient of drive $(g.k), $(g.name), returned $(repr(x))" * g.why(x)))
+_real_port(x) = ". Its port is real in the dressed basis and the lab frame keeps such a term real. frame=:interaction or " *
+                "basis=:bare takes a complex coefficient"
+_real_liouvillian(x) = " of type $(typeof(x)). The coefficients of drive_liouvillian must be real. A complex value is " *
+                       "taken only when its imaginary part is exactly zero"
+# the coefficients of a master equation
+_real_drives(drives) = Tuple(RealCoefficient(f, k, string(key), _real_liouvillian) for (k, (key, f)) in enumerate(drives))
 
 function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            frame::Symbol=:lab, n=nothing, on=Array, batch::Bool=false)
@@ -522,7 +514,7 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         H0 = qt_hamiltonian(sys, node; n)
         isempty(drives) && return QobjEvo(H0), Frame(nothing, false, :dressed)
         terms = [(P = 2π * _dressed_port(sys, k, node, n);
-                  (Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k)) : f))
+                  (Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k), _real_port) : f))
                  for (i, (k, f)) in enumerate(drives)]
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
@@ -559,7 +551,7 @@ _op_storage(A::InteractionApply) = _op_storage(A.H0)
 
 function _update!(A::InteractionApply, p, t)
     A.t = t
-    _coefficients!(A.c, A.fs, p, t, 1, nothing)
+    _coefficients!(A.c, A.fs, p, t)
     return A
 end
 
@@ -648,7 +640,7 @@ function SMO.update_coefficients!(L::DressedInteraction, u, p, t; kwargs...)
     _take!(L.busy)
     try
         L.ph .= cis.(L.Ω .* t)
-        _coefficients!(L.c, L.fs, p, t, 1, nothing)
+        _coefficients!(L.c, L.fs, p, t)
     finally
         _give!(L.busy)
     end
@@ -840,13 +832,12 @@ mutable struct DressedLiouvillian{V,C,M,RM,RV,O<:Tuple,F<:Tuple}
     pop::RV              # diag ρ
     gain::RV             # rates · pop
     c::Vector{Float64}   # f_k at the last update
-    names::Vector{String}    # the drives' keys, for errors
     t::Float64           # the time of the last update
 end
 
 function _update!(L::DressedLiouvillian, p, t)
     L.t = t
-    _coefficients!(L.c, L.fs, p, t, 1, L.names)
+    _coefficients!(L.c, L.fs, p, t)
     return L
 end
 
@@ -976,10 +967,9 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     hasc = any(P -> !(eltype(P) <: Real), ops)
     m = hasc ? n : 0                                              # complex buffers only for complex ports
     ph = fill!(similar(Ωd, ComplexF64), 1)
-    A = DressedLiouvillian(Ωd, frame === :interaction, ops, Tuple(f for (_, f) in drives), hasc, adapt(on, damp), Rd,
-                           ph, similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
-                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)),
-                           String[string(k) for (k, _) in drives], 0.0)
+    A = DressedLiouvillian(Ωd, frame === :interaction, ops, _real_drives(drives), hasc, adapt(on, damp), Rd, ph,
+                           similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
+                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
     F = _scimlop(B, n^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
