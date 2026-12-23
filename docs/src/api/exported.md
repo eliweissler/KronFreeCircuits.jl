@@ -115,6 +115,12 @@ load_node
 load_metadata
 ```
 
+### Gate fidelity
+
+```@docs
+average_gate_fidelity
+```
+
 ### QuantumToolbox
 
 ```@docs

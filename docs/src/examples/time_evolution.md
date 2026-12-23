@@ -265,12 +265,12 @@ end
 σcz = s[end]
 U = cz(σcz)
 ph = angle.(diag(U))
-Vcz = Diagonal(cis.([ph[1], ph[2], ph[3], ph[2] + ph[3] - ph[1] + π]))   # CZ up to single-qubit phases
+undo = Diagonal(cis.([-ph[1], -ph[2], -ph[3], ph[1] - ph[2] - ph[3]]))   # takes out the single-qubit phases
 (σ=σcz, T=6σcz, cphase_deg=rad2deg(cphase(U)), leakage=1 - minimum(sum(abs2, U; dims=1)),
- error=1 - real(abs2(tr(Vcz' * U)) + tr(U' * U)) / 20)
+ error=1 - average_gate_fidelity(U, Diagonal([1, 1, 1, -1]); correction=undo))
 ```
 
-The error is the average gate infidelity against a CZ with the single-qubit phases of the gate.
+The error is the average gate infidelity against a CZ (see [`average_gate_fidelity`](@ref)), after a correction that takes out the single-qubit phases.
 Most of it is leakage out of the computational states.
 The printed `leakage` is that of the worst start state, so it is larger than the average error.
 

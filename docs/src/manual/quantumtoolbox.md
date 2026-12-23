@@ -202,6 +202,33 @@ The default is the simpler code that `:fast` is tested against, and the dressed 
 Per-child tables are local noise, a different model from dressed tables even without coupling (see [Limitations and pitfalls](@ref "Time evolution")).
 Their dressed equivalent is one dressed `c_op` `V' * kron(…) * V` per entry of the table, with axis 1 last in `kron`.
 
+## Gate fidelity
+
+[`average_gate_fidelity`](@ref) compares a gate with a target unitary, averaged over all pure input states, and counts leakage as an error.
+The gate is a matrix, a list of Kraus operators, or a function that takes an input matrix to the output.
+The function form works with a master equation.
+
+Here the two lowest dressed states sit for 1 ns while transmon 2 decays, and the target is to leave them alone.
+The function starts in those two states and returns only their block of the result.
+
+```@example qt
+Li, fi = drive_liouvillian(sys, []; basis=:bare, jumps=[t2 => R])    # no drive, transmon 2 decays as above
+W = eigenvectors(sys)[:, 1:2]                                        # the two lowest dressed states in the bare basis
+function idle(ρ)
+    ρT = mesolve(Li, Qobj(W * ρ * W'; dims=36), [0.0, 1.0]; tol..., progress_bar=Val(false)).states[end]
+    return W' * to_lab(fi, ρT, 1.0).data * W
+end
+target = Matrix(I, 2, 2)
+undo = Diagonal(cis.(2π * (E[1:2] .- E[1]) * 1.0))                   # takes out the phase from the energy difference
+(plain=average_gate_fidelity(idle, target), corrected=average_gate_fidelity(idle, target; correction=undo))
+```
+
+The `correction` is any unitary you choose, applied after the gate.
+Without it, the phase between the two states counts as an error.
+With it, only the decay is left.
+
+The function runs once for each of the `d²` inputs, so a two-qubit gate takes 16 solves.
+
 ## Running on a GPU
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts bare Hamiltonians and all Liouvillians on the GPU.
