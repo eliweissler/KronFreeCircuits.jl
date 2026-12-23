@@ -30,7 +30,7 @@ using KronFreeCircuits: Term, Factor, Coefficient, dense, localop, operator, wit
         @test energies(sys) ≈ eigvals(Hermitian(P' * Hflat * P)) atol=1e-12
         @test eigenvectors(sys)' * eigenvectors(sys) ≈ I
         if previous !== nothing
-            @test _initial_block(previous.root, sys.root.dims, length(energies(sys))) === nothing
+            @test _initial_block(previous.root, sys.root.dims, length(energies(sys)), eltype(previous.root.vectors)) === nothing
         end
         previous = sys
     end

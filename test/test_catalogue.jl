@@ -333,8 +333,7 @@ end
     perm = [3, 1, 5, 2, 4]; ph = cis.(2π .* rand(k))
     function phased(sys, U)                                       # the same previous solution with V -> V U
         r = sys.root
-        mn = KronFreeCircuits.MaterializedNode(r.node, r.dims, r.energies, r.vectors * U, r.kept, r.ports, r.children,
-                                               r.peak_component, r.peak_amplitudes)
+        mn = hand_node(r.node, r.dims, r.energies, r.vectors * U, r.kept, r.ports, r.children, r.peak_component, r.peak_amplitudes)
         return KronFreeCircuits.System(mn, sys.spec, sys.terms, sys.θ, sys.constant)
     end
     # the fluxonium leaf is real by structure and its phases are signs: complex phases on the complex path, signs on the real one

@@ -150,8 +150,6 @@ function union_basis(sources::Vector{BasisSource}; m::Integer, drop::Real = 1e-6
         size(s.vectors, 1) == nrow ||
             throw(ArgumentError("source \"$(s.label)\" has vectors of length $(size(s.vectors, 1)), " *
                                 "but source \"$(sources[1].label)\" has vectors of length $nrow"))
-        size(s.vectors, 2) == length(s.energies) ||
-            throw(ArgumentError("source \"$(s.label)\" has $(size(s.vectors, 2)) columns but $(length(s.energies)) energies"))
         for j in axes(s.vectors, 2)
             abs(norm(view(s.vectors, :, j)) - 1) <= 1e-8 ||
                 throw(ArgumentError("column $j of source \"$(s.label)\" is not a unit vector (norm $(norm(view(s.vectors, :, j))))"))

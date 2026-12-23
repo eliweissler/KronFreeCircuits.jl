@@ -136,7 +136,7 @@ function _variant_pusher(mn::MaterializedNode, axisterms::Vector{AxisTerm})
     return function (value::Number, ops)
         iszero(value) && return nothing
         if real
-            fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, _key_character(leaves, Ka).kind, 1) for (a, op, Ka) in ops]
+            fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, _key_kind(leaves, Ka), 1) for (a, op, Ka) in ops]
             for r in _real_expansion(value, fs)
                 push!(axisterms, AxisTerm(r.coeff, r.factors))
             end

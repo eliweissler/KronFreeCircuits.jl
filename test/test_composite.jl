@@ -1,4 +1,4 @@
-using KronFreeCircuits: _sandwich, _apply_ops, DenseOp, Term, Factor, Coefficient, materialized, operator, _mode_leaves, _key_character
+using KronFreeCircuits: _sandwich, _apply_ops, DenseOp, Term, Factor, Coefficient, materialized, operator, _mode_leaves, _key_kind
 
 # Two modes, `c` compact and `e` extended, coupled by one cosine on both: its factors `expiphi(±1)` on `c` and `e`.
 const ce_json = """
@@ -130,7 +130,7 @@ end
     sa, sc = materialize(ta, terms, (;)), materialize(tc, terms, (;))
     child = ta.children[1]
     @test arithmetic(sa, child) === :real && arithmetic(sc, tc.children[1]) === :complex && arithmetic(sa) === :complex
-    @test _key_character(_mode_leaves(ta), K).kind === :general
+    @test _key_kind(_mode_leaves(ta), K) === :general
     @test energies(sa) ≈ energies(sc) atol=1e-10
     P, V = port(sa, K, child), eigenvectors(sa, child)
     @test P isa Matrix{ComplexF64} && !all(iszero, real(P)) && !all(iszero, imag(P))
@@ -158,7 +158,7 @@ end
     @test arithmetic(sr) === :real && arithmetic(sr, bc) === :real
     @test arithmetic(sc) === :complex
     K = [(:b, nport()), (:c, phiport())]
-    @test _key_character(_mode_leaves(rootr), K).kind === :imaginary
+    @test _key_kind(_mode_leaves(rootr), K) === :imaginary
     Pj = port(sr, K, bc)
     @test Pj isa Matrix{ComplexF64} && iszero(real(Pj))
     Vbc = eigenvectors(sr, bc)

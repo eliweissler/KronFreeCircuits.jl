@@ -172,7 +172,6 @@ function _axis_groups(node::Node, K::_FactorKey)
     end
     return [(a, _sortkey!(groups[a])) for a in sort!(collect(keys(groups)))]
 end
-_axis_groups(node::Node, t::Term) = _axis_groups(node, _factor_key(t))
 
 # The entries of a factor key, or of the sorted key of the term `t`, on the modes in `inside`.
 # For an ancestor's term and the modes of one of its nodes these all fall in one child of that ancestor. They make a

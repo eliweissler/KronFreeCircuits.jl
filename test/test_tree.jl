@@ -22,7 +22,7 @@ end
     cosine(s) = Term(Coefficient("E", [:E]), [Factor(:a, expiphi(s)), Factor(:b, expiphi(-s)), Factor(:c, expiphi(s)), Factor(:d, expiphi(-s))])
     single = Term(Coefficient("g", [:g]), [Factor(:b, nport()), Factor(:d, nport())])
     r = route(root, [cosine(1), cosine(-1), single])
-    @test _axis_groups(root, cosine(1)) == [(1, [(:a, expiphi(1)), (:b, expiphi(-1)), (:c, expiphi(1))]), (2, [(:d, expiphi(-1))])]
+    @test _axis_groups(root, KronFreeCircuits._factor_key(cosine(1))) == [(1, [(:a, expiphi(1)), (:b, expiphi(-1)), (:c, expiphi(1))]), (2, [(:d, expiphi(-1))])]
     rp, jp = required_ports(root, r)
     @test jp[abc] == [[(:a, expiphi(1)), (:b, expiphi(-1)), (:c, expiphi(1))], [(:a, expiphi(-1)), (:b, expiphi(1)), (:c, expiphi(-1))]]
     @test jp[ab] == [[(:a, expiphi(1)), (:b, expiphi(-1))], [(:a, expiphi(-1)), (:b, expiphi(1))]]

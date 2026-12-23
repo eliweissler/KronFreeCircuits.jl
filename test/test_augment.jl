@@ -83,7 +83,7 @@ end
     # a port the tree needs that the augmented child lacks is formed from its vectors, on a copy
     s = augB.solved
     bareonly = AugmentedChild(B, typeof(s)(s.node, s.dims, s.energies, s.vectors, s.kept, empty(s.ports), empty(s.joint_ports),
-                                           s.children, s.peak_component, s.peak_amplitudes), augB.basis, augB.terms, augB.θ, augB.report)
+                                           s.children, s.peak_component, s.peak_amplitudes, s.retained), augB.basis, augB.terms, augB.θ, augB.report)
     @test energies(@test_logs w8... materialize(root, spec, θ; augmented=[bareonly])) ≈ plain rtol=1e-9
     @test isempty(bareonly.solved.ports)
     # the augmented child records its θ: `materialize` refuses it at a θ that differs in a parameter its terms depend on,

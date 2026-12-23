@@ -95,17 +95,14 @@ function _factor_character(leaves::Dict{Symbol,Any}, f::Factor)
     end
 end
 
-# The conjugation character of the product `⊗ O` of a sorted factor key's operators, from its factors' characters:
-# `:general` if any factor is; else `:paired` if any factor is, its partner the sorted key of the factors' partners;
-# else `:real` or `:imaginary` by the product of the factors' signs `σ`, its partner the key itself.
-# For a singleton key it agrees with `_factor_character` (`kind`, and `[partner]`).
-# For a `:paired` key the `partner` does not carry the product of the non-paired factors' `σ`, so a consumer that needs `conj(⊗O) = σ ⊗O_partner` must recompute `prod(σ)` itself (nothing on this branch consumes `partner`).
-function _key_character(leaves::Dict{Symbol,Any}, K::_FactorKey)
-    chars = PortCharacter[_factor_character(leaves, Factor(m, p)) for (m, p) in K]
-    any(c -> c.kind === :general, chars) && return (kind=:general, partner=K)
-    any(c -> c.kind === :paired, chars) &&
-        return (kind=:paired, partner=_sortkey!(Tuple{Symbol,Port}[(m, c.partner) for ((m, _), c) in zip(K, chars)]))
-    return (kind=prod(σ, chars; init=1) == 1 ? :real : :imaginary, partner=K)
+# The kind of the conjugation character of the product `⊗ O` of a factor key's operators, from its factors' characters.
+# It is `:general` if any factor is, else `:paired` if any factor is. Otherwise it is `:imaginary` for an odd number of
+# imaginary factors and `:real` for an even one.
+function _key_kind(leaves::Dict{Symbol,Any}, K::_FactorKey)
+    kinds = [_factor_character(leaves, Factor(m, p)).kind for (m, p) in K]
+    :general in kinds && return :general
+    :paired in kinds && return :paired
+    return isodd(count(==(:imaginary), kinds)) ? :imaginary : :real
 end
 
 # The three test points: every parameter any coefficient uses, each drawn uniformly in [0.5, 2] from the fixed seed in
@@ -313,25 +310,3 @@ function _real_expansion(c::Number, factors::Vector{Tuple{Int,LocalOp,Symbol,Int
     end
     return out
 end
-
-# On factors `(axis, O_a, character)`: the signs `s` are those of the canonical ports (`_canonical_port`).
-function _real_expansion(c::Number, factors::Vector{Tuple{Int,LocalOp,PortCharacter}})
-    for (a, _, ch) in factors
-        ch.kind === :general &&
-            error("internal error: the factor $(_portname(ch.partner)) on axis $a of a real node has a :general character")
-    end
-    return _real_expansion(c, Tuple{Int,LocalOp,Symbol,Int}[(a, op, ch.kind, last(_canonical_port(ch))) for (a, op, ch) in factors])
-end
-
-"""
-    _real_axisterms(c, factors) -> Vector{AxisTerm{Float64}}
-
-The real terms of `Re(c ⊗_a O_a)` for `factors = [(axis, O_a, character), ...]`, namely `Re(c · i^{|S|}) ⊗_{a∈S} I_a ⊗_{a∉S} R_a`
-over the subsets `S` of the `:imaginary` (always in `S`) and `:paired` factors, with `R_a`, `I_a` the real and
-imaginary components (`realpart`, `imagpart`) of `O_a`. Terms with a zero coefficient are dropped.
-No terms are merged here. A node merges the real terms of all its routed terms by `(axis, mode, canonical port,
-component)` keys, the mode included because a node child's axis carries several modes (`_real_node_terms`).
-A `:general` factor is an internal error, since classification admits none on a real node.
-"""
-_real_axisterms(c::Number, factors::Vector{Tuple{Int,LocalOp,PortCharacter}}) =
-    AxisTerm{Float64}[AxisTerm(r.coeff, r.factors) for r in _real_expansion(c, factors)]
