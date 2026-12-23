@@ -24,13 +24,9 @@ end
 
 # The child's derivative of its port (a one-factor sub-key `Ka`) or joint port (several factors) as an operator.
 function _derivative_op(d::NodeDerivative, Ka::_FactorKey)
-    if length(Ka) == 1
-        haskey(d.ports, only(Ka)) ||
-            error("internal error: the child's derivative data lacks the port $(_key_string(Ka))")
-        return DenseOp(d.ports[only(Ka)])
-    end
-    haskey(d.joint_ports, Ka) || error("internal error: the child's derivative data lacks the joint port $(_key_string(Ka))")
-    return DenseOp(d.joint_ports[Ka])
+    P = length(Ka) == 1 ? get(d.ports, only(Ka), nothing) : get(d.joint_ports, Ka, nothing)
+    P === nothing && error("internal error: the child's derivative data lacks the port $(_key_string(Ka))")
+    return DenseOp(P)
 end
 
 """
@@ -55,17 +51,8 @@ function _derivative_operator(mn::MaterializedNode, terms::Vector{Term}, θ::Nam
     push_variant! = _variant_pusher(mn, axisterms)
     for t in terms
         ops = _axis_ops(mn.node, mn.children, _factor_key(t))
-        if :coefficients in parts
-            dc = differentiate(t.coeff, x)
-            iszero_expr(dc) || push_variant!(dc(θ), ops)
-        end
-        if :ports in parts
-            c = t.coeff(θ)
-            iszero(c) && continue
-            for set in _first_replacements(_op_axes(ops), dx)
-                push_variant!(c, _replace_ops(ops, set))
-            end
-        end
+        :coefficients in parts && push_variant!(differentiate(t.coeff, x)(θ), ops)
+        :ports in parts && _push_replaced!(push_variant!, t.coeff(θ), ops, _first_replacements(_op_axes(ops), dx))
     end
     :energies in parts && _push_energies!(axisterms, dx)
     return _operator_with_constant(mn, axisterms, differentiate(constant, x)(θ), on)
@@ -95,28 +82,12 @@ function _derivative_operator(mn::MaterializedNode, terms::Vector{Term}, θ::Nam
     for t in terms
         ops = _axis_ops(mn.node, mn.children, _factor_key(t))
         cx, cλ = differentiate(t.coeff, x), differentiate(t.coeff, λ)
-        if :coefficients in parts && !iszero_expr(cx)
-            cxλ = differentiate(cx, λ)
-            iszero_expr(cxλ) || push_variant!(cxλ(θ), ops)
-        end
+        :coefficients in parts && push_variant!(differentiate(cx, λ)(θ), ops)
         :ports in parts || continue
         axes = _op_axes(ops)
-        if !iszero_expr(cx)
-            v = cx(θ)
-            for set in _first_replacements(axes, dλ)
-                push_variant!(v, _replace_ops(ops, set))
-            end
-        end
-        if !iszero_expr(cλ)
-            v = cλ(θ)
-            for set in _first_replacements(axes, dx)
-                push_variant!(v, _replace_ops(ops, set))
-            end
-        end
-        c = t.coeff(θ)
-        for set in _second_replacements(axes, dx, dλ, dxλ)
-            push_variant!(c, _replace_ops(ops, set))
-        end
+        _push_replaced!(push_variant!, cx(θ), ops, _first_replacements(axes, dλ))
+        _push_replaced!(push_variant!, cλ(θ), ops, _first_replacements(axes, dx))
+        _push_replaced!(push_variant!, t.coeff(θ), ops, _second_replacements(axes, dx, dλ, dxλ))
     end
     :energies in parts && _push_energies!(axisterms, dxλ)
     return _operator_with_constant(mn, axisterms, differentiate(differentiate(constant, x), λ)(θ), on)
@@ -146,6 +117,10 @@ function _variant_pusher(mn::MaterializedNode, axisterms::Vector{AxisTerm})
         return nothing
     end
 end
+
+# `value` on `ops` with each replacement set of `sets` in turn (`_replace_ops`), nothing when `value` is zero.
+_push_replaced!(push_variant!, value::Number, ops, sets) =
+    iszero(value) || foreach(set -> push_variant!(value, _replace_ops(ops, set)), sets)
 
 # The children's energy derivatives in `d` (per axis a `NodeDerivative` or `nothing`) on the diagonal.
 function _push_energies!(axisterms::Vector{AxisTerm}, d::Vector{Any})
