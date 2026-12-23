@@ -42,6 +42,9 @@ end
     c = ChargeBasis(3); g = PhaseGrid(-1.0, 1.0, 11; order=4); f = FockBasis(6; phi_zpf=0.5)
     @test (dimension(c), dimension(g), dimension(f)) == (7, 11, 6)
     @test all(_check_bases(Node([:m => b]), Dict(:m => t)) === nothing for (b, t) in ((c, :c), (g, :e), (f, :h)))
+    for (b, t) in ((c, :e), (c, :h), (g, :c), (f, :c))                       # a compact mode's basis suits no other type
+        @test_throws ArgumentError _check_bases(Node([:m => b]), Dict(:m => t))
+    end
     @test coordinates(c) == collect(-3.0:3.0) && coordinates(f) == collect(0.0:5.0)
     @test positive_mask(c) == [false, false, false, true, true, true, true]
     @test fd_weights(8, 1) ≈ [1/280, -4/105, 1/5, -4/5, 0, 4/5, -1/5, 4/105, -1/280]
