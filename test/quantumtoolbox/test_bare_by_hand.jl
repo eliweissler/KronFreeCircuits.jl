@@ -194,7 +194,7 @@ end
     # a static operator with a complex constant, under the wrapper's scale and shift
     Kd = ComplexF64[0.1 0.7im; 0.2 -0.3]
     K = _BH_KF.KronFreeOperator([3, 2], [_BH_KF.AxisTerm(0.5 + 0.2im, [(2, _BH_KF.DenseOp(Kd))])]; constant=0.3 - 0.4im, hermitian=false)
-    W = _BH_QTExt._scimlop(_BH_QTExt.KronFreeApply(K, 2.0, 0.1), N, false; hermitian=false)
+    W = _BH_QTExt.KronFreeSciMLOperator(_BH_QTExt.KronFreeApply(K, 2.0, 0.1), N, false; hermitian=false)
     Pw = 2.0 * ((0.5 + 0.2im) * _bh_embed(Kd, 2, [3, 2]) + (0.3 - 0.4im - 0.1) * I)
     @test norm(W * x - Pw * x) <= 1e-13 * norm(Pw) && norm(W' * x - Pw' * x) <= 1e-13 * norm(Pw) && norm((W')' * x - Pw * x) <= 1e-13 * norm(Pw)
 end

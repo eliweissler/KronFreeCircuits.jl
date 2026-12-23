@@ -408,7 +408,7 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
     parts = (adapt(on, Ω), frame === :interaction, H, ops, _real_drives(drives), cops)
     L = kernels === :fast ? _bare_fast(parts..., D, R, dims, on) : BareLiouvillian(parts...)
-    F = _scimlop(L, N^2, false; hermitian=false, constant=false)
+    F = KronFreeSciMLOperator(L, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end
 

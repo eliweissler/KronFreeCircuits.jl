@@ -172,7 +172,7 @@ struct KronFreeSciMLOperator{A} <: SMO.AbstractSciMLOperator{ComplexF64}
     constant::Bool
     busy::Busy           # taken while a call runs, shared with the objects over the same buffers
 end
-KronFreeSciMLOperator(op, N::Int, batch::Bool, hermitian::Bool, constant::Bool) =
+KronFreeSciMLOperator(op, N::Int, batch::Bool; hermitian::Bool, constant::Bool=true) =
     KronFreeSciMLOperator(op, N, batch, hermitian, constant, Busy())
 _busy(L::KronFreeSciMLOperator) = L.busy
 
@@ -189,7 +189,7 @@ LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
 # shares H0 with `L` and so its flag. The Liouvillians get SciMLOperators' lazy wrapper, which applies `L` itself.
 Base.adjoint(L::KronFreeSciMLOperator) = L.hermitian ? L : _adjoint(L.op, L)
 _adjoint(A::KronFreeApply, L) =
-    KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch, false, L.constant)
+    KronFreeSciMLOperator(KronFreeApply(A.H', A.scale, A.shift), L.N, L.batch; hermitian=false, constant=L.constant)
 _adjoint(A, L) = SMO.AdjointOperator(L)
 
 function SMO.update_coefficients!(L::KronFreeSciMLOperator, u, p, t; kwargs...)
@@ -239,19 +239,16 @@ function _check_output(w, v, realok::Bool=false)
     realok && eltype(v) <: Real && _host(w) && return nothing
     throw(ArgumentError("the output has element type $(eltype(w)), and it must be complex (ComplexF64 or ComplexF32)"))
 end
-_host(x) = (p = parent(x); p === x ? x isa Array : _host(p))
+_host(x) = _innermost(x) isa Array
 _realok(A) = A isa KronFreeApply && eltype(A.H) <: Real
 
 # An operator applied to a state on the other device (host or GPU) is refused before any kernel runs, since a kernel
-# would fail there with a compiler error that does not name the cause. `_op_storage` gives an array of the object
-# (`nothing` for an object without the check), and the input and output must be on its device. The check reads the
-# backend of three arrays and allocates nothing.
-_op_storage(A) = nothing
+# would fail there with a compiler error that does not name the cause. `_op_storage` gives an array of the object, and
+# the input and output must be on its device. The check reads the backend of three arrays and allocates nothing.
 _op_storage(A::KronFreeApply) = A.H.diag
 _on_host(x) = get_backend(x) isa KernelAbstractions.CPU
 function _check_device(A, w, v)
     S = _op_storage(A)
-    S === nothing && return nothing
     h = _on_host(S)
     _on_host(v) == h && _on_host(w) == h && return nothing
     place(x) = _on_host(x) ? "the host" : "the device"
@@ -358,11 +355,6 @@ function _coefficients!(c, fs::Tuple, p, t, k=1)
     return _coefficients!(c, Base.tail(fs), p, t, k + 1)
 end
 
-# The operator over the callable `f` on a basis of dimension N: on an N-vector (`batch = false`) or on N×m blocks of
-# any m (`batch = true`).
-_scimlop(f, N::Int, batch::Bool; hermitian::Bool, constant::Bool=true) =
-    KronFreeSciMLOperator(f, N, batch, hermitian, constant)
-
 _bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
 
 # ---- static objects
@@ -375,7 +367,7 @@ function qt_hamiltonian(sys::System, node::Node=sys.root.node; basis::Symbol=:dr
     basis === :dressed && return Qobj(2π * Diagonal(E[1:n] .- E₀); type=Operator(), dims=n)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
-    return _bare_qobjevo(_scimlop(KronFreeApply(H, 2π, E₀), N, batch; hermitian=true), N)
+    return _bare_qobjevo(KronFreeSciMLOperator(KronFreeApply(H, 2π, E₀), N, batch; hermitian=true), N)
 end
 
 function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array,
@@ -385,7 +377,7 @@ function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Sy
     basis === :dressed && return Qobj(_dressed_port(sys, key, node, n); type=Operator(), dims=n)
     O = port_operator(sys, key, node; on)
     N = size(O, 1)
-    return _bare_qobjevo(_scimlop(KronFreeApply(O, 1.0, 0.0), N, batch; hermitian=ishermitian(O)), N)
+    return _bare_qobjevo(KronFreeSciMLOperator(KronFreeApply(O, 1.0, 0.0), N, batch; hermitian=ishermitian(O)), N)
 end
 
 # The index of `label` in the requested basis (1-based), with errors naming the label.
@@ -774,7 +766,7 @@ function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply in a frame
     A = InteractionApply(Ωd, Ω !== nothing, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, _ground_energy(sys, node)),
                          ops, Tuple(f for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
-    return _scimlop(A, N, batch; hermitian=isempty(drives), constant=false)
+    return KronFreeSciMLOperator(A, N, batch; hermitian=isempty(drives), constant=false)
 end
 
 # The dressed Hamiltonian of the interaction frame is a DressedInteraction. QuantumToolbox's generic `expect` of a ket
@@ -898,8 +890,7 @@ function _real_rates(x, name)
     h = Array(x)
     eltype(h) <: Number || all(z -> z isa Number, h) ||
         throw(ArgumentError("$name must hold numbers, got a $(typeof(x))"))
-    any(z -> !(z isa Real) && !iszero(imag(z)), h) &&
-        throw(ArgumentError("$name has a rate with an imaginary part. Rates must be real"))
+    isreal(h) || throw(ArgumentError("$name has a rate with an imaginary part. Rates must be real"))
     return real.(h)
 end
 
@@ -953,7 +944,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
                            similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
                            similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
-    F = _scimlop(B, n^2, false; hermitian=false, constant=false)
+    F = KronFreeSciMLOperator(B, n^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
 end
 

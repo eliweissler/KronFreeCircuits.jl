@@ -158,13 +158,12 @@ _colgeom(p::_Plan, a) = (p.N * prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:e
 # of K that carry the answer when one entry of M is far larger than the others. A real factor is stored as its real
 # part on both paths, so the fiber kernel and BLAS apply the same matrix.
 _isrealish(G) = maximum(z -> abs(imag(z)), G; init=0.0) <= eps(Float64)^2 * maximum(abs, G; init=0.0)
-_isreal_exact(G) = all(z -> iszero(imag(z)), G)
 # G as stored, complex, its real part when `re`
 _stored(G, re=_isrealish(G)) = re ? Matrix{ComplexF64}(real.(G)) : Matrix{ComplexF64}(G)
 _none(p::_Plan) = adapt(p.on, zeros(ComplexF64, 0, 0))
 function _prod(p::_Plan, src, dst, G, geom, α; exact=false)
     P, n, Q = geom
-    re = exact ? _isreal_exact(G) : _isrealish(G)
+    re = exact ? isreal(G) : _isrealish(G)
     Gc = _stored(G, re)
     left = P == 1 && !p.fiber
     return _Step(_MODE, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
@@ -219,7 +218,7 @@ end
 function _has_program(O::KronFreeOperator, drive::Bool)
     O.bands === nothing || return false
     d = Array(O.diag)
-    return all(iszero, d) || (!drive && all(z -> iszero(imag(z)), d))
+    return all(iszero, d) || (!drive && isreal(d))
 end
 
 # The steps of the term t of H0 with its factor j first, and how drives ride on it. `:join` for a one-factor term, the
