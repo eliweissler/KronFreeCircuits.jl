@@ -192,6 +192,13 @@ function _deflate_known(H::KronFreeOperator, basis::AbstractMatrix, X::AbstractM
     return tp > 2ta
 end
 
+# For debugging. While `_CAPTURE[]` holds a vector, every `_complement_solve` call pushes a copy of its inputs to it, so
+# that one solve can be replayed alone (bench/autodiff_c66/isolate_solve.jl, bench/coupled_zero_pi/isolate_solve.jl).
+const _CAPTURE = Ref{Union{Nothing,Vector{Any}}}(nothing)
+_capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale) = _CAPTURE[] === nothing ||
+    push!(_CAPTURE[], (; H, D, basis=copy(basis), B=copy(B), shifts=copy(shifts), tol, maxiter, eta,
+                       scale=scale === nothing ? nothing : copy(scale)))
+
 """
     _complement_solve(H, D, basis, B, shifts; tol, maxiter, eta=0.01, scale=norms of B, deflate=:auto)
         -> (X, iterations, residuals, from_start, at_floor, floor_residuals)
@@ -236,7 +243,7 @@ and one containing "not positive on the complement" when `H − shifts[j]` is no
 function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::AbstractMatrix, B::AbstractMatrix,
                            shifts::Vector{Float64}; tol::Real, maxiter::Int, eta::Real=0.01,
                            scale::Union{Nothing,AbstractVector{<:Real}}=nothing, deflate::Union{Bool,Symbol}=:auto)
-    _capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale)                       # debugging, see complement_capture.jl
+    _capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale)
     N, n = size(B)
     length(shifts) == n || throw(DimensionMismatch("$n columns and $(length(shifts)) shifts"))
     scale = scale === nothing ? _hostnorms(B) : collect(Float64, scale)
