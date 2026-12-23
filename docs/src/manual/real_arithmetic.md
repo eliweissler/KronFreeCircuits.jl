@@ -3,7 +3,7 @@
 A node runs in `Float64` whenever its structure guarantees a real Hamiltonian at every θ.
 Real arithmetic saves time and memory.
 The decision comes from the terms and the tree, not from parameter values.
-Every port must have a known behaviour under conjugation, and every coefficient must respect it.
+Every port must have a known behavior under conjugation, and every coefficient must respect it.
 A coefficient that isn't real-analytic in θ, such as `abs` or `sign`, makes the node complex.
 So does any complex child.
 
@@ -33,7 +33,7 @@ Spec expressions may not use `im`, `cis` or `cispi`.
 
 The `arithmetic` keyword of `Node` defaults to `:auto`, which follows the classification.
 `arithmetic=:complex` forces complex arithmetic there and above.
-`arithmetic=:real` asserts realness and, if it fails, errors with the first reason.
+`arithmetic=:real` insists on real arithmetic, and `materialize` throws an error with the first reason when the structure does not allow it.
 `arithmetic(sys, node)` returns `:real` or `:complex` for a materialized node.
 
 ```@example real

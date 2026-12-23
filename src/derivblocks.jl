@@ -21,7 +21,7 @@ and [Derivatives](../manual/derivatives.md).
   and the block's effective Hamiltonian is what is defined.
 - `order` is the order of the effective Hamiltonian in the displacement (the `order` of [`derivatives`](@ref)).
 - `H1[x]` is `⟨ψ_b|∂H/∂x|ψ_b′⟩` over the block's states, for each parameter `x` of `parameters`.
-- `H2[(x, y)]` (each pair of `parameters`, by `_pairkey`, and empty when `order == 1`) is
+- `H2[(x, y)]` (each pair of `parameters`, ordered by name, and empty when `order == 1`) is
   `⟨ψ_b|∂²H/∂x∂y|ψ_b′⟩ + F^{xy} + F^{yx}`, with `F^{xy} = ½ (M^{xy} + (M^{yx})†)`,
   `M^{xy}[b, b′] = ⟨(∂H/∂x) ψ_b|Y^y_{b′}⟩` and `Y^y_{b′} = Σ_{l ∉ B} ψ_l ⟨ψ_l|∂H/∂y|ψ_{b′}⟩ / (E_{b′} − E_l)` over
   every state of the node outside the block, kept or not, folded in to second order in the displacement. A block

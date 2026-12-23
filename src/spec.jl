@@ -186,8 +186,7 @@ Keys starting with `_` are ignored, and any other unknown key is an error.
 Every expression (`E_C`, `E_L`, `flux_linear`, `n_g`, cosine and charge-cosine `energy` and `offset`, `constant`) must be
 real-valued. One that uses `im` or calls `cis` or `cispi` is rejected.
 `E_C` and `E_L` must be symmetric. Identical entries `[i,j]` and `[j,i]` pass. Otherwise the pair is rejected if either
-entry is not real-analytic (the syntactic gate of `classify`, which looks for `abs`, `sign` or a branch cut), and an
-analytic pair must agree at three fixed pseudo-random parameter points (to `1e-12` relative).
+entry may not be real-analytic (it contains `abs`, `sign` or a possible branch cut), and an analytic pair must agree at three fixed pseudo-random parameter points (to `1e-12` relative).
 Throws `ArgumentError` on any invalid content.
 """
 function parse_spec(json::AbstractString)

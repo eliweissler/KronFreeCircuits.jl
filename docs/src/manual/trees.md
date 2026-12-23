@@ -51,7 +51,7 @@ Each mode of a leaf gets one of these bases.
 
 A `PhaseGrid` must be wide enough for every kept state.
 `materialize` warns when a kept state has weight at the grid's edges, so widen the grid until the warning goes away.
-`suggest_bases(spec; ...)` proposes a basis for each mode from its zero-point width and junction energies.
+`suggest_bases(spec, θ)` proposes a basis for each mode from its zero-point width and junction energies.
 
 #### Periodic phase grid
 
@@ -62,14 +62,14 @@ The offset charge enters through the coefficients of the charging term, as on ev
 `N` must be divisible by every harmonic of a cosine on the mode, and by `sectors`.
 
 ```julia
-spec = load_spec("cos2phi.json")                     # 4 E_C (n - n_g)^2 - E_2 cos 2φ - E_1 cos φ, mode phi
+spec = load_spec("../cos2phi.json")                  # 4 E_C (n - n_g)^2 - E_2 cos 2φ - E_1 cos φ, mode phi
 θ = (E_C=1.0, n_g=0.3, E_1=0.5, E_2=10.0)
 sys = materialize(Node([:phi => PeriodicGrid(128)]; keep=lowest(8), ports=[(:phi, nport())]), spec, θ)
 port(sys, :phi, nport())                             # the charge n in the kept eigenbasis (8 × 8, complex)
 ```
 
 A gate drive `n_g → n_g + n_g^{AC}(t)` on a single mode adds `-8 E_C n_g^{AC}(t) n̂`, so the kept `nport()` matrix is the drive operator.
-This gauge makes the grid operators complex (see [Real arithmetic](real_arithmetic.md)).
+The grid's charge operator is imaginary, so a node whose `n_g` is a parameter runs in complex arithmetic (see [Real arithmetic](real_arithmetic.md)).
 
 ## Computing and keeping
 
@@ -80,7 +80,7 @@ This gauge makes the grid operators complex (see [Real arithmetic](real_arithmet
 |:-----|:------|
 | `lowest(k)` | the `k` lowest computed states |
 | `indices(list)` | the states at the given indices, in the given order |
-| `within(window; max=0)` | the states within `window` (energy units of the spec) of the node's lowest, at most `max` of them |
+| `within(window; max=0)` | the states within `window` (energy units of the spec) of the node's lowest, and at most `max` of them when `max` is positive |
 | `connected(core, (mode, port), thresh)` | `core` and every state reachable from it through matrix elements of `port` above `thresh`, to closure |
 | `follow(reference=nothing; minoverlap=0.5)` | one state per reference state, by overlap, for adiabatic following in a sweep |
 
@@ -117,13 +117,14 @@ Read one with `port(sys, [(:phi_1, expiphi(1)), (:phi_4, expiphi(-1))], node)`.
 
 ## Phases
 
-By default each kept state's global phase makes it real and positive at one fixed point of its wavefunction.
+By default each kept state's global phase makes one of its largest amplitudes real and positive (see [`Node`](@ref)).
 In a sweep, `phase = :follow` instead aligns each state with the previous solution, which keeps signs continuous.
 
 ## Bare-state bookkeeping
 
 Four functions relate dressed and bare states.
-`decompose` expands one dressed state in its children's kept states, `dressed_index` finds the dressed state closest to a bare label, and `bare_labels` and `bare_overlaps` do the same for all states at once.
+`decompose` expands one dressed state in its children's kept states, and `dressed_index` finds the dressed state closest to a bare label.
+`bare_labels` lists the labels of all product states, and `bare_overlaps` gives the weight of each of them in every dressed state.
 
 ```@example trees
 bare_labels(sys, root)[1:4]
@@ -147,18 +148,19 @@ spec = load_spec("transmon.json")                             # mode phi_1
 a = diagm(1 => sqrt.(1.0:4.0))                                # resonator annihilation operator, 5 levels
 res = GivenSystem(:res; energies=6.0 .* (0:4), operators=Dict(:x => a + a'))
 qubit = Node([:phi_1 => ChargeBasis(30)]; keep=lowest(6))
-top = Node([qubit, res]; keep=lowest(12))
+root = Node([qubit, res]; keep=lowest(12))
 coupling = [Term(Coefficient(0.05), [Factor(:phi_1, nport()), Factor(:res, Port(:x, 0))])]      # 0.05 n (a + a†)
-sys = materialize(top, spec, θ; extra_terms=coupling)
+sys = materialize(root, spec, θ; extra_terms=coupling)
 energies(sys)[1:4] .- energies(sys)[1]
 ```
 
-Leave the spec's constant out of its energies, as `energies(sys) .- real(sys.constant(sys.θ))` for one built from a `System`.
+The energies you supply must not include the constant of the spec they came from.
+For a subsystem solved with this package, pass `energies(sys) .- real(sys.constant(sys.θ))`.
 A term whose factors all lie on the given mode (a drive or a Stark shift) is applied at its parent through the given operators.
 
 ## Sweeps and warm starts
 
 `materialize(root, spec, θ; previous=sys)` reuses a previous solution at nearby parameters.
-Each `LOBPCG` node, including any `Auto()` branch, starts from its previous kept vectors.
-A node whose dimensions changed starts cold.
-`previous` also feeds the `follow` rule and the `:follow` phase convention.
+Only `LOBPCG` nodes start from it, which includes an `Auto()` branch above 1000 states.
+They begin with their previous kept vectors, or cold when the node's dimensions changed.
+With any solver, `previous` also feeds the `follow` rule and the `:follow` phase convention.

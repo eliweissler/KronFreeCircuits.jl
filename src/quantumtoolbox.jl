@@ -83,7 +83,7 @@ rounding on the device. A lab frame (`frame.ω === nothing`) returns `ψ` itself
 starts at `t0 ≠ 0` needs its start state rotated the other way, `to_lab(frame, ψ, -t0)`.
 
 Keywords
-- `density` says what `ψ` is. Unset, it follows the frame, and a ket frame throws an `ArgumentError` for a square
+- `density` says what `ψ` is. When it is not given it follows the frame, and a ket frame throws an `ArgumentError` for a square
   N×N matrix, which may be a density or N kets. In an interaction frame `density = true` rotates both sides and
   `density = false` the rows only, whatever the frame. A lab frame returns `ψ` whatever the keyword. Rotating both
   sides of a state that is not N×N throws a `DimensionMismatch`.
@@ -235,7 +235,7 @@ an `n × m` `Operator` on the host, wherever `ψ` lives. Other types throw.
 
 Keywords
 - `n` takes the first `n` kept states, as everywhere.
-- `density` says what `ψ` is. Unset, the shape decides, and a square N×N `Operator` throws an `ArgumentError`, since
+- `density` says what `ψ` is. When it is not given the shape decides, and a square N×N `Operator` throws an `ArgumentError`, since
   it may be a density or N kets. `density = true` reads a density `ρ` on the product basis, such as a bare `mesolve`
   state, and returns `V† ρ V`, Hermitian to rounding. A `Ket` or a block that is not square then throws.
   `density = false` reads every `Operator` as a block of kets, so a full propagator gives `V† X`.

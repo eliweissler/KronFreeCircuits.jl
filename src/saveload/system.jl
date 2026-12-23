@@ -276,7 +276,7 @@ end
     system_nodes(path) -> Vector{Vector{Int}}
 
 Positions of the solved nodes in the file, for [`load_node`](@ref). The root `Int[]` comes first, then each child
-position depth first. Basis leaves are not nodes. Reads no results.
+position depth first. A `mode => basis` child is not a node. No results are read.
 """
 system_nodes(path::AbstractString) = _with_system_file(f -> _positions!(Vector{Int}[], f["root"], Int[]), path)
 

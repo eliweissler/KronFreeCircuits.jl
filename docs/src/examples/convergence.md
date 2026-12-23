@@ -46,7 +46,7 @@ map((101, 151, 301, 601)) do N
 end
 ```
 
-[`suggest_bases`](@ref) sizes a grid from the mode's own scales, centred on the flux-shifted well.
+[`suggest_bases`](@ref) sizes a grid from the mode's own scales, centered on the flux-shifted well.
 Its default grid is a good starting point to check from.
 
 ```@example conv

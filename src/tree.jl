@@ -54,8 +54,8 @@ pre-diagonalized subsystem). A node's product basis has one axis per child. See
   at every θ, else complex. `:complex` forces complex arithmetic here and so in every ancestor. `:real` asserts the
   node test, and `materialize` throws an `ArgumentError` naming the first term whose conjugate image is missing when
   it fails. See [Real arithmetic](../manual/real_arithmetic.md) and [`arithmetic`](@ref).
-- `retain` sets whether the node keeps the eigenvectors of the states its solver computed but `keep` did not select
-  (the `retained` field of `MaterializedNode`). `:always` retains them, `:never` stores only the computed energies,
+- `retain` sets whether the node keeps the eigenvectors of the states its solver computed but `keep` did not select.
+  `:always` retains them, `:never` stores only the computed energies,
   and `:auto` (the default) retains them except at a `Dense` node above 1000 product states. A `Dense` node that
   retains computes its full eigendecomposition, which can rotate an exactly degenerate pair of kept states
   differently from the partial one. A `Dense` node that does not retain is re-diagonalized by [`derivatives`](@ref).

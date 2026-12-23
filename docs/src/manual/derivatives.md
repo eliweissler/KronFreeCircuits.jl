@@ -31,7 +31,7 @@ Other derivatives are read the same way.
 
 ```julia
 eigenvectors(d, :g)                 # ∂ψ/∂g, one column per kept state, in the root's product basis
-port(d, :g, :g, :phi_1, nport()) # ∂²/∂g² of the root's charge port
+port(d, :g, :g, :phi_1, nport())    # ∂²/∂g² of the root's charge port
 ```
 
 `scale=(g=0.5,)` says that `g` will be moved by about 0.5.
@@ -53,14 +53,15 @@ A pair of kept states forms a block when their coupling `|⟨ψ_l|∂H/∂x|ψ_i
 The point derivatives are the true derivatives whatever the blocks.
 Without `scale` only exact degeneracies are looked for.
 
-Near degeneracies are reported, not hidden.
+Near degeneracies are reported in two ways.
 - Two coupled kept states degenerate within `degenerate_tol` give `NaN` derivatives, a warning, and a block.
 - A kept state degenerate with, or close to, an unkept computed state gives a warning and an entry in `d.boundary`.
 
-Derivatives need the eigenvectors of states that were computed but not kept, so nodes retain them by default (`retain`, see [`Node`](@ref)).
-A retaining `Dense` node computes its full decomposition, which costs time and makes stored sweeps larger.
-`retain = :never` turns retention off, and a `Dense` node without it is re-diagonalized by the derivative pass.
-Within an exactly degenerate pair of kept states the two can pick different rotations (see [Limitations and pitfalls](@ref)).
+Derivatives need the eigenvectors of states that were computed but not kept, so nodes retain them by default.
+The exception is a `Dense` node above 1000 states, where a full decomposition would be slow and a stored sweep large.
+The derivative pass diagonalizes such a node again.
+The `retain` keyword of [`Node`](@ref) changes this, with `:always` or `:never`.
+Inside an exactly degenerate pair of kept states, a node that retains can return a different rotation from one that does not (see [Limitations and pitfalls](@ref)).
 
 [Limitations and pitfalls](@ref) lists what derivatives do not support yet.
 

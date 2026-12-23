@@ -195,7 +195,7 @@ nothing # hide
 
 `kernels=:fast` applies the same equation with fused kernels that make fewer passes over the density, and it agrees with the default to rounding.
 It gains most with local `c_ops`, which it applies with fewer products along their own axes.
-The default stays as the reference path, and the dressed basis does not take `:fast`.
+The default is the simpler code that `:fast` is tested against, and the dressed basis does not take `:fast`.
 
 ### Per-subsystem tables
 

@@ -328,16 +328,16 @@ _name_list(names) = join(":" .* string.(names), ", ")                           
 The derivatives of a materialized tree, returned by [`derivatives`](@ref) and read through [`energies`](@ref),
 [`eigenvectors`](@ref) and [`port`](@ref) with a parameter name (first order) or two (second order).
 `sys` is the differentiated [`System`](@ref), `wrt` the parameters (in the order processed), `order` the order, and
-`mixed` the mixed pairs of second order, each as `_pairkey` orders it.
+`mixed` the mixed pairs of second order, each ordered by name.
 `first[x]` is the root's first-order derivative data along `x` (a `NodeDerivative`, the children's nested in it), or
 `nothing` when nothing in the tree depends on `x`.
-With `order = 2`, `second[_pairkey(x, λ)]` is the root's second-order data along the pair `(x, λ)`, for `x == λ` each
+With `order = 2`, `second[(x, λ)]`, a pair ordered by name, is the root's second-order data along it, for `x == λ` each
 parameter of `wrt` and for `x ≠ λ` each pair of `mixed`, likewise nested, or `nothing` when no node depends on both.
 `blocks` holds the near-degenerate blocks, [`NearDegenerateBlock`](@ref)s, read through [`blocks`](@ref).
 `boundary` holds the selection-boundary records `(; node, parameter, kept, unkept, detuning, coupling)`. Each is a kept
 state (`kept`, a column of the node's vectors) close to an unkept computed state (`unkept`, its index among the node's
 computed pairs), with `coupling` `NaN` when it was not computed. `parameter` is the parameter of a first-order pass,
-or the pair `_pairkey(x, λ)` of a second-order pass, which records only clashes (an exact degeneracy with a coupling).
+or the pair `(x, λ)` of a second-order pass, which records only clashes (an exact degeneracy with a coupling).
 `linear_solves` holds one record `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)` per
 linear solve on the complement of a node's computed states. `residual` is the largest true residual, relative to the
 column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` lists the columns converged

@@ -21,12 +21,12 @@ energies(sys2) == energies(sys), load_metadata(path)
 The file is plain HDF5 (numbers, strings and arrays only), so h5py can read it without Julia (see below).
 
 ```julia
-save_system("kite.jld2", sys; metadata=(note="optimum",))   # retained=false drops the retained eigenvectors
-system_nodes("kite.jld2")                                   # positions of the solved nodes, such as [[], [1], [2], ...]
-load_node("kite.jld2", [1])                                 # (; energies, kept, vectors, dims, ports, solver, custom, on) of one node
+save_system("two_transmons.jld2", sys; retained=false)      # a smaller file, without the retained eigenvectors
+system_nodes("two_transmons.jld2")                          # positions of the solved nodes, here [[], [1], [2]]
+load_node("two_transmons.jld2", [1])                        # (; energies, kept, vectors, dims, ports, solver, custom, on) of one node
 ```
 
-## Behaviour
+## What is saved
 
 - **Coefficients** are stored as strings in the spec grammar, plus `Complex(re, im)` and `Rational(num, den)` literals.
   `save_system` refuses a coefficient that would not parse back identically.
@@ -34,9 +34,9 @@ load_node("kite.jld2", [1])                                 # (; energies, kept,
 - **`retained=false`** drops the retained eigenvectors.
   Derivatives of the loaded system then take slower paths and agree with the original to solver tolerance.
 - **Callbacks and custom solvers** are not saved with their code (see [Limitations and pitfalls](@ref)).
-- **Device.** `load_system(path; on=Array)` sets the device of every solver that has one.
-  The saved device is only recorded, and [`load_node`](@ref) returns it.
-- **Versions.** The format is version 1.
+- **The device** a node was solved on is recorded, and [`load_node`](@ref) returns it.
+  It is not restored, so choose one for every solver with `load_system(path; on=CuArray)`.
+- **The format** is version 1.
   Newer packages will keep reading it, and an unknown version is an error.
 
 ## Reading with h5py
@@ -45,7 +45,7 @@ load_node("kite.jld2", [1])                                 # (; energies, kept,
 import h5py
 
 h5py.get_config().complex_names = ("re", "im")      # complex arrays are stored as (re, im) compounds
-with h5py.File("kite.jld2", "r") as f:
+with h5py.File("two_transmons.jld2", "r") as f:
     E = f["root/energies"][()]                       # eigenvalues
     V = f["root/vectors"][()]                        # transposed, since Julia is column-major, so V[j] is eigenvector j
     kind = f["root/kind"][()].decode()               # strings come back as bytes
@@ -59,17 +59,17 @@ with h5py.File("kite.jld2", "r") as f:
     format                  "KronFreeCircuits.System"
     format_version          1
     package_version         e.g. "0.1.0"
-    saved_without_retained  true; present only when saved with retained=false
+    saved_without_retained  true, present only when saved with retained=false
     metadata/<key>          your notes (numbers, Bool, String, or arrays of them)
-    spec                    the spec as JSON text (spec_json); absent for a system built without a spec
-    constant, constant_deps the constant term as a coefficient string and its parameter names; present only
+    spec                    the spec as JSON text (spec_json), absent for a system built without a spec
+    constant, constant_deps the constant term as a coefficient string and its parameter names, present only
                             when terms/from_spec is false
-    terms/from_spec         true: the terms are rebuilt from `spec`, and `terms/*` holds only the extra terms
+    terms/from_spec         when true, the terms are rebuilt from `spec` and `terms/*` holds only the extra terms
     terms/coefficients      one coefficient string per stored term
     terms/deps/<i>          parameter names of coefficient i
-    terms/factor_term       one entry per factor: its term index
+    terms/factor_term       the term index of each factor
     terms/factors/{modes,kinds,ks}
-                            one entry per factor: its mode, port kind and port k
+                            the mode, port kind and port k of each factor
     theta/names             parameter names
     theta/values/<i>        the parameter point, one tagged value each
     root/                   the root node (below)
@@ -88,11 +88,12 @@ with h5py.File("kite.jld2", "r") as f:
     joint_ports/count       joint_ports/<i>/{modes,kinds,ks} (the factor list) and joint_ports/<i>/matrix
     retained/energies, unkept, complete, followed
     retained/vectors        absent when nothing was retained, or when saved with retained=false
-    settings/solver, settings/keep      a struct: `type`, then `fields/<field>`; the solver also has
-                                        `custom` (true for a user-defined solver)
+    settings/solver, settings/keep      a struct with `type` and `fields/<field>`, and for the solver
+                                        also `custom` (true for a user-defined solver)
     settings/solver_used    the solver that ran, when it differs from settings/solver (what `Auto` picked)
     settings/{compute,phase,arithmetic,retain}   tagged values
     settings/ports/{modes,kinds,ks}     the node's port list
+    settings/name           the node's name, absent when it has none
     children/count          children/<i> is a node group, or a leaf:
                             kind "leaf", mode, basis (a struct)
     ```

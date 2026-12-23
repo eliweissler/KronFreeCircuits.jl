@@ -51,7 +51,7 @@ The basis carries no offset charge and its operators are parameter-free. The off
 only through the coefficients of the canonical quadratic form `4 (n - n_g)ᵀ E_C (n - n_g)` (see
 [`circuit_terms`](@ref)), exactly as on every other basis.
 `sectors` adds the requirement that `N` be divisible by it, beyond the harmonics declared on the
-mode (see `check_sectors`). See [Periodic phase grid](../manual/trees.md).
+mode. See [Periodic phase grid](../manual/trees.md).
 
 The basis serves these ports.
 

@@ -22,9 +22,9 @@ For other settings, pass the solver explicitly.
 |:-------|:-----------------|
 | `Dense()` | none |
 | `ShiftInvert()` | `tol=1e-8`, `shift=:auto`, `shift_margin=5.0`, `inner_tol=1e-13`, `krylovdim=0`, `maxiter=100`, `certify=:auto`, `maxnnz=10^8` |
-| `ChebyshevFilter()` | `tol=1e-8`, `degree=2000`, `extra=40`, `maxiter=50`, `rescale_every=20`, `ortho=:cholqr`, `bound=:gershgorin`, `seed=:product`, `krylov=2`, `on=Array` |
-| `LOBPCG()` | `tol=1e-8`, `maxiter=1000`, `preconditioner=:ritz`, `eta=0.01`, `guard=4`, `seed=:product`, `on=Array` |
-| `Lanczos()` | `tol=1e-10`, `krylovdim=0`, `maxiter=1000`, `on=Array` |
+| `ChebyshevFilter()` | `tol=1e-8`, `degree=2000`, `extra=40`, `maxiter=50`, `rescale_every=20`, `ortho=:cholqr`, `bound=:gershgorin`, `seed=:product`, `krylov=2`, `on=Array`, `callback=nothing` |
+| `LOBPCG()` | `tol=1e-8`, `maxiter=1000`, `preconditioner=:ritz`, `eta=0.01`, `guard=4`, `seed=:product`, `on=Array`, `callback=nothing` |
+| `Lanczos()` | `tol=1e-10`, `krylovdim=0`, `maxiter=1000`, `verbosity=0`, `on=Array` |
 
 `tol` is a residual norm in the Hamiltonian's energy units.
 `krylovdim=0` lets the solver choose the Krylov dimension.
@@ -45,7 +45,7 @@ It has no completeness check, so it can miss a state with no error (see [Limitat
 It resolves degenerate clusters, takes a warm start, and runs on a GPU with `on=CuArray`.
 Its `guard` columns protect against a missed lower state, and `guard=0` drops them, which can shorten a warm leaf sweep at the risk of a missed state.
 
-**`Lanczos()`** is KrylovKit's single-vector Krylov solver on the CPU.
+**`Lanczos()`** is KrylovKit's single-vector Krylov solver, on the CPU or a GPU.
 It needs no tuning, but it has no warm start and can miss copies of a degenerate level (see [Limitations and pitfalls](@ref)).
 
 ## Choosing
@@ -56,7 +56,7 @@ It needs no tuning, but it has no warm start and can miss copies of a degenerate
 | a large single-mode leaf | `ShiftInvert()` |
 | a large coupled leaf, on the CPU or a GPU | `ChebyshevFilter()` or `ChebyshevFilter(on=CuArray)` |
 | a large leaf where a missed state would matter, or a very fine phase grid | `ShiftInvert()` |
-| a branch (a leaf only with a warm start) | `LOBPCG()` |
+| a large branch, or a leaf in a warm-started sweep | `LOBPCG()` |
 | a few states, when neither leaf solver fits | `Lanczos()` |
 
 `Auto()` switches at 1000 states, and `Dense()` stays usable up to about 10 000.
@@ -77,7 +77,8 @@ sys, records = KronFreeCircuits.node_timings(() -> materialize(Node([leaf, zeta]
 
 ## GPUs
 
-On a CUDA machine, `using CUDA, cuTENSOR` loads the package extension, and `LOBPCG(on=CuArray)` or `ChebyshevFilter(on=CuArray)` stores a node's operator and block on the GPU.
+On a CUDA machine, `using CUDA, cuTENSOR` loads the package extension.
+`ChebyshevFilter`, `LOBPCG` and `Lanczos` then take `on=CuArray`, which stores the node's operator and vectors on the GPU.
 `Auto(on=CuArray)` does so only for a node it resolves to a GPU solver.
 A node of at most `dense_cutoff` states still resolves to `Dense()` on the CPU, and a single-mode leaf to `ShiftInvert()` on the CPU.
 Energies, eigenvectors and ports come back as CPU arrays, and ports are formed on the CPU after the solve.

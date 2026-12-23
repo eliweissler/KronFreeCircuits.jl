@@ -4,9 +4,9 @@ Hierarchical diagonalization of superconducting circuits without Kronecker produ
 
 A circuit is a tree of nodes.
 Each leaf diagonalizes a few modes in a charge, phase-grid or Fock basis, and each parent diagonalizes in the product of its children's kept states.
-Operators act axis by axis on that tensor and are never assembled as Kronecker products, so large composite systems stay tractable.
+Operators act axis by axis and are never assembled as Kronecker products, so large composite systems stay tractable.
 
-The Hamiltonian comes from a circuit spec written by the [`circuit-quantization`](https://github.com/eliweissler/circuit-quantization) package, as a JSON file or in memory from a Julia session.
+Hamiltonians come from circuit specs written by the [`circuit-quantization`](https://github.com/eliweissler/circuit-quantization) package, as a JSON file or in memory from a Julia session.
 
 !!! note "Status"
     Pre-alpha research code.
@@ -33,8 +33,8 @@ using KronFreeCircuits
 spec = load_spec("two_transmons.json")
 θ = (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.3)   # one entry per spec parameter, in GHz
 leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(30)]; keep=lowest(8))      # each transmon keeps its 8 lowest states
-top = Node([leaf(1), leaf(2)]; keep=lowest(20), ports=[(:phi_1, nport())])
-sys = materialize(top, spec, θ)
+root = Node([leaf(1), leaf(2)]; keep=lowest(20), ports=[(:phi_1, nport())])
+sys = materialize(root, spec, θ)
 energies(sys)[1:4] .- energies(sys)[1]                                       # transition energies in GHz
 ```
 

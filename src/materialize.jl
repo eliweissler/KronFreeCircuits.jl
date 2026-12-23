@@ -134,7 +134,7 @@ These throw an `ArgumentError`.
 - A parameter missing from `θ`, or one whose value is not of a `Real` type (pass a complex amplitude as two real
   parameters).
 - A `PeriodicGrid` whose size is not divisible by a harmonic `k` of an `expiphi(k)` factor on its mode, or a `k` that
-  is not an integer (`check_sectors`).
+  is not an integer.
 - A leaf basis that does not suit its mode's type. A compact mode (`:c`) needs a `ChargeBasis` or `PeriodicGrid`, an
   extended (`:e`) or harmonic (`:h`) mode a `PhaseGrid` or `FockBasis`.
 - A node with `arithmetic = :real` whose structure does not guarantee a real Hamiltonian.
@@ -902,8 +902,7 @@ end
 """
     arithmetic(sys, node=root) -> Symbol
 
-The arithmetic `node` was materialized in, `:real` when it is stored as a `MaterializedNode{Float64}` (real
-eigenvectors), else `:complex`.
+The arithmetic `node` was materialized in, `:real` when its stored eigenvectors are real, else `:complex`.
 """
 arithmetic(sys::System, node::Node=sys.root.node) = materialized(sys, node) isa MaterializedNode{Float64} ? :real : :complex
 
@@ -917,7 +916,7 @@ eigenvectors(sys::System, node::Node=sys.root.node) = materialized(sys, node).ve
     port(sys, mode, p, node=root) -> Matrix{Float64} or Matrix{ComplexF64}
 
 The port `p` of `mode` in the kept eigenbasis of `node`, as stored. It is a `Matrix{Float64}` for a real-character port of a
-node in real arithmetic, else a `Matrix{ComplexF64}` (see `MaterializedNode`).
+node in real arithmetic, else a `Matrix{ComplexF64}`.
 """
 function port(sys::System, mode::Symbol, p::Port, node::Node=sys.root.node)
     mn = materialized(sys, node)
@@ -931,7 +930,7 @@ end
     port(sys, key::AbstractVector{Tuple{Symbol,Port}}, node=root) -> Matrix{Float64} or Matrix{ComplexF64}
 
 The joint port of the factors `key`, `[(mode, port), ...]` on distinct modes of `node`, in its kept eigenbasis, as
-stored, `V† (⊗ₐ Oₐ) V` formed before the projection (see `MaterializedNode`).
+stored, `V† (⊗ₐ Oₐ) V` formed before the projection.
 A key of one factor is the single port `port(sys, mode, p, node)`. A longer one is looked up in any order of its
 factors, and throws an `ArgumentError` when that joint port was not formed for `node` (only the joint ports that terms
 routed to its ancestors apply are formed).

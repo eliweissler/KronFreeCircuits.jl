@@ -8,7 +8,7 @@ A basis for each mode of `spec` at `θ`, as `mode => basis` pairs in the order o
 A compact mode gets `ChargeBasis(charge_cutoff)`.
 Any other mode gets a `PhaseGrid` with finite differences of the given `order`, sized from the real parts of the
 coefficients at `θ`.
-The grid is centred on the minimum of the inductive part of the potential, so it follows a flux bias.
+The grid is centered on the minimum of the inductive part of the potential, so it follows a flux bias.
 Its half-width is `extent_scale` times the larger of 12 zero-point widths `(2 E_C / E_L)^(1/4)` and the reach of the
 well, and its step resolves both the zero-point width and the cosines on the mode.
 At the default `extent_scale` it holds the six lowest states of a harmonic mode or a fluxonium at any flux, with no

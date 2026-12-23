@@ -21,7 +21,7 @@ end
 """
     straddling_terms(parent, terms) -> Vector{Term}
 
-The terms that `route` places at `parent` when it is the root of its own tree, in their order in `terms`.
+The terms that act at `parent` itself when it is the root of its own tree, in their order in `terms`.
 These are the terms that straddle two or more of its children.
 A term with a factor on a mode outside `parent` is not among them.
 """
@@ -40,7 +40,7 @@ function _reduced_terms(parent::Node, terms::Vector{Term})
 end
 
 """
-    child_keys(parent, terms, child) -> Vector{_FactorKey}
+    child_keys(parent, terms, child) -> Vector{Vector{Tuple{Symbol,Port}}}
 
 The factor keys that the straddling terms of `parent` need inside `child`, each distinct key once, sorted, in order of first appearance.
 A term that reaches outside `parent` contributes its key inside `child` too.
@@ -200,7 +200,7 @@ end
 
 A child presented to its parent through a basis of its own choosing, the union basis `U`, instead of its ordinary solve.
 `node` is the child, and `basis` is `U` on the child's own product space, one orthonormal column per vector.
-`terms` are the child's bare terms, those `route` places at the child itself, with no mean-field terms.
+`terms` are the child's bare terms, those that act at the child itself, with no mean-field terms.
 `θ` is the parameter point given to `augment`, at which `solved` was formed.
 `materialize` refuses the child at a `θ` that differs from it in a parameter that `terms` depend on.
 `solved` holds the child's bare operator projected on `basis` and diagonalized. Its vectors are `basis * W`, lowest energy first, all `size(basis, 2)` of them.
