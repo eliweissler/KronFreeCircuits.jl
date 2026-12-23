@@ -571,23 +571,17 @@ function _adjoint(A::InteractionApply, L)
     return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant, L.busy)
 end
 
-_add_drives!(acc, X, ::Tuple{}, c, k) = acc
-function _add_drives!(acc, X, ops::Tuple, c, k)
-    _apply!(first(ops), acc, X, c[k], true)
-    return _add_drives!(acc, X, Base.tail(ops), c, k + 1)
-end
-
-# w = α Σ_k f_k 2π O_k v + w for the lab frame. A drive whose coefficient is zero adds nothing and is not applied.
-_lab_drives!(w, v, ::Tuple{}, c, α, k) = w
-function _lab_drives!(w, v, ops::Tuple, c, α, k)
+# w += α Σ_k c_k 2π O_k v. A drive whose coefficient is zero adds nothing and is not applied.
+_add_drives!(w, v, ::Tuple{}, c, α, k=1) = w
+function _add_drives!(w, v, ops::Tuple, c, α, k=1)
     iszero(c[k]) || _apply!(first(ops), w, v, α * c[k], true)
-    return _lab_drives!(w, v, Base.tail(ops), c, α, k + 1)
+    return _add_drives!(w, v, Base.tail(ops), c, α, k + 1)
 end
 
 function _apply!(A::InteractionApply, w, v, α, β)
     if !A.interaction
         _apply!(A.H0, w, v, α, β)
-        return _lab_drives!(w, v, A.ops, A.c, α, 1)
+        return _add_drives!(w, v, A.ops, A.c, α)
     end
     t = A.t
     N = length(A.Ω)
@@ -600,7 +594,7 @@ function _apply!(A::InteractionApply, w, v, α, β)
     A.X .= A.ph .* V
     _apply!(A.H0, A.acc, A.X, true, false)
     A.acc .-= A.Ω .* A.X
-    _add_drives!(A.acc, A.X, A.ops, A.c, 1)
+    _add_drives!(A.acc, A.X, A.ops, A.c, true)
     if iszero(β)
         W .= α .* conj.(A.ph) .* A.acc
     else
