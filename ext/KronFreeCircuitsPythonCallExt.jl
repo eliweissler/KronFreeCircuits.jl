@@ -414,18 +414,47 @@ _sample_point(names::Vector{Symbol}) =
 
 _shown(x::Number) = isreal(x) ? real(x) : x
 
+# The numbers of `spec` at the parameter values `θ`, as (field, numbers, kind) in the order the check compares them. The
+# kind sets the scale of the comparison in `_record_mismatch`. A coefficient that cannot be evaluated at `θ` is an
+# `ArgumentError` naming it, `which` being the name of the spec there.
+function _record_numbers(spec::Spec, θ, which)
+    function value(field, c::Coefficient)
+        try
+            return c(θ)
+        catch err
+            err isa InterruptException && rethrow()
+            throw(ArgumentError("record_json: the check could not evaluate $field of the $which at its sample point " *
+                                "$θ ($(sprint(showerror, err))); check = false skips the check"))
+        end
+    end
+    value(field, cs::AbstractArray) = [value("$field[$(join(Tuple(i), ", "))]", cs[i]) for i in CartesianIndices(cs)]
+    numbers = Tuple{String,Any,Symbol}[]
+    add(field, c::AbstractArray, kind) = push!(numbers, (field, value(field, c), kind))
+    add(field, c::Coefficient, kind) = push!(numbers, (field, fill(value(field, c)), kind))      # a 0-dimensional array
+    for (k, c) in enumerate(spec.cosines)
+        push!(numbers, ("cosines[$k].omega", c.omega, :dimensionless))
+    end
+    for (k, c) in enumerate(spec.charge_cosines)
+        push!(numbers, ("charge_cosines[$k].kappa", c.kappa, :dimensionless))
+    end
+    add("E_C", spec.E_C, :energy)
+    add("E_L", spec.E_L, :energy)
+    add("flux_linear", spec.flux_linear, :linear)
+    add("n_g", spec.n_g, :dimensionless)
+    for (field, cosines) in (("cosines", spec.cosines), ("charge_cosines", spec.charge_cosines)), (k, c) in enumerate(cosines)
+        add("$field[$k].energy", c.energy, :energy)
+        add("$field[$k].offset", c.offset, :dimensionless)
+    end
+    add("constant", spec.constant, :linear)
+    return numbers
+end
+
 # Where the spec `a`, given to `record_json`, and the spec `b`, rebuilt from the record's provenance, first differ, as
-# the text of an error, or `nothing` when they agree.
-# The parameters, the mode names, the mode types, the number of cosines and the cosine vectors are compared first.
-# Every coefficient is then evaluated (at `_sample_point` of the parameters when there are any) and compared with the
-# relative tolerance `_RECORD_RTOL` of a scale that is the largest magnitude of the numbers compared together, in
-# either spec, but at least a floor: an entry of `E_C` or `E_L` against its matrix (no floor); an entry of
-# `flux_linear` against that vector, with the spec's largest energy as floor; an entry of `n_g`, an omega or a kappa
-# entry against its vector, with floor 1 (they are dimensionless); a cosine's energy against the two energies (no
-# floor); its offset (a phase) against the two offsets, with floor 1; and the constant against itself, with the
-# spec's largest energy as floor.
-# The spec's largest energy is the largest magnitude among `E_C`, `E_L` and the cosine energies of both specs.
-# A coefficient that cannot be evaluated at the sample point is an `ArgumentError` naming it.
+# the text of an error, or `nothing` when they agree. The parameters, the modes and the numbers of cosines must be the
+# same. The numbers of each field, with the coefficients taken at `_sample_point`, must agree to `_RECORD_RTOL` of the
+# field's largest magnitude in either spec, or of a floor if that is larger. The floor is 1 for a dimensionless field
+# and zero for energies. For `flux_linear` and the constant it is the largest energy of the two specs, since these are
+# often round-off against an exact zero.
 function _record_mismatch(a::Spec, b::Spec)::Union{Nothing,String}
     differ(field, x, y) = "$field: $x in the spec, $y in the spec rebuilt from circuit, frame, values and the zero " *
                           "tolerances"
@@ -437,57 +466,20 @@ function _record_mismatch(a::Spec, b::Spec)::Union{Nothing,String}
     for (field, x, y) in (("cosines", a.cosines, b.cosines), ("charge_cosines", a.charge_cosines, b.charge_cosines))
         length(x) == length(y) || return differ("the number of $field", length(x), length(y))
     end
-    # numbers `x` and `y` of the field `field`, indexed alike, within `_RECORD_RTOL` of their largest magnitude (at
-    # least `floor`)
-    within(field, x::Number, y::Number; floor=0.0) = within(field, fill(x), fill(y); floor)   # 0-dimensional
-    function within(field, x::AbstractArray, y::AbstractArray; floor=0.0)
-        scale = max(floor, maximum(abs, x; init=0.0), maximum(abs, y; init=0.0))
+    θ = _sample_point(a.parameters)
+    A, B = _record_numbers(a, θ, "spec"), _record_numbers(b, θ, "rebuilt spec")
+    largest(x) = maximum(abs, x; init=0.0)
+    energy = maximum(largest(x) for (_, x, kind) in [A; B] if kind === :energy; init=0.0)
+    for ((field, x, kind), (_, y, _)) in zip(A, B)
+        floor = kind === :dimensionless ? 1.0 : kind === :linear ? energy : 0.0
+        scale = max(floor, largest(x), largest(y))
         for i in CartesianIndices(x)
             (isequal(x[i], y[i]) || abs(x[i] - y[i]) <= _RECORD_RTOL * scale) && continue
             index = ndims(x) == 0 ? "" : "[$(join(Tuple(i), ", "))]"
             return differ(field * index, _shown(x[i]), _shown(y[i]))
         end
-        return nothing
     end
-    cosines = (("cosines", a.cosines, b.cosines, c -> c.omega, "omega"),
-               ("charge_cosines", a.charge_cosines, b.charge_cosines, c -> c.kappa, "kappa"))
-    for (field, x, y, vector, name) in cosines, k in eachindex(x)
-        m = within("$field[$k].$name", vector(x[k]), vector(y[k]); floor=1.0)
-        m === nothing || return m
-    end
-    # The coefficients at the sample point; `which` and `field` name a coefficient that cannot be evaluated there.
-    θ = _sample_point(a.parameters)
-    function at(which, field, c::Coefficient)
-        try
-            return c(θ)
-        catch err
-            err isa InterruptException && rethrow()
-            throw(ArgumentError("record_json: the check could not evaluate $field of the $which at its sample point " *
-                                "$θ ($(sprint(showerror, err))); check = false skips the check"))
-        end
-    end
-    function at(which, field, cs::AbstractArray{Coefficient})
-        return [at(which, "$field[$(join(Tuple(i), ", "))]", cs[i]) for i in CartesianIndices(cs)]
-    end
-    both(field, get) = (at("spec", field, get(a)), at("rebuilt spec", field, get(b)))
-    ec, el = both("E_C", s -> s.E_C), both("E_L", s -> s.E_L)
-    energies = [both("$field[$k].energy", s -> getfield(s, Symbol(field))[k].energy)
-                for (field, x, _...) in cosines for k in eachindex(x)]
-    energy = maximum(abs, Iterators.flatten((ec..., el..., Iterators.flatten(energies)...)); init=0.0)
-    for (field, (x, y), floor) in (("E_C", ec, 0.0), ("E_L", el, 0.0),
-                                   ("flux_linear", both("flux_linear", s -> s.flux_linear), energy),
-                                   ("n_g", both("n_g", s -> s.n_g), 1.0))
-        m = within(field, x, y; floor)
-        m === nothing || return m
-    end
-    for (field, x, _...) in cosines, k in eachindex(x)
-        m = within("$field[$k].energy", both("$field[$k].energy", s -> getfield(s, Symbol(field))[k].energy)...)
-        m === nothing || return m
-        m = within("$field[$k].offset", both("$field[$k].offset", s -> getfield(s, Symbol(field))[k].offset)...;
-                   floor=1.0)
-        m === nothing || return m
-    end
-    return within("constant", both("constant", s -> s.constant)...; floor=energy)
+    return nothing
 end
 
 """
