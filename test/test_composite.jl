@@ -111,6 +111,31 @@ projected_spectrum(sys, root, Hflat) = begin
     eigvals(Hermitian(P' * Hflat * P))
 end
 
+# A given operator with real and imaginary parts (character `:general`) in a joint port of a real child: the root's term
+# n_q ⊗ g_r ⊗ n_s makes the root complex, and the child, real on its own terms, forms the port of (n_q, g_r).
+@testset "joint port with a :general factor on a real child, against the complex child" begin
+    using KronFreeCircuits: dense, localop
+    G = ComplexF64[0 1+im 0; 1-im 0 0.5im; 0 -0.5im 0]
+    r = GivenSystem(:r; energies=[0.0, 4.0, 8.5], operators=Dict(:g => G))
+    grid = PhaseGrid(-8, 8, 81)
+    term(c, fs...) = Term(Coefficient(c), [Factor(m, p) for (m, p) in fs])
+    K = [(:q, nport()), (:r, Port(:g, 0))]
+    terms = [term(1.0, (:q, n2port())), term(2.0, (:q, phi2port())), term(1.1, (:s, n2port())), term(0.8, (:s, phi2port())),
+             term(0.2, K..., (:s, nport()))]
+    tree(ar) = Node([Node([:q => grid, r]; solver=Dense(), keep=lowest(9), arithmetic=ar), :s => FockBasis(8; phi_zpf=0.8)];
+                    solver=Dense(), keep=lowest(6))
+    ta, tc = tree(:auto), tree(:complex)
+    sa, sc = materialize(ta, terms, (;)), materialize(tc, terms, (;))
+    child = ta.children[1]
+    @test arithmetic(sa, child) === :real && arithmetic(sc, tc.children[1]) === :complex && arithmetic(sa) === :complex
+    @test _key_character(_mode_leaves(ta), K).kind === :general
+    @test energies(sa) ≈ energies(sc) atol=1e-10
+    P, V = port(sa, K, child), eigenvectors(sa, child)
+    @test P isa Matrix{ComplexF64} && !all(iszero, real(P)) && !all(iszero, imag(P))
+    @test P ≈ V' * kron(G, dense(localop(grid, nport()))) * V atol=1e-11
+    @test P ≈ port(sc, K, tc.children[1]) atol=1e-9                                       # the same phase convention in both
+end
+
 # `g n_b φ_c n_d` makes the key `(n_b, φ_c)` imaginary: the real-arithmetic child `bc` forms it as a purely imaginary matrix, which the real root consumes.
 @testset "imaginary joint key consumed at a real root, against the complex twin and the projected flat Hamiltonian" begin
     using KronFreeCircuits: dense, localop

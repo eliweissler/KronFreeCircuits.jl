@@ -496,7 +496,8 @@ _joint_port(node::Node, leaves, children, dims::Vector{Int}, V::Matrix{Float64},
 function _real_sandwich(leaves, dims::Vector{Int}, W::Matrix{Float64}, V::Matrix{Float64}, K::_FactorKey,
                         ops::AbstractVector{<:Tuple{Int,LocalOp,_FactorKey}})
     ch = _key_character(leaves, K)
-    fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, _key_character(leaves, Ka).kind, 1) for (a, op, Ka) in ops]
+    both(kind) = kind === :general ? :paired : kind          # no conjugation relation: real and imaginary parts, as for a pair
+    fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, both(_key_character(leaves, Ka).kind), 1) for (a, op, Ka) in ops]
     function component(c)
         X = zeros(size(W, 2), size(V, 2))
         for r in _real_expansion(c, fs)
