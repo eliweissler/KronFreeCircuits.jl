@@ -12,10 +12,7 @@ const Expectations = Dict{_FactorKey,ComplexF64}
 
 # A key's operator on the kept states of `solved`: its stored port or joint port, else computed from the kept vectors.
 function _key_matrix(solved::MaterializedNode, leaves, K::_FactorKey)
-    if length(K) == 1
-        haskey(solved.ports, only(K)) && return solved.ports[only(K)]
-        return _node_port(solved.node, leaves, solved.children, solved.dims, solved.vectors, only(K)...)
-    end
+    length(K) == 1 && haskey(solved.ports, only(K)) && return solved.ports[only(K)]
     haskey(solved.joint_ports, K) && return solved.joint_ports[K]
     return _joint_port(solved.node, leaves, solved.children, solved.dims, solved.vectors, K)
 end

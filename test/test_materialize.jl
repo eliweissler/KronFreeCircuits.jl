@@ -545,12 +545,13 @@ end
     valid(s_r)
     mn = s_r.root
     # the initial block: a copy of the kept vectors in kept order, padded with random columns or truncated
-    X = _initial_block(mn, mn.dims, 4)
+    block(prev, dims, m) = _initial_block(prev, dims, m, eltype(mn.vectors))
+    X = block(mn, mn.dims, 4)
     @test X == mn.vectors && X !== mn.vectors
-    X = _initial_block(mn, mn.dims, 7)
+    X = block(mn, mn.dims, 7)
     @test size(X) == (36, 7) && X[:, 1:4] == mn.vectors && all(j -> norm(X[:, j]) > 1, 5:7) && rank(X) == 7
-    @test _initial_block(mn, mn.dims, 2) == mn.vectors[:, 1:2]
-    @test _initial_block(mn, [6, 5], 4) === nothing && _initial_block(nothing, mn.dims, 4) === nothing
+    @test block(mn, mn.dims, 2) == mn.vectors[:, 1:2]
+    @test block(mn, [6, 5], 4) === nothing && block(nothing, mn.dims, 4) === nothing
     # reordered selection: the solver still returns the lowest pairs, the selection reorders them
     s_r2 = materialize(tree(4, indices(order)), spec, θ2; previous=s_r)
     @test energies(s_r2) ≈ dense(θ2, 4)[order] atol=1e-8

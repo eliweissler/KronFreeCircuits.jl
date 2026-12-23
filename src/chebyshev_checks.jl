@@ -1,15 +1,10 @@
-# The validation of ChebyshevFilter. chebyshev.jl is the algorithm, and every rule that decides whether its input or
-# its output can be trusted is here, with what it guards against and the test or probe that reaches it. Test names
-# are testsets of test/test_solvers.jl and test/test_chebyshev_eigen.jl, and p1 to p11 are the reviewer probes. The
-# Krylov testset is "ChebyshevFilterEigen: Krylov cycles from the product seed" and the problem testset is
-# "ChebyshevFilterEigen through LinearSolve's EigenvalueProblem".
-# The last two sections are optional checks. Each is reached through one line of `_chebyshev_solve` marked `optional`,
-# and deleting that line with its section removes the check.
+# The validation of ChebyshevFilter. Every rule that decides whether its input or its output can be trusted is here, with
+# what it guards against. The last two sections are optional checks. Each is reached through one line of
+# `_chebyshev_solve` marked `optional`, and deleting that line with its section removes the check.
 
 # Options, problem and start block
 
-# An option outside its range, such as `extra = 1`, which leaves no guard column. Reached by the `@test_throws`
-# lines of "ChebyshevFilter equals Dense; seeds; bound safety" and the Krylov testset.
+# An option outside its range, such as `extra = 1`, which leaves no guard column.
 function _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, krylov)
     tol > 0 && isfinite(tol) || throw(ArgumentError("ChebyshevFilter: tol must be positive and finite, got $tol"))
     1 <= degree <= _MAX_DEGREE || throw(ArgumentError("ChebyshevFilter: degree must lie in 1:$_MAX_DEGREE, got $degree"))
@@ -25,8 +20,7 @@ function _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, or
     return nothing
 end
 
-# A seed symbol of `ChebyshevFilterEigen` other than the two known. Reached by the problem testset, as are the next
-# three.
+# A seed symbol of `ChebyshevFilterEigen` other than the two known.
 _check_eigen_seed(seed) = seed isa Symbol && !(seed in (:product, :random)) &&
     throw(ArgumentError("ChebyshevFilter: seed must be :product, :random, a matrix or a function A -> block, got $(repr(seed))"))
 
@@ -48,19 +42,16 @@ function _check_eigen_problem(prob, kw)
     return nothing
 end
 
-# `m` outside `1:N`, or `bound = :gershgorin` on an operator type with no spectral bound (`ub` is `nothing`, the
-# plain-matrix lines of that testset).
+# `m` outside `1:N`, or `bound = :gershgorin` on an operator type with no spectral bound (`ub` is `nothing`).
 function _check_solve(s, op, m::Int, ub)
-    N = size(op, 1)
-    m >= 1 || throw(ArgumentError("ChebyshevFilter requires m >= 1, got $m"))
-    m <= N || throw(ArgumentError("ChebyshevFilter: m = $m exceeds the operator dimension $N"))
+    _check_count("ChebyshevFilter", m, size(op, 1))
     s.bound === :gershgorin && ub === nothing &&
         throw(ArgumentError("ChebyshevFilter: no spectral bound is known for an operator of type $(typeof(op)), pass " *
                             "bound = an upper bound on its largest eigenvalue"))
     return nothing
 end
 
-# A start block that is neither a seed symbol nor a matrix of `N` rows (the `X0 = randn(5, 3)` line).
+# A start block that is neither a seed symbol nor a matrix of `N` rows.
 function _check_start_block(start, N::Int)
     start isa Union{Symbol,AbstractMatrix} ||
         throw(ArgumentError("ChebyshevFilter: the start block must be a matrix, got a $(typeof(start))"))
@@ -69,19 +60,12 @@ function _check_start_block(start, N::Int)
     return nothing
 end
 
-# Device storage without the CUDA extension, where the solve would run on allocating fallback methods. No test
-# reaches it, since the device tests load the extension.
-_check_storage(on) = on === Array || Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt) !== nothing ||
-    throw(ArgumentError("ChebyshevFilter(on=$on) needs `using CUDA, cuTENSOR` so the KronFreeCircuits CUDA extension " *
-                        "loads; without it the device path falls back to allocating methods"))
-
 # The spectral bound
 
 _bound_name(s) = s.bound === :gershgorin ? "the Gershgorin bound" : "the user bound bound = $(s.bound)"
 
 # A Ritz value above `λmax` proves the bound wrong (θ ≤ λ_max(H) ≤ bound for a valid one), and a filter on a wrong
-# interval amplifies the top of the spectrum. Reached by the user bound of half the true one in "ChebyshevFilter
-# equals Dense; seeds; bound safety".
+# interval amplifies the top of the spectrum.
 function _check_bound(s, θ::AbstractVector, λmax::Real)
     slack = sqrt(eps(typeof(λmax))) * max(abs(λmax), one(λmax))
     top = maximum(θ)
@@ -91,21 +75,19 @@ function _check_bound(s, θ::AbstractVector, λmax::Real)
     return nothing
 end
 
-# A filtered block that is not finite, which a wrong bound causes before any Ritz value shows it. No test reaches
-# it, since `_check_bound` fires first on the tested wrong bounds.
+# A filtered block that is not finite, which a wrong bound can cause before any Ritz value shows it.
 _check_finite(s, Z, λmax::Real) = all(isfinite, Z) ||
     error("ChebyshevFilter: the filtered block is not finite: the upper end λ_max = $λmax of the filter interval " *
           "($(_bound_name(s))) is below the true largest eigenvalue, so the filter amplifies the top of the " *
           "spectrum; use bound=:gershgorin")
 
-# A cut at `λmax`, which leaves no interval to damp. The block then spans the top of the spectrum. No test reaches it.
+# A cut at `λmax`, which leaves no interval to damp. The block then spans the top of the spectrum.
 _check_cut(s, θ::AbstractVector, λcut::Real, λmax::Real, N::Int) = λcut < λmax ||
     error("ChebyshevFilter: the block's largest Ritz value $(θ[end]) reaches the upper end λ_max = $λmax " *
           "of the filter interval ($(_bound_name(s))); the block spans the top of the spectrum " *
           "(nb = $(length(θ)) of N = $N), use Dense()")
 
-# SVQB refill rounds without end, when the block is wider than the space beside the locked columns. Reached by the
-# wide block of "ChebyshevFilter: SVQB drop and refill against locked columns; Cholesky-QR; applied degree".
+# SVQB refill rounds without end, when the block is wider than the space beside the locked columns.
 _check_refills(refills::Int, short::Int) = refills <= 10 ||
     error("ChebyshevFilter: SVQB could not refill $short dropped directions with random vectors; " *
           "the block is wider than the space left beside the locked columns")
@@ -133,15 +115,14 @@ const _STALL_GAIN = 3.0
 _stalled(r::Real, rprev::Real, floor::Real, gain::Real) = gain >= _STALL_GAIN && r <= _STALL_LOCK * floor && r > rprev / 2
 
 # Whether a column with residual `r` (`rprev` one iteration earlier) may lock. It guards against a column filtered
-# forever at a floor it cannot pass and against a column locked while it still converges. Reached by "ChebyshevFilter
-# accepts by ShiftInvert's rule", "ChebyshevFilter on stiff leaves" and the stiff survey.
+# forever at a floor it cannot pass and against a column locked while it still converges.
 _lockable(s, r::Real, rprev::Real, floor::Real, gain::Real) =
     r <= _lock_threshold(s.tol, floor) || (_floor_bound(s.tol, floor) && _stalled(r, rprev, floor, gain))
 
-# The locked count after an iteration, a prefix of the block. The seed's Rayleigh–Ritz (`deg = 0`) locks nothing, so
-# every column is filtered once first and a small component along a state outside the seed's span is amplified. A
-# block spanning the whole space (`exact`) is exact as it stands. No test of test_solvers.jl or
-# test_chebyshev_eigen.jl fails without the first rule, which matters for a start block of exact eigenvectors.
+# The locked count after an iteration, a prefix of the block. The seed's Rayleigh–Ritz (`deg = 0`) locks nothing. A seed
+# that spans an invariant subspace has zero residuals however far it lies from the lowest states, so every column is
+# filtered once first, which amplifies a small component along a state outside the seed's span. A block spanning the
+# whole space (`exact`) is exact as it stands.
 function _lock_count(s, θ::AbstractVector, res::AbstractVector, prev::AbstractVector, nlock::Int, floor::Real,
                      λcut::Real, λmax::Real, deg::Int, exact::Bool)
     deg > 0 || exact || return nlock
@@ -171,8 +152,7 @@ const _GUARD_GAIN_FRACTION = 0.1
 
 # The number of guard columns `m+1 : m+g` that count, a prefix since `θ` ascends over them. All count before the
 # first filter and when θ_m itself gains nothing. The guards protect against a stop before a state missing from the
-# block has surfaced. Reached by the three guard testsets (degenerate with the top column, a uniformly weak filter,
-# a deep ground state).
+# block has surfaced.
 function _counted_guards(θ::AbstractVector, m::Int, g::Int, λcut::Real, λmax::Real, deg::Int)
     (deg > 0 && isfinite(λcut)) || return g
     ref = _log_gain(partialsort(θ, m), λcut, λmax)
@@ -186,9 +166,7 @@ function _counted_guards(θ::AbstractVector, m::Int, g::Int, λcut::Real, λmax:
 end
 
 # Whether the iteration may stop. The lowest `need` columns (m plus the counted guards) are locked and no unlocked
-# Ritz value lies below the m-th locked energy, which would be a lower state still converging. Reached by "a lower
-# state outside an invariant seed span", "an exactly invariant product seed that excludes the ground state" and
-# probes p2 and p10.
+# Ritz value lies below the m-th locked energy, which would be a lower state still converging.
 function _chebyshev_done(θ::AbstractVector, nlock::Int, m::Int, need::Int)
     nlock >= need || return false
     nlock == length(θ) && return true
@@ -224,8 +202,7 @@ function _weak_filter_hint(s, θ::AbstractVector, m::Int, λcut::Real, λmax::Re
            ", or use ShiftInvert on the CPU"
 end
 
-# A solve out of iterations raises with what is missing and why, so it never returns unconverged pairs. Reached by
-# "ChebyshevFilter: the maxiter error names a weak filter" and the raises of probe p10.
+# A solve out of iterations raises with what is missing and why, so it never returns unconverged pairs.
 _check_maxiter(s, it::Int, θ, res, nlock::Int, m::Int, need::Int, floor::Real, λcut::Real, λmax::Real, deg::Int) =
     it < s.maxiter ||
     error("ChebyshevFilter: within maxiter = $(s.maxiter) iterations " * _not_done_reason(θ, res, nlock, m, s.tol; need=need) *
@@ -235,24 +212,6 @@ _check_maxiter(s, it::Int, θ, res, nlock::Int, m::Int, need::Int, floor::Real, 
                                 "cap 1/√eps (a narrow spectrum), so more iterations may be needed" : "") *
           _weak_filter_hint(s, θ, m, λcut, λmax, deg))
 
-# Acceptance
-
-# The residual a returned pair may have, the rule shared with `ShiftInvert`.
-_accept_limit(s, floor::Real) = max(s.tol, floor)
-
-# The last line of defence, on true residuals from a fresh application of the operator, so no returned pair depends
-# on the Rayleigh–Ritz residuals the locks used. Reached by "ChebyshevFilter accepts by ShiftInvert's rule" and the
-# stiff survey.
-function _check_accepted(s, resid::AbstractVector, floor::Real)
-    worst, jw = findmax(resid)
-    worst <= _accept_limit(s, floor) ||
-        error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds " *
-              (floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)") * " on return")
-    worst > s.tol && @debug "ChebyshevFilter: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
-                            "at the roundoff floor 10 eps‖H‖ = $floor"
-    return nothing
-end
-
 # Krylov cycles
 
 # Energies closer than this count as equal in the three checks below.
@@ -260,19 +219,17 @@ _krylov_slack(s, floor::Real) = 10 * _accept_limit(s, floor)
 
 # The rejection rule. Whether one of the lowest `nwant` Ritz values of a cycle lies more than `δ` above the value it
 # would replace. A cycle restarts from fewer columns than the block holds, so under a weak filter its space can be
-# worse than the block (a 601-state transmon leaf with `bound = 1e9` came back with residuals of 8600). Reached by
-# the rejected first and later cycles of the Krylov testset and the weak-filter device test.
+# worse than the block (a 601-state transmon leaf with `bound = 1e9` came back with residuals of 8600).
 _cycle_worse(values::AbstractVector, θref::AbstractVector, nwant::Int, δ::Real) = any(k -> values[k] > θref[k] + δ, 1:nwant)
 
 # The interlacing check on a block that cycles built. Whether one of the lowest `m` energies lies more than `δ` above
 # the product seed's Ritz value of the same index, an upper bound on that eigenvalue, so that the block lacks a state
-# for certain. No test asserts it alone. Probes p1 and p7 (clusters wider than the start block) are built to reach it.
+# for certain. A cluster of levels wider than the start block can cause it.
 _above_seed(E::AbstractVector, θseed::AbstractVector, m::Int, δ::Real) = any(k -> E[k] > θseed[k] + δ, 1:m)
 
 # The cluster check on a block that cycles built. Whether a cluster of `b` or more energies within `δ` of their
 # neighbours starts among the lowest `m`. A Krylov space holds at most as many copies of a degenerate level as its
-# start block has columns (`b`), so such a level may lack copies. Reached by the coupled 21-fold levels of
-# the Krylov testset and probes p1, p4 and p7.
+# start block has columns (`b`), so such a level may lack copies.
 function _krylov_wide_level(E::AbstractVector, m::Int, b::Int, δ::Real)
     start = 1
     for k in 2:length(E)+1
@@ -289,8 +246,7 @@ end
 
 # Whether the converged block, which has a wide level, lacks a state below its m-th energy, and the column applies
 # spent. The cut and the degree are those of the next filter step. `HX` and `bufs` are consumed as scratch, so the
-# caller either stops or starts again. Reached by the coupled 21-fold levels of the Krylov testset, which asserts
-# `stats.krylov.checked`, on the host and in the device tests.
+# caller either stops or starts again.
 function _completeness_test(s, op, H, X, HX, bufs, θ::AbstractVector, nlock::Int, m::Int, δ::Real, λmax::Real, rng)
     cut = _chebyshev_cut(θ, λmax)
     return _window_incomplete(s, op, H, view(X, :, 1:nlock), sort(view(θ, 1:nlock))[m], δ, cut, λmax,
@@ -300,8 +256,7 @@ end
 # Whether a state below `Etop − δ` lies outside the span of the converged columns `L`. The admixed product seed,
 # which holds every copy of a level the seed has, is projected against `L` and filtered once at the cut `λcut`. Its
 # Ritz values in the complement of `L` bound the eigenvalues outside `L` from above, so one below `Etop − δ` is a
-# missed state. `bufs` and `S` are scratch. Reached directly, on complete and incomplete sets of exact eigenvectors,
-# in the Krylov testset.
+# missed state. `bufs` and `S` are scratch.
 function _window_incomplete(s, op, H, L::AbstractMatrix, Etop::Real, δ::Real, λcut::Real, λmax::Real, deg::Int, bufs, S, rng)
     copyto!(S, _product_start(op, eltype(S), size(S, 2)))
     _project_out!(S, L)
@@ -325,9 +280,7 @@ const _SEED_INVARIANT = 1e-6
 # The first iteration that may be a Krylov cycle, 1 for a coupled product seed and `_KRYLOV_HOLD + 1` when the
 # orthonormal product states `P` with image `HP` and `G = P'HP` span an invariant subspace (uncoupled modes, a
 # diagonal operator). Such a seed is the solution already unless a state hides outside it, which filter steps from the
-# admixed seed settle in an iteration or two, where a cycle would start over from a narrow block. Reached by the
-# uncoupled oscillators, the hidden states at `ε = 0` and the held solve at degree 30 of the Krylov testset, and by
-# probes p2 and p10.
+# admixed seed settle in an iteration or two, where a cycle would start over from a narrow block.
 function _krylov_hold(G::AbstractMatrix, HP::AbstractMatrix)
     h2 = sum(abs2, Array(_colnorms(HP)))
     return h2 - sum(abs2, G) <= _SEED_INVARIANT^2 * h2 ? _KRYLOV_HOLD + 1 : 1

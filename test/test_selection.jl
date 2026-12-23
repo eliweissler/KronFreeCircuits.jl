@@ -70,12 +70,11 @@ end
               (:SelectionRule, :SelectionContext, :select))
 end
 @testset "physical overlap through a changed child basis" begin
-    using KronFreeCircuits: MaterializedNode, _child_overlap, _transport_previous, Node, ChargeBasis, lowest, Port
+    using KronFreeCircuits: _child_overlap, _transport_previous, Node, ChargeBasis, lowest
     rng = MersenneTwister(51)
     orth(n, k) = Matrix(qr(randn(rng, ComplexF64, n, k)).Q)[:, 1:k]
     leafnode = Node([:a => ChargeBasis(2)]; keep=lowest(3))          # basis dim 5
-    mk(node, dims, V, children) = MaterializedNode(node, dims, zeros(size(V, 2)), V, collect(1:size(V, 2)),
-                                                  Dict{Tuple{Symbol,Port},Matrix{ComplexF64}}(), children, ones(Int, size(V, 2)), Matrix{ComplexF64}(I, size(V, 2), size(V, 2)))
+    mk = hand_node
     Vold = orth(5, 3); Vnew = Vold[:, [2, 1, 3]] .* [1, -1, im]'       # permuted and rephased leaf basis
     lo, ln = mk(leafnode, [5], Vold, Any[ChargeBasis(2)]), mk(leafnode, [5], Vnew, Any[ChargeBasis(2)])
     S = _child_overlap(lo, ln)
@@ -91,11 +90,10 @@ end
     @test_throws ArgumentError _child_overlap(bo, mk(bnode, [3, 2], Cold[1:6, :], Any[ln, ChargeBasis(1)]))
 end
 @testset "transport through two changed children; input untouched; basis change rejected" begin
-    using KronFreeCircuits: MaterializedNode, _child_overlap, _transport_previous, Node, ChargeBasis, PhaseGrid, FockBasis, lowest, Port
+    using KronFreeCircuits: _child_overlap, _transport_previous, Node, ChargeBasis, PhaseGrid, FockBasis, lowest
     rng = MersenneTwister(52)
     orth(n, k) = Matrix(qr(randn(rng, ComplexF64, n, k)).Q)[:, 1:k]
-    mk(node, dims, V, children) = MaterializedNode(node, dims, zeros(size(V, 2)), V, collect(1:size(V, 2)),
-                                                  Dict{Tuple{Symbol,Port},Matrix{ComplexF64}}(), children, ones(Int, size(V, 2)), Matrix{ComplexF64}(I, size(V, 2), size(V, 2)))
+    mk = hand_node
     la = Node([:a => ChargeBasis(2)]; keep=lowest(3)); lb = Node([:b => ChargeBasis(3)]; keep=lowest(2))   # dims 5 and 7
     Ua, Ub = orth(5, 3), orth(7, 2)
     Wa = Ua * Matrix(qr(randn(rng, ComplexF64, 3, 3)).Q); Wb = Ub * Matrix(qr(randn(rng, ComplexF64, 2, 2)).Q)   # same spans, rotated
@@ -114,10 +112,8 @@ end
     @test_throws ArgumentError _child_overlap(mk(lg, [9], V9, Any[PhaseGrid(-2π, 2π, 9; order=2)]), mk(lg2, [9], V9, Any[PhaseGrid(-3π, 3π, 9; order=2)]))
 end
 
-# Shared by the T1-T3 unit cases: a MaterializedNode with placeholder energies, ports and peaks. The explicit
-# primitive-space vectors (built without the transport) are `_primitive` in helpers.jl.
-_mkmn(node, dims, V, children) = KronFreeCircuits.MaterializedNode(node, dims, zeros(size(V, 2)), V, collect(1:size(V, 2)),
-    Dict{Tuple{Symbol,Port},Matrix{ComplexF64}}(), children, ones(Int, size(V, 2)), Matrix{ComplexF64}(I, size(V, 2), size(V, 2)))
+# The explicit primitive-space vectors of the T1-T3 cases (built without the transport) are `_primitive` in helpers.jl.
+const _mkmn = hand_node
 
 @testset "T1: overlaps through several levels against explicit primitive vectors; gauge covariance" begin
     using KronFreeCircuits: _child_overlap, _transport_previous, Node, ChargeBasis, lowest

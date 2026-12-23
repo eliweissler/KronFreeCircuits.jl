@@ -107,7 +107,7 @@ function _variant_pusher(mn::MaterializedNode, axisterms::Vector{AxisTerm})
     return function (value::Number, ops)
         iszero(value) && return nothing
         if real
-            fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, _key_character(leaves, Ka).kind, 1) for (a, op, Ka) in ops]
+            fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, _key_kind(leaves, Ka), 1) for (a, op, Ka) in ops]
             for r in _real_expansion(value, fs)
                 push!(axisterms, AxisTerm(r.coeff, r.factors))
             end
@@ -173,13 +173,7 @@ key's natural type there, `Matrix{Float64}` for a real-character key of a real n
 `ops` has the form `_axis_ops(mn.node, mn.children, K)` returns, one `(axis, op, sub-key)` per child the key touches. A
 caller replaces an entry's `op` by `DenseOp` of a child's derivative to differentiate the operator.
 With `W = V = mn.vectors` it is the stored port or joint port of `K`.
-On a real node `W` and `V` are real, and the real and imaginary components are formed separately (`_real_sandwich`, which also forms a real node's joint ports).
+On a real node `W` and `V` are real, and the real and imaginary parts are formed separately in real arithmetic.
 """
-function _sandwich(mn::MaterializedNode, W::AbstractMatrix, V::AbstractMatrix, K::_FactorKey,
-                   ops::Vector{Tuple{Int,LocalOp,_FactorKey}})
-    if !(mn isa MaterializedNode{Float64})
-        cops = Tuple{Int,LocalOp}[(a, op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op) for (a, op, _) in ops]
-        return convert(Matrix{ComplexF64}, W)' * _apply_ops(convert(Matrix{ComplexF64}, V), mn.dims, cops)
-    end
-    return _real_sandwich(_mode_leaves(mn.node), mn.dims, convert(Matrix{Float64}, W), convert(Matrix{Float64}, V), K, ops)
-end
+_sandwich(mn::MaterializedNode{T}, W::AbstractMatrix, V::AbstractMatrix, K::_FactorKey, ops::Vector{Tuple{Int,LocalOp,_FactorKey}}) where {T} =
+    _sandwich(_mode_leaves(mn.node), mn.dims, convert(Matrix{T}, W), convert(Matrix{T}, V), K, ops)

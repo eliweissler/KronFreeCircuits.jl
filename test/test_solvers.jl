@@ -141,13 +141,13 @@ end
     @test E ≈ Ed[1:5] atol=1e-8
     check_eigenpairs(H, E, V; tol=1e-9)
     @test V * V' ≈ Vd[:, 1:5] * Vd[:, 1:5]' atol=1e-7
-    # (d) H − σI indefinite: Cholesky raises PosDefException and LU takes over. An explicit shift just
+    # (d) H − σI indefinite: Cholesky fails and LU takes over. An explicit shift just
     # above E_min is at or above the E_min estimate, so solve factors it by LU directly; the nearest
     # eigenvalues to it are then the lowest, and match Dense.
     A = real(sparse(H)); A = (A + A') / 2
-    F, ischol = _factor_shifted(A, Ed[1] + 1e-3, false)
+    F, ischol = _factor_shifted(A, Ed[1] + 1e-3)
     @test !ischol && F isa SparseArrays.UMFPACK.UmfpackLU
-    @test _factor_shifted(A, Ed[1] - 1, false)[2]
+    @test _factor_shifted(A, Ed[1] - 1)[2]
     E, V = solve(ShiftInvert(tol=1e-9, shift=Ed[1] + 1e-3, certify=true), H, 5)
     @test E ≈ Ed[1:5] atol=1e-8
     check_eigenpairs(H, E, V; tol=1e-9)

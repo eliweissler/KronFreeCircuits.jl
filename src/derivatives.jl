@@ -7,22 +7,25 @@ _peak_amps(mn::MaterializedNode) = Any[c isa MaterializedNode ? c.peak_amplitude
 
 """
     _peak_map(mn, X, amps) -> Matrix
+    _peak_map(dims, peak, X, amps) -> Matrix
 
 The node's peak functionals applied to the columns of `X` (on the node's product basis), that is
 `out[p, j] = Σ X[(i₁,…,iₙ), j] · amps[1][c₁(p), i₁] ⋯ amps[n][cₙ(p), iₙ]`, with `(c₁(p), …)` the product-basis index
 `mn.peak_component[p]` of kept state `p`'s peak. `amps[a] === nothing` is the identity on axis `a`.
-With `X = mn.vectors` and `amps = _peak_amps(mn)` it is the stored `mn.peak_amplitudes`.
+With `X = mn.vectors` and `amps = _peak_amps(mn)` it is the stored `mn.peak_amplitudes`. The second form takes the
+node's `dims` and `peak_component` themselves, with which `materialize` forms those.
 """
-function _peak_map(mn::MaterializedNode, X::AbstractMatrix, amps::Vector{Any})
-    length(amps) == length(mn.dims) ||
-        throw(ArgumentError("$(length(amps)) amplitude matrices for a node with $(length(mn.dims)) axes"))
-    all(isnothing, amps) && return X[mn.peak_component, :]
+_peak_map(mn::MaterializedNode, X::AbstractMatrix, amps::AbstractVector) = _peak_map(mn.dims, mn.peak_component, X, amps)
+function _peak_map(dims::Vector{Int}, peak::Vector{Int}, X::AbstractMatrix, amps::AbstractVector)
+    length(amps) == length(dims) ||
+        throw(ArgumentError("$(length(amps)) amplitude matrices for a node with $(length(dims)) axes"))
+    all(isnothing, amps) && return X[peak, :]
     S = promote_type(eltype(X), (eltype(A) for A in amps if A !== nothing)...)
-    out = Matrix{S}(undef, length(mn.peak_component), size(X, 2))
-    cis = CartesianIndices(Tuple(mn.dims))
-    for (p, comp) in enumerate(mn.peak_component)
+    out = Matrix{S}(undef, length(peak), size(X, 2))
+    cis = CartesianIndices(Tuple(dims))
+    for (p, comp) in enumerate(peak)
         ci = cis[comp]
-        rows = [A === nothing ? _unit(mn.dims[a], ci[a]) : view(A, ci[a], :) for (a, A) in enumerate(amps)]
+        rows = [A === nothing ? _unit(dims[a], ci[a]) : view(A, ci[a], :) for (a, A) in enumerate(amps)]
         out[p, :] = _contract_rows(X, rows)
     end
     return out
@@ -502,9 +505,7 @@ end
 # The tree may hold no node the pass cannot differentiate: a node whose phases followed a previous solution, or a
 # `GivenSystem` child unless `given_independent` declares it independent of the parameters.
 function _check_differentiable(sys::System; given_independent::Bool)
-    stack = MaterializedNode[sys.root]
-    while !isempty(stack)
-        mn = pop!(stack)
+    for mn in _all_nodes(sys.root)
         if mn.node isa GivenSystem
             given_independent && continue
             throw(ArgumentError("the tree has the child GivenSystem :$(mn.node.mode), whose energies and operators are " *
@@ -514,7 +515,6 @@ function _check_differentiable(sys::System; given_independent::Bool)
         mn.retained.followed &&
             throw(ArgumentError("the phases of the node on modes $(modes(mn.node)) followed a previous solution, " *
                                 "which cannot be differentiated; re-materialize at this point without `previous`"))
-        append!(stack, reverse!([c for c in mn.children if c isa MaterializedNode]))       # axis order
     end
     return nothing
 end

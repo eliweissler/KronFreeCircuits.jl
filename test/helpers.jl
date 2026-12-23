@@ -193,6 +193,18 @@ _embed(b) = Matrix{ComplexF64}(I, KronFreeCircuits.dimension(b), KronFreeCircuit
 _primitive(mn) = foldl((acc, c) -> kron(_embed(c), acc), mn.children; init=ones(ComplexF64, 1, 1)) * mn.vectors
 
 # Per column, the true residual norm ‖H v − λ v‖ with an independently assembled H.
+# A `MaterializedNode` built by hand from any matrices, which keeps every state it holds and has no joint ports.
+function hand_node(node, dims, energies, V, kept, ports, children, peak_component, peak_amplitudes)
+    T = promote_type(eltype(V), eltype(peak_amplitudes))
+    return KronFreeCircuits.MaterializedNode{T}(node, dims, energies, V, kept, ports,
+        Dict{KronFreeCircuits._FactorKey,KronFreeCircuits.NodeMatrix}(), children, peak_component, peak_amplitudes,
+        KronFreeCircuits._kept_only(T, energies, V, dims, false))
+end
+# The same with placeholder energies, ports and peaks.
+hand_node(node, dims, V, children) =
+    hand_node(node, dims, zeros(size(V, 2)), V, collect(1:size(V, 2)), Dict{Tuple{Symbol,KronFreeCircuits.Port},Matrix{ComplexF64}}(),
+              children, ones(Int, size(V, 2)), Matrix{ComplexF64}(I, size(V, 2), size(V, 2)))
+
 _residuals(H, E, V) = [norm(H * V[:, j] - E[j] * V[:, j]) for j in eachindex(E)]
 
 using Random

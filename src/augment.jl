@@ -39,9 +39,6 @@ function _reduced_terms(parent::Node, terms::Vector{Term})
     return Term[t for t in terms if t in straddling || reaches(t)]
 end
 
-# The sorted key of the factors of `t` on the modes in `inside`.
-_key_in(t::Term, inside) = filter(((m, p),) -> m in inside, _factor_key(t))
-
 """
     child_keys(parent, terms, child) -> Vector{_FactorKey}
 
@@ -160,8 +157,6 @@ function union_basis(sources::Vector{BasisSource}; m::Integer, drop::Real = 1e-6
         size(s.vectors, 1) == nrow ||
             throw(ArgumentError("source \"$(s.label)\" has vectors of length $(size(s.vectors, 1)), " *
                                 "but source \"$(sources[1].label)\" has vectors of length $nrow"))
-        size(s.vectors, 2) == length(s.energies) ||
-            throw(ArgumentError("source \"$(s.label)\" has $(size(s.vectors, 2)) columns but $(length(s.energies)) energies"))
         for j in axes(s.vectors, 2)
             abs(norm(view(s.vectors, :, j)) - 1) <= 1e-8 ||
                 throw(ArgumentError("column $j of source \"$(s.label)\" is not a unit vector (norm $(norm(view(s.vectors, :, j))))"))
@@ -363,7 +358,7 @@ function _augmented_node(a::AugmentedChild, ports::Vector{Tuple{Symbol,Port}}, j
     P = copy(s.ports)
     J = copy(s.joint_ports)
     for (mode, p) in missing_ports
-        P[(mode, p)] = _node_port(s.node, leaves, s.children, s.dims, s.vectors, mode, p)
+        P[(mode, p)] = _joint_port(s.node, leaves, s.children, s.dims, s.vectors, [(mode, p)])
     end
     for K in missing_joint
         J[K] = _joint_port(s.node, leaves, s.children, s.dims, s.vectors, K)
