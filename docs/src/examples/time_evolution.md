@@ -284,13 +284,16 @@ Hcz, fcz = drive_hamiltonian(sys, drive; frame=:interaction)
 ψT = to_lab(fcz, sesolve(Hcz, ψpp, [0.0, Tcz]; tol..., progress_bar=Val(false)).states[end], Tcz)
 ρpp = Qobj(V * ket2dm(ψpp).data * V'; dims=25)
 
-function noisy_error(T1, Tφ)
+function noisy_cz(T1, Tφ)
     Rq = zeros(5, 5)
     for k in 2:5
         Rq[k - 1, k] = (k - 1) / T1
     end
     gq = fill(1 / (2Tφ), 5)
-    L, fr = drive_liouvillian(sys, drive; basis=:bare, jumps=[t1 => Rq, t2 => Rq], dephasing=[t1 => gq, t2 => gq], kernels=:fast)
+    return drive_liouvillian(sys, drive; basis=:bare, jumps=[t1 => Rq, t2 => Rq], dephasing=[t1 => gq, t2 => gq], kernels=:fast)
+end
+function noisy_error(T1, Tφ)
+    L, fr = noisy_cz(T1, Tφ)
     ρ = mesolve(L, ρpp, [0.0, Tcz]; tol..., progress_bar=Val(false)).states[end]
     ρT = to_dressed(sys, to_lab(fr, ρ, Tcz); density=true)
     return 1 - real(dot(ψT.data, ρT.data, ψT.data))
@@ -299,3 +302,15 @@ end
 ```
 
 That infidelity falls as `1/T₁`, and with `T_φ = T₁` it is a little under `2T/T₁` for this gate of length `T`.
+
+One start state does not give the error of the gate.
+[`logical_channel`](@ref) evolves the 16 start matrices that determine the noisy gate on the computational states, and `average_gate_fidelity` then averages over all start states.
+The target and the correction are those of the coherent gate above.
+
+```@example te
+channel = logical_channel(sys, noisy_cz(50e3, 50e3)..., comp, Tcz; tol...)
+target = Diagonal([1, 1, 1, -1])
+(coherent=1 - average_gate_fidelity(U, target; correction=undo), noisy=1 - average_gate_fidelity(channel, target; correction=undo))
+```
+
+With noise the error is about 1%, so nearly all of it comes from decay and dephasing.
