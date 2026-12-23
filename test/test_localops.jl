@@ -41,3 +41,11 @@ end
     end
     @test eltype(dense(BandedOp(4, [1], [ones(4)]))) === Float64 && eltype(diagonal(DiagonalOp(ones(3)))) === Float64
 end
+
+@testset "a banded operator with no bands is zero on every axis" begin
+    op = BandedOp(4, Int[], Vector{Float64}[])
+    for k in 1:2
+        X = randn(4, 4)
+        @test KronFreeCircuits.apply_axis!(fill(NaN, 4, 4), op, X, k) == zeros(4, 4)
+    end
+end

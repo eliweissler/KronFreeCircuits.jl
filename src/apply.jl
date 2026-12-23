@@ -581,8 +581,8 @@ const _HOST_BAND_THREADS = 4
 # bounds-checked, the interior ones are not and vectorize.
 function _host_bands_range!(Y, X, W, offsets::NTuple{NB,Int}, α, β, A, rows, cols) where {NB}
     n = size(X, 1)
-    lo = max(first(rows), 1 - minimum(offsets))
-    hi = min(last(rows), n - maximum(offsets))
+    lo = max(first(rows), 1 - minimum(offsets; init=0))       # with no bands every row is interior and gets zero
+    hi = min(last(rows), n - maximum(offsets; init=0))
     @inbounds for c in cols
         for i in Iterators.flatten((first(rows):min(lo - 1, last(rows)), max(hi + 1, lo, first(rows)):last(rows)))
             acc = zero(eltype(Y))
