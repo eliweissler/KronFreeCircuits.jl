@@ -1,4 +1,4 @@
-# Born–Oppenheimer surfaces and the compact slow stage (design Sections 4.2 and 4.3).
+# Born–Oppenheimer surfaces and the compact slow stage.
 
 """
     periodic_grid(M::Integer; start::Real=0.0) -> Vector{Float64}
@@ -112,12 +112,17 @@ function fourier_coefficients(s::BOSurface; band::Integer=1)
     return (sum(U) / M, a, b)
 end
 
-# `E_C[s,s]` and `n_g[s]` of the slow stage, with every parameter of `θ` that the fast spec depends on (the surface assumed its value)
-# substituted by that value, except those in `free`; the rest stay free parameters.
-function _slow_stage_coefficients(p::PromotedSpec, θ::NamedTuple, free::AbstractVector{Symbol}=Symbol[])
+# The one-mode spec of the slow mode, with the given potential terms. Every parameter of `θ` that the fast spec depends on
+# is substituted by its value in `E_C[s,s]` and `n_g[s]`, since the surface assumed that value, except those in `free`.
+# The rest stay free parameters.
+function _slow_stage_spec(p::PromotedSpec, θ::NamedTuple, free::AbstractVector{Symbol}, cosines::Vector{CosineSpec},
+                          constant::Coefficient; E_L=Coefficient(0), flux_linear=Coefficient(0))
     deps = _spec_dependencies(p.fast)
     fixed = NamedTuple(k => θ[k] for k in keys(θ) if k in deps && k ∉ free)
-    return substitute(p.E_C, fixed), substitute(p.n_g, fixed)
+    E_C, n_g = substitute(p.E_C, fixed), substitute(p.n_g, fixed)
+    used = union(E_C.deps, n_g.deps, free)
+    return Spec(filter(in(used), p.source.parameters), [p.mode], fill(E_C, 1, 1), fill(E_L, 1, 1), [flux_linear], [n_g],
+                cosines, ChargeCosineSpec[], constant)
 end
 
 # The `_bo` entries shared by `slow_spec` and `fit_surfaces`: the source spec (as a JSON object), the slow mode, the band,
@@ -172,11 +177,7 @@ function slow_spec(s::BOSurface; band::Integer=1, K::Union{Nothing,Integer}=noth
     end
 
     p = s.promoted
-    E_C, n_g = _slow_stage_coefficients(p, s.θ)
-    used = union(E_C.deps, n_g.deps)
-    params = filter(in(used), p.source.parameters)
-    spec = Spec(params, [p.mode], reshape([E_C], 1, 1), reshape([Coefficient(0)], 1, 1), [Coefficient(0)], [n_g],
-                cosines, ChargeCosineSpec[], Coefficient(a0))
+    spec = _slow_stage_spec(p, s.θ, Symbol[], cosines, Coefficient(a0))
     bo = _bo_provenance(p, s.θ, Symbol[], band)
     bo["slow_stage"] = "fourier"
     bo["grid"] = s.grid
@@ -185,7 +186,7 @@ function slow_spec(s::BOSurface; band::Integer=1, K::Union{Nothing,Integer}=noth
     return (spec, tail(keep), Dict{String,Any}("_bo" => bo, "_generator" => _bo_generator()))
 end
 
-# Fits of surfaces to a reduced one-mode spec (design Section 4.4).
+# Fits of surfaces to a reduced one-mode spec.
 
 """
     BOFit
@@ -389,23 +390,10 @@ function _fit_surfaces(surfaces::Vector{BOSurface}, model::Vector{Pair{Any,Vecto
     maxres = maximum(abs, resid)
 
     # reduced spec: constants times the model's expressions, grouped by slow key
-    groups = Dict{Any,Vector{Int}}()
-    order = Any[]
-    for (i, k) in enumerate(keys_)
-        haskey(groups, k) || (push!(order, k); groups[k] = Int[])
-        push!(groups[k], i)
-    end
-    zero_c = Coefficient(0)
-    entry(k, scale=1) = haskey(groups, k) ? _model_sum(c, coefs, groups[k], scale) : zero_c
-    cosines = CosineSpec[]
-    for k in order
-        k isa Tuple || continue
-        push!(cosines, CosineSpec(entry(k), [k[2]], k[1] === :cos ? zero_c : Coefficient(-π / 2)))
-    end
-    E_C, n_g = _slow_stage_coefficients(p, θ0, fitted)
-    used = union(E_C.deps, n_g.deps, fitted)
-    spec = Spec(filter(in(used), p.source.parameters), [p.mode], reshape([E_C], 1, 1), reshape([entry(:x2, 2)], 1, 1),
-                [entry(:x)], [n_g], cosines, ChargeCosineSpec[], entry(:constant))
+    entry(k, scale=1) = (idx = findall(==(k), keys_); isempty(idx) ? Coefficient(0) : _model_sum(c, coefs, idx, scale))
+    cosines = CosineSpec[CosineSpec(entry(k), [k[2]], Coefficient(k[1] === :cos ? 0 : -π / 2))
+                         for k in unique(keys_) if k isa Tuple]
+    spec = _slow_stage_spec(p, θ0, fitted, cosines, entry(:constant); E_L=entry(:x2, 2), flux_linear=entry(:x))
 
     # provenance
     key_json(k) = k isa Symbol ? Dict{String,Any}("basis" => String(k)) : Dict{String,Any}("basis" => String(k[1]), "k" => k[2])

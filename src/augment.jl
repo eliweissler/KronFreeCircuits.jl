@@ -59,6 +59,13 @@ function child_keys(parent::Node, terms::Vector{Term}, child::Node)
     return keys
 end
 
+# The keys of `child_keys` split into the ports (one factor) and the joint ports (more) that `_solve_node` forms.
+function _split_keys(keys::Vector{_FactorKey})
+    ports = Tuple{Symbol,Port}[only(K) for K in keys if length(K) == 1]
+    joint = _FactorKey[K for K in keys if length(K) > 1]
+    return ports, joint
+end
+
 """
     bare_child(parent, terms, θ, child) -> MaterializedNode
 
@@ -308,16 +315,17 @@ function _check_augmented(root::Node, augmented::AbstractVector, previous, θ::N
     return parents
 end
 
-# `a` must have been built at `θ` in every parameter its stored terms depend on (a parameter absent from either side differs).
-function _check_augmented_θ(a::AugmentedChild, θ::NamedTuple)
-    deps = unique!(reduce(vcat, (t.coeff.deps for t in a.terms); init=Symbol[]))
-    for p in deps
+# `a` must have been built at `θ` in every parameter that `terms` depend on (a parameter absent from either side differs).
+function _check_augmented_θ(a::AugmentedChild, θ::NamedTuple, terms=a.terms)
+    for t in terms, p in t.coeff.deps
+        haskey(a.θ, p) && haskey(θ, p) && a.θ[p] == θ[p] && continue
         built = haskey(a.θ, p) ? repr(a.θ[p]) : "(absent)"
         now = haskey(θ, p) ? repr(θ[p]) : "(absent)"
-        haskey(a.θ, p) && haskey(θ, p) && a.θ[p] == θ[p] && continue
-        throw(ArgumentError("the augmented child on modes $(modes(a.node)) was built at $p = $built, but this call has " *
-                            "$p = $now, and its terms depend on $p; rebuild the augmented child at the new θ"))
+        throw(ArgumentError("the augmented child on modes $(modes(a.node)) was built at $p = $built, but is used at " *
+                            "$p = $now, and a term inside it depends on $p; rebuild the augmented child (and its bare " *
+                            "solve) at the new θ"))
     end
+    return nothing
 end
 
 """

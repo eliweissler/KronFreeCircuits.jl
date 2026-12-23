@@ -58,9 +58,9 @@ function _resolvent(mn::MaterializedNode{T}, H::Union{Nothing,KronFreeOperator}=
     idx = r.vectors === nothing ? Int[] : r.unkept
     Vo = r.vectors === nothing ? Matrix{T}(undef, size(mn.vectors, 1), 0) : r.vectors
     Eo = r.energies[idx]
-    if projected || r.complete || k == N
-        return Resolvent{T}(copy(mn.energies), mn.vectors, Eo, Vo, collect(idx), nothing, Float64(degenerate_tol))
-    end
+    resolvent(E, V, indices, complement=nothing) =
+        Resolvent{T}(copy(mn.energies), mn.vectors, E, V, collect(indices), complement, Float64(degenerate_tol))
+    (projected || r.complete || k == N) && return resolvent(Eo, Vo, idx)
     if _resolve_node_solver(mn.node, mn.children) isa Dense
         H === nothing &&
             throw(ArgumentError("the node on modes $(modes(mn.node)) did not retain its computed pairs; " *
@@ -69,21 +69,21 @@ function _resolvent(mn::MaterializedNode{T}, H::Union{Nothing,KronFreeOperator}=
               "for its derivatives; set retain = :always on it to avoid this" _id=(:kronfree_rediagonalized, objectid(mn.node)) maxlog=1
         F = eigen(Hermitian(Matrix(H)))
         other = setdiff(1:N, mn.kept)
-        Vo = _other_vectors(convert(Matrix{T}, F.vectors), F.values, mn.vectors, mn.kept, other, degenerate_tol)
-        return Resolvent{T}(copy(mn.energies), mn.vectors, F.values[other], Vo, other, nothing, Float64(degenerate_tol))
+        U = _other_vectors(convert(Matrix{T}, F.vectors), F.values, mn.vectors, mn.kept, other, degenerate_tol)
+        return resolvent(F.values[other], U, other)
     end
     r.vectors === nothing && mn.kept != 1:k &&
         throw(ArgumentError("the node on modes $(modes(mn.node)) did not retain its unkept computed vectors " *
                             "(retain = :never) and keeps states $(mn.kept), not its $k lowest: the complement of its " *
                             "kept states is not an invariant subspace above them; set retain = :auto or :always on it"))
-    truncate && return Resolvent{T}(copy(mn.energies), mn.vectors, Eo, Vo, collect(idx), nothing, Float64(degenerate_tol))
+    truncate && return resolvent(Eo, Vo, idx)
     H === nothing &&
         throw(ArgumentError("the node on modes $(modes(mn.node)) does not hold its complete spectrum; its forward " *
                             "operator is needed for the linear solve on the complement of its computed states"))
     Hk = with_block_capacity(H, k)
     basis = adapt(H.on, hcat(mn.vectors, Vo))
     c = _Complement(Hk, _full_diagonal(Hk), basis, Float64(lintol), linmaxiter, log, collect(Symbol, modes(mn.node)))
-    return Resolvent{T}(copy(mn.energies), mn.vectors, Eo, Vo, collect(idx), c, Float64(degenerate_tol))
+    return resolvent(Eo, Vo, idx, c)
 end
 
 # The re-diagonalization's vectors at the positions `other`, made orthogonal to the stored kept vectors `K` (at the
@@ -107,7 +107,8 @@ function _other_vectors(U::Matrix{T}, values::Vector{Float64}, K::AbstractMatrix
     return Vo
 end
 
-# Re⟨A_j, B_j⟩ per column, on the host.
+# The norm of each column, and Re⟨A_j, B_j⟩ per column, on the host.
+_hostnorms(A::AbstractMatrix) = vec(Array(_colnorms(A)))
 _colredot(A::AbstractMatrix, B::AbstractMatrix) = vec(Array(real.(sum(conj.(A) .* B; dims=1))))
 
 # The round-off cap of the complement solve, in units of `eps ‖R_j‖`: the floors measured on the weak-coupling cases were
@@ -191,6 +192,13 @@ function _deflate_known(H::KronFreeOperator, basis::AbstractMatrix, X::AbstractM
     return tp > 2ta
 end
 
+# For debugging. While `_CAPTURE[]` holds a vector, every `_complement_solve` call pushes a copy of its inputs to it, so
+# that one solve can be replayed alone (bench/autodiff_c66/isolate_solve.jl, bench/coupled_zero_pi/isolate_solve.jl).
+const _CAPTURE = Ref{Union{Nothing,Vector{Any}}}(nothing)
+_capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale) = _CAPTURE[] === nothing ||
+    push!(_CAPTURE[], (; H, D, basis=copy(basis), B=copy(B), shifts=copy(shifts), tol, maxiter, eta,
+                       scale=scale === nothing ? nothing : copy(scale)))
+
 """
     _complement_solve(H, D, basis, B, shifts; tol, maxiter, eta=0.01, scale=norms of B, deflate=:auto)
         -> (X, iterations, residuals, from_start, at_floor, floor_residuals)
@@ -235,15 +243,15 @@ and one containing "not positive on the complement" when `H − shifts[j]` is no
 function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::AbstractMatrix, B::AbstractMatrix,
                            shifts::Vector{Float64}; tol::Real, maxiter::Int, eta::Real=0.01,
                            scale::Union{Nothing,AbstractVector{<:Real}}=nothing, deflate::Union{Bool,Symbol}=:auto)
-    _capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale)                       # debugging, see complement_capture.jl
+    _capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale)
     N, n = size(B)
     length(shifts) == n || throw(DimensionMismatch("$n columns and $(length(shifts)) shifts"))
-    scale = scale === nothing ? vec(Array(_colnorms(B))) : collect(Float64, scale)
+    scale = scale === nothing ? _hostnorms(B) : collect(Float64, scale)
     length(scale) == n || throw(DimensionMismatch("$n columns and $(length(scale)) scales"))
     row(v) = _to_storage(B, reshape(v, 1, :))
     cap = _FLOOR_CAP * eps(Float64) .* scale     # the round-off cap of each column
     QB = _project!(copy(B), basis, similar(B, size(basis, 2), n))
-    b = vec(Array(_colnorms(QB)))
+    b = _hostnorms(QB)
     from_start = findall(b .<= cap)
     act = [j for j in 1:n if b[j] > cap[j]]
     met = falses(n)                              # met its target by the recurrence
@@ -275,26 +283,23 @@ function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::Abstra
     T .-= X .* S
     _project!(T, basis, similar(B, size(basis, 2), n))
     T .-= QB
-    tr = vec(Array(_colnorms(T)))
+    tr = _hostnorms(T)
     goal = tol .* b
-    done() = all(met .| atfloor)
-    for j in 1:n
-        met[j] || atfloor[j] || tr[j] > cap[j] || (atfloor[j] = true)      # at maxiter, but at the round-off floor
-    end
-    if !done()
-        j = findfirst(.!(met .| atfloor))
+    # The residual tests below are written so that a NaN residual fails them.
+    atfloor .|= .!met .& (tr .<= cap)                              # at maxiter, but at the round-off floor
+    j = findfirst(.!(met .| atfloor))
+    j === nothing ||
         error("the linear solve on the complement did not converge at column $j: true residual $(tr[j] / b[j]) " *
               "relative to its complement part ($(tr[j] / scale[j]) relative to the right-hand side) after " *
               "$iterations iterations (tolerance $tol, at most $maxiter iterations)")
-    end
     met0 = copy(met)                                               # met the target by the recurrence
     for j in 1:n
         j in from_start && continue
-        if met[j] && tr[j] > 10 * goal[j]
+        if met[j] && !(tr[j] <= 10 * goal[j])
             met[j] = false
             atfloor[j] = true                                      # the recurrence went below the true floor
         end
-        atfloor[j] && tr[j] > cap[j] &&
+        atfloor[j] && !(tr[j] <= cap[j]) &&
             error("the linear solve on the complement did not converge at column $j: " *
                   (met0[j] ? "it met its tolerance $tol by the recurrence, but its true residual is " *
                              "$(tr[j] / b[j]) relative to its complement part, above 10 × $tol, and " :
@@ -319,14 +324,14 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
     Minv = 1 ./ hypot.(D .- S, eta)
     C = similar(Bn, size(basis, 2), w)
     if E === nothing
-        A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),Nothing,typeof(C)}(H, S, basis, nothing, C, N, w, Float64[])
+        G = nothing
         P = _GroupJacobi(Minv, basis, similar(C), N, w)
     else
         τ = 1 ./ Array(real.(abs2.(basis)' * Minv))                  # known × w, ⟨Φ_l|M_j|Φ_l⟩⁻¹
         G = _to_storage(Bn, [τ[l, j] - (E[l] - shifts[j]) for l in eachindex(E), j in 1:w])
-        A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),typeof(G),typeof(C)}(H, S, basis, G, C, N, w, Float64[])
         P = _GroupJacobi(1 ./ hypot.(D .- S .+ real.(abs2.(basis) * G), eta), nothing, similar(C), N, w)
     end
+    A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),typeof(G),typeof(C)}(H, S, basis, G, C, N, w, Float64[])
     anchor = fill(Inf, w)                        # the true residual at the last improvement by a factor of 2
     stalled = zeros(Int, w)                      # checks since then
     Tw = similar(Bn); Xq = similar(Bn); Cw = similar(C)
@@ -337,12 +342,12 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
         Tw .-= Xq .* S
         _project!(Tw, basis, Cw)
         Tw .-= Bn
-        return vec(Array(_colnorms(Tw)))
+        return _hostnorms(Tw)
     end
     iters = Ref(0)
     function stop(ws)
         iters[] += 1
-        rn = vec(Array(_colnorms(reshape(ws.r, N, w))))
+        rn = _hostnorms(reshape(ws.r, N, w))
         for j in 1:w
             (met[j] || atfloor[j] || isempty(A.κ) || A.κ[j] > 0) && continue
             rn[j] <= capn[j] && (atfloor[j] = true; continue)     # round-off, not a missing state: checked after
@@ -373,13 +378,35 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
     return reshape(sol.u, N, w), iters[]
 end
 
+# The columns of `R` that are not finite.
+_nonfinite_columns(R::AbstractMatrix) = Int[j for j in axes(R, 2) if !all(isfinite, view(R, :, j))]
+
+# Divides the overlaps `c[l]` by the detunings `s − E[l]` in place. States in `skip` are left out (set to zero), and so
+# are states within `tol` of `s`. Returns those of the latter whose overlap is above `zero_overlap`, the clashes.
+function _divide_by_detuning!(c::AbstractVector, E::Vector{Float64}, s::Float64, tol::Float64, zero_overlap::Float64,
+                              skip=())
+    clashes = Int[]
+    for l in eachindex(E)
+        δ = s - E[l]
+        if l in skip
+            c[l] = 0
+        elseif abs(δ) <= tol
+            abs(c[l]) <= zero_overlap || push!(clashes, l)
+            c[l] = 0
+        else
+            c[l] /= δ
+        end
+    end
+    return clashes
+end
+
 """
     _apply_resolvent(res, R, shifts, exclude) -> (W, clashes)
 
 `W[:, j] = Σ_l ψ_l ⟨ψ_l|R[:, j]⟩ / (shifts[j] − E_l)`, over every state `l` of the node's space except the kept states (column indices of `res.vectors`) listed in `exclude[j]`.
 At a node with a `complement`, the part on the orthogonal complement of the known states is the solution of `Q (H − shifts[j]) Q x = −Q R[:, j]` (see [`_complement_solve`](@ref)).
 Its right-hand side is formed on the host as `R[:, j]` minus its components on every known state (kept and other), from the overlaps the sum above already uses. This is one cancellation, not a projection of a nearly parallel vector, since for a parameter internal to a child `R[:, j]` lies almost inside the span of the known states.
-Each column converges to `tol` on the complement's own scale `‖Q R[:, j]‖`, or, where round-off prevents that, to the round-off floor (at most `$(_FLOOR_CAP) eps ‖R[:, j]‖`, see [`_complement_solve`](@ref)). It is moved to the operator's storage for the solve and the result back to the host. The solve is recorded in the complement's `log` as `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)`. There `residual` is the largest true residual relative to `‖Q R[:, j]‖` over the columns that met `tol`, `from_start` lists the columns converged from the start (their complement part at most the round-off cap, `x = 0`), `at_floor` lists the columns that stopped at the round-off floor and `floor_residual` is their largest true residual relative to `‖R[:, j]‖`.
+The right-hand side is moved to the operator's storage for the solve and the result back to the host. The solve is recorded in the complement's `log` as `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)`, where `residual` and `floor_residual` are the largest entries of the `residuals` and `floor_residuals` that `_complement_solve` returns.
 A state `l` with `|shifts[j] − E_l| ≤ res.degenerate_tol` is left out of the sum when its overlap is zero, `|⟨ψ_l|R[:, j]⟩| ≤ 1e-10 ‖R[:, j]‖`, and is otherwise a clash of column `j`. Every other term is included whatever its detuning.
 `clashes[j]` lists the clashing states of column `j`, a kept state by its column index and the other states (if any clash) by a single `0`.
 Column `j` is defined exactly when `clashes[j]` is empty and `R[:, j]` is finite. An undefined column of `W` is `NaN`.
@@ -389,7 +416,7 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
     n = size(R, 2)
     length(shifts) == length(exclude) == n ||
         throw(DimensionMismatch("$n columns, $(length(shifts)) shifts and $(length(exclude)) exclusion lists"))
-    nonfinite = [j for j in 1:n if !all(isfinite, view(R, :, j))]
+    nonfinite = _nonfinite_columns(R)
     if !isempty(nonfinite)
         R = copy(R)
         R[:, nonfinite] .= 0
@@ -400,40 +427,18 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
     # the part of R on the complement of the known states, with one cancellation
     Rc = c === nothing ? nothing : R - res.vectors * Ck - res.other_vectors * Co
     tol = res.degenerate_tol
-    clashes = [Int[] for _ in 1:n]
-    for j in 1:n
-        zero_overlap = 1e-10 * norm(view(R, :, j))
-        for l in axes(Ck, 1)
-            if l in exclude[j]
-                Ck[l, j] = 0
-                continue
-            end
-            δ = shifts[j] - res.energies[l]
-            if abs(δ) <= tol
-                abs(Ck[l, j]) <= zero_overlap || push!(clashes[j], l)
-                Ck[l, j] = 0
-            else
-                Ck[l, j] /= δ
-            end
-        end
-        other_clash = false
-        for l in axes(Co, 1)
-            δ = shifts[j] - res.other_energies[l]
-            if abs(δ) <= tol
-                other_clash |= abs(Co[l, j]) > zero_overlap
-                Co[l, j] = 0
-            else
-                Co[l, j] /= δ
-            end
-        end
-        other_clash && push!(clashes[j], 0)
+    Rnorm = [norm(view(R, :, j)) for j in 1:n]
+    clashes = Vector{Int}[_divide_by_detuning!(view(Ck, :, j), res.energies, shifts[j], tol, 1e-10 * Rnorm[j], exclude[j])
+                          for j in 1:n]
+    for j in 1:n                                # 0 stands for the other states, whichever of them clash
+        other = _divide_by_detuning!(view(Co, :, j), res.other_energies, shifts[j], tol, 1e-10 * Rnorm[j])
+        isempty(other) || push!(clashes[j], 0)
     end
     W = res.vectors * Ck + res.other_vectors * Co
     if c !== nothing
-        scale = [norm(view(R, :, j)) for j in 1:n]
         B = adapt(c.H.on, convert(Matrix{eltype(c.basis)}, -Rc))
         X, iterations, residuals, from_start, at_floor, floor_residuals = try
-            _complement_solve(c.H, c.D, c.basis, B, shifts; tol=c.tol, maxiter=c.maxiter, scale)
+            _complement_solve(c.H, c.D, c.basis, B, shifts; tol=c.tol, maxiter=c.maxiter, scale=Rnorm)
         catch e
             e isa ErrorException ? error("node on modes $(c.modes): " * e.msg) : rethrow()
         end

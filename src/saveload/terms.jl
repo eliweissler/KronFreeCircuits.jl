@@ -42,8 +42,7 @@ function _read_theta(g, name)
     return NamedTuple{Tuple(Symbol.(names))}(Tuple(_read_value(g, "$name/values/$i") for i in eachindex(names)))
 end
 
-_same_term(a::Term, b::Term) = _identical(a.coeff, b.coeff) && length(a.factors) == length(b.factors) &&
-    all(p -> p[1].mode === p[2].mode && p[1].port == p[2].port, zip(a.factors, b.factors))
+_same_term(a::Term, b::Term) = _identical(a.coeff, b.coeff) && a.factors == b.factors
 _terms_identical(a::Vector{Term}, b::Vector{Term}) = length(a) == length(b) && all(_same_term.(a, b))
 
 function _write_system_terms(f, sys::System)
