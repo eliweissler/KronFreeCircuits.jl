@@ -81,7 +81,7 @@ Energies by Hellmann–Feynman, `∂E_j = Re⟨ψ_j|H1|ψ_j⟩`.
 States by `∂ψ_j = w_j + i a_j ψ_j`, with `w_j = Σ_{l≠j} ψ_l ⟨ψ_l|H1|ψ_j⟩ / (E_j − E_l)` and the gauge `a_j` that keeps
 the peak amplitude `ℓ_j · ψ_j` real (zero on a real node).
 A kept state degenerate with a state it couples to has `NaN` derivatives, with one warning per call.
-A column of `H1 V` that is not finite (a child's derivative is undefined, design P5) is kept out of the resolvent, the
+A column of `H1 V` that is not finite (a child's derivative is undefined) is kept out of the resolvent, the
 selection-boundary test and the block search, and every output of that state is `NaN` (its gauge too, on a real node),
 with one warning per call naming the children whose derivatives are undefined.
 The result's `children` is `dx` itself.
@@ -94,7 +94,7 @@ function _node_first_order(mn::MaterializedNode{T}, H1::KronFreeOperator, res::R
     E = mn.energies
     n = length(E)
     R = Array(H1 * adapt(H1.on, V))
-    inherited = _nonfinite_columns(R)          # a child's derivative is undefined (design P5): NaN here too
+    inherited = _nonfinite_columns(R)          # a child's derivative is undefined, so NaN here too
     R[:, inherited] .= 0                        # kept out of the resolvent, of the boundary test and of the blocks
     dE = Float64[real(dot(view(V, :, j), view(R, :, j))) for j in 1:n]
     W, clashes = _apply_resolvent(res, R, E, [[j] for j in 1:n])
@@ -199,7 +199,7 @@ The result's `gauge` is `b`, its `children` is `dxλ` itself.
 A kept state degenerate with a state its right-hand side couples to, or already `NaN` at first order, has `NaN`
 derivatives, with one warning per call.
 When a child's first- or second-order data is undefined, the columns of the right-hand side that are not finite and the
-node's own first-order `NaN` states are inherited from it (design P5). They are kept out of the resolvent, are `NaN`
+node's own first-order `NaN` states are inherited from it. They are kept out of the resolvent, are `NaN`
 (gauge included), and are reported by one warning naming those children, not as degeneracies of this node.
 With `boundary = (; records, key)` the clashes of kept states with unkept computed states at second order are recorded
 by `_selection_boundary!` (its clash records only) under the pass's key `key`, `_pairkey(x, λ)`, and pushed to `records`.
@@ -220,7 +220,7 @@ function _node_second_order(mn::MaterializedNode{T}, Hx::KronFreeOperator, Hλ::
     undefined(d::NodeDerivative, j) = isnan(d.energies[j]) || any(isnan, view(d.vectors, :, j))
     first_bad = [j for j in 1:n if undefined(dX, j) || undefined(dΛ, j)]
     # A child's undefined derivative (at first or second order) makes columns of the right-hand side not finite, and
-    # the node's own first-order NaNs then came from it too (design P5): those columns are inherited, not degenerate.
+    # the node's own first-order NaNs then came from it too, so those columns are inherited, not degenerate.
     nonfinite = setdiff(_nonfinite_columns(RHS), first_bad)     # the own first-order NaN columns are NaN here too
     child_undefined = !isempty(_undefined_children(mn, dx, dλ, dxλ))
     inherited = child_undefined ? sort!(union(nonfinite, first_bad)) : nonfinite
@@ -336,9 +336,9 @@ computed pairs), with `coupling` `NaN` when it was not computed. `parameter` is 
 or the pair `_pairkey(x, λ)` of a second-order pass, which records only clashes (an exact degeneracy with a coupling).
 `linear_solves` holds one record `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)` per
 linear solve on the complement of a node's computed states. `residual` is the largest true residual, relative to the
-column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` counts the columns converged
-from the start (no solve), `at_floor` the columns that stopped at the round-off floor, and `floor_residual` is their
-largest true residual relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
+column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` lists the columns converged
+from the start (no solve), `at_floor` lists the columns that stopped at the round-off floor, and `floor_residual` is the
+largest true residual of the latter relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
 """
 struct Derivatives
     sys::System
@@ -352,32 +352,14 @@ struct Derivatives
     linear_solves::Vector{Any}
 end
 
-# derivatives, notes for developers.
-# - Each node's ∂H/∂x has three contributions, the derivatives of the coefficients of the terms routed to it (and of
-#   the constant at the root), its children's port and joint-port derivatives, and its children's energy derivatives.
-#   At second order ∂²H/∂x∂λ has the same three by the product rule. The element types are those materialize stores.
-# - Cost. One first-order pass per parameter and, with order = 2, one second-order pass per parameter and per mixed
-#   pair (n(n − 1)/2 of them for `mixed = :all`), each about one resolvent application (a linear solve at an iterative
-#   node) per kept state per node it visits. A second-order pass rebuilds ∂H/∂x, ∂H/∂λ and ∂²H/∂x∂λ at each node.
-#   Only the first-order data and each node's resolvent are kept between passes, and every parameter's first-order
-#   data stays in the result, so memory grows with the number of parameters. A block's second-order pieces cost two
-#   resolvent applications per pass, on as many columns as the block has states.
-# - Selection boundary. Without a `scale` entry for the parameter, a kept state is close to an unkept one when their
-#   detuning is at most 1e-6 times their distance from the node's lowest computed energy. A second-order pass records
-#   only clashes (an exact degeneracy with a coupling), with the pair _pairkey(x, λ) as its `parameter`.
-# - NaN (design P5). A child whose derivative is NaN makes its ancestors' states that involve it NaN, with one warning
-#   per node and pass naming the child, and no error, degeneracy warning or block there. The child's own block stays.
-# - Linear solve. The part of each state derivative orthogonal to the node's computed states solves
-#   (E_j − H) w_j = (∂H/∂x) ψ_j on their complement by a Jacobi-preconditioned conjugate gradient (LinearSolve's
-#   KrylovJL_CG) on groups of about 20 columns with neighbouring energies, to lintol times ‖Q (∂H/∂x) ψ_j‖. For a
-#   parameter internal to a weakly coupled child that target can lie below round-off. Such a column stops at the floor,
-#   when its true residual has stopped decreasing and is at most 1000 eps ‖(∂H/∂x) ψ_j‖, and a column already below
-#   that cap is converged from the start. The floor error exceeds 1e-6 of ‖∂ψ_j‖ when
-#   ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with a grid leaf's point count.
-# - An augmented child's stored states are the whole spectrum of its projected problem, so its resolvent is the sum over
-#   them, with no linear solve, no re-diagonalization and no selection boundary. Its ∂H/∂x is the derivative of its
-#   stored bare terms (not the terms the tree routes to it) and, when its children are nodes, their port and energy
-#   derivatives from the ordinary pass. Its gauge is its own phase rule, and the basis coefficients do not move.
+# Cost of `derivatives`. There is one first-order pass per parameter and, with `order = 2`, one second-order pass per
+# parameter and per mixed pair. Each pass applies the resolvent once per kept state at every node it visits, and at an
+# iterative node that is a linear solve. Every parameter's data stays in the result, so memory grows with the number of
+# parameters. A near-degenerate block adds two resolvent applications per second-order pass, on one column per state of
+# the block.
+# Accuracy of the linear solve (`_complement_solve`). A column that stops at the round-off floor has an error above 1e-6 of
+# ‖∂ψ_j‖ when ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with the number of points of
+# a grid leaf.
 """
     derivatives(sys::System; wrt, order=1, mixed=(), scale=(;), r=0.1, degenerate_tol=1e-9, lintol=1e-10,
                 linmaxiter=5000, given_independent=false) -> Derivatives
