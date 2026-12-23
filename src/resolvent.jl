@@ -383,7 +383,8 @@ _nonfinite_columns(R::AbstractMatrix) = Int[j for j in axes(R, 2) if !all(isfini
 
 # Divides the overlaps `c[l]` by the detunings `s − E[l]` in place. States in `skip` are left out (set to zero), and so
 # are states within `tol` of `s`. Returns those of the latter whose overlap is above `zero_overlap`, the clashes.
-function _divide_by_detuning!(c::AbstractVector, E::Vector{Float64}, s::Float64, tol::Float64, zero_overlap::Float64, skip=())
+function _divide_by_detuning!(c::AbstractVector, E::Vector{Float64}, s::Float64, tol::Float64, zero_overlap::Float64,
+                              skip=())
     clashes = Int[]
     for l in eachindex(E)
         δ = s - E[l]
@@ -427,7 +428,8 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
     Rc = c === nothing ? nothing : R - res.vectors * Ck - res.other_vectors * Co
     tol = res.degenerate_tol
     Rnorm = [norm(view(R, :, j)) for j in 1:n]
-    clashes = Vector{Int}[_divide_by_detuning!(view(Ck, :, j), res.energies, shifts[j], tol, 1e-10 * Rnorm[j], exclude[j]) for j in 1:n]
+    clashes = Vector{Int}[_divide_by_detuning!(view(Ck, :, j), res.energies, shifts[j], tol, 1e-10 * Rnorm[j], exclude[j])
+                          for j in 1:n]
     for j in 1:n                                # 0 stands for the other states, whichever of them clash
         other = _divide_by_detuning!(view(Co, :, j), res.other_energies, shifts[j], tol, 1e-10 * Rnorm[j])
         isempty(other) || push!(clashes[j], 0)
