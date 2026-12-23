@@ -2,29 +2,29 @@
 # product states of its children's kept states (the node's own eigenvector basis).
 
 """
-    bare_labels(sys, node=root; depth=1) -> Vector{Tuple}
+    bare_labels(sys, node=root; depth=1) -> Array{Tuple}
 
-The bare label of every product state of `node`, the tuple of child indices, in product-basis
-order (axis 1 fastest).
+The bare label of every product state of `node`, the tuple of child indices.
+The array has one dimension per child, so its linear index runs in product-basis order (axis 1 fastest).
 With `depth > 1`, a node child's index is replaced by that child's dominant bare label,
 computed with `depth - 1`. Basis children keep their basis index.
 """
 function bare_labels(sys::System, node::Node=sys.root.node; depth::Int=1)
     depth >= 1 || throw(ArgumentError("depth must be at least 1"))
-    return _bare_labels(sys, materialized(sys, node), depth)
+    return _bare_labels(materialized(sys, node), depth)
 end
 
-function _bare_labels(sys::System, mn::MaterializedNode, depth::Int)
-    base = [Tuple(Int(i) for i in Tuple(c)) for c in CartesianIndices(Tuple(mn.dims))]
-    depth == 1 && return Tuple[b for b in base]
+function _bare_labels(mn::MaterializedNode, depth::Int)
+    labels = Tuple[Tuple(c) for c in CartesianIndices(Tuple(mn.dims))]
+    depth == 1 && return labels
     # dominant label of each kept state of each node child, at depth - 1
     dominant = Dict{Int,Vector{Tuple}}()
     for (a, ch) in enumerate(mn.children)
         ch isa MaterializedNode || continue
-        labels = _bare_labels(sys, ch, depth - 1)
-        dominant[a] = Tuple[labels[argmax(abs2.(view(ch.vectors, :, i)))] for i in 1:length(ch.kept)]
+        inner = _bare_labels(ch, depth - 1)
+        dominant[a] = Tuple[inner[argmax(abs2.(view(ch.vectors, :, i)))] for i in 1:length(ch.kept)]
     end
-    return Tuple[Tuple(haskey(dominant, a) ? dominant[a][i] : i for (a, i) in enumerate(b)) for b in base]
+    return Tuple[Tuple(haskey(dominant, a) ? dominant[a][i] : i for (a, i) in enumerate(b)) for b in labels]
 end
 
 """
@@ -44,17 +44,12 @@ The amplitudes have the element type `T` of the node's stored eigenvectors (`Flo
 function decompose(sys::System, node::Node, i::Int; thresh::Real=1e-3)
     mn = materialized(sys, node)
     1 <= i <= length(mn.kept) || throw(ArgumentError("state index $i out of range 1:$(length(mn.kept))"))
-    return _decompose(mn, i, thresh)
-end
-decompose(sys::System, i::Int; kwargs...) = decompose(sys, sys.root.node, i; kwargs...)
-
-function _decompose(mn::MaterializedNode, i::Int, thresh::Real)
     v = view(mn.vectors, :, i)
     cart = CartesianIndices(Tuple(mn.dims))
-    ps = [p for p in eachindex(v) if abs2(v[p]) > thresh]
-    sort!(ps; by=p -> -abs2(v[p]))
-    return Pair{Tuple,eltype(v)}[Tuple(Int(k) for k in Tuple(cart[p])) => v[p] for p in ps]
+    ps = sort!([p for p in eachindex(v) if abs2(v[p]) > thresh]; by=p -> -abs2(v[p]))
+    return Pair{Tuple,eltype(v)}[Tuple(cart[p]) => v[p] for p in ps]
 end
+decompose(sys::System, i::Int; kwargs...) = decompose(sys, sys.root.node, i; kwargs...)
 
 """
     dressed_index(sys, node, label) -> Union{Int,Nothing}
