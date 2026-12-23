@@ -544,14 +544,7 @@ function _derivative_terms(sys::System)
     routed = route(sys.root.node, sys.terms)
     for a in sys.augmented
         below = [routed[n] for n in _all_nodes(a.node) if n !== a.node]
-        for t in Iterators.flatten((a.terms, below...)), p in t.coeff.deps
-            haskey(a.θ, p) && haskey(sys.θ, p) && a.θ[p] == sys.θ[p] && continue
-            built = haskey(a.θ, p) ? repr(a.θ[p]) : "(absent)"
-            now = haskey(sys.θ, p) ? repr(sys.θ[p]) : "(absent)"
-            throw(ArgumentError("the augmented child on modes $(modes(a.node)) was built at $p = $built, but the system " *
-                                "has $p = $now, and a term inside the augmented child depends on $p; rebuild the " *
-                                "augmented child (and its bare solve) at the system's θ"))
-        end
+        _check_augmented_θ(a, sys.θ, Iterators.flatten((a.terms, below...)))
         routed[a.node] = a.terms
     end
     return routed
