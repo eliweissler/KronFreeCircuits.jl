@@ -62,15 +62,20 @@ function load_record end
 
 const _PYINTERFACE_HINT = "load PythonCall to use the circuit-quantization interface"
 
-# A MethodError on an interface function with no method means the extension is not loaded; say how to load it.
-function _pyinterface_hint(io::IO, exc::MethodError, argtypes, kwargs)
-    exc.f in (circuit_quantization, record_json, save_record, load_record) || return
-    Base.get_extension(@__MODULE__, :KronFreeCircuitsPythonCallExt) === nothing || return
-    print(io, "\n", _PYINTERFACE_HINT)
+# The functions whose methods live in an extension, and how to load it.
+const _EXTENSION_HINTS = (
+    (:KronFreeCircuitsPythonCallExt, _PYINTERFACE_HINT, (circuit_quantization, record_json, save_record, load_record)),
+    (:KronFreeCircuitsQuantumToolboxExt, _QT_HINT,
+     (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian)))
+
+# A MethodError on one of them while its extension is not loaded says how to load it.
+function _extension_hint(io::IO, exc::MethodError, argtypes, kwargs)
+    for (extension, hint, functions) in _EXTENSION_HINTS
+        exc.f in functions && Base.get_extension(@__MODULE__, extension) === nothing && print(io, "\n", hint)
+    end
 end
 
 function __init__()
-    Base.Experimental.register_error_hint(_pyinterface_hint, MethodError)
-    Base.Experimental.register_error_hint(_qt_hint, MethodError)
+    Base.Experimental.register_error_hint(_extension_hint, MethodError)
     _REMINDED[] = false                          # once per session, also when a precompile image baked the flag in
 end

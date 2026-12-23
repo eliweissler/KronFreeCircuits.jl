@@ -380,10 +380,3 @@ own, as `mesolve_map` does per trajectory.
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function drive_liouvillian end
-
-# A MethodError on a time-evolution function with no method means the extension is not loaded; say how to load it.
-function _qt_hint(io::IO, exc::MethodError, argtypes, kwargs)
-    exc.f in (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian) || return
-    Base.get_extension(@__MODULE__, :KronFreeCircuitsQuantumToolboxExt) === nothing || return
-    print(io, "\n", _QT_HINT)
-end
