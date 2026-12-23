@@ -25,7 +25,7 @@ end
 _collapse_sync(backend) = backend isa KernelAbstractions.CPU && KernelAbstractions.synchronize(backend)
 
 mutable struct DressedCollapse{T<:DressedLiouvillian,V,M}
-    tables::T            # the drives and the rate tables, today's operator
+    tables::T            # the drives and the rate tables
     Ω::V                 # rad/ns
     interaction::Bool
     Ls::Vector{M}        # the collapse operators, complex n×n
@@ -47,7 +47,7 @@ function _apply!(C::DressedCollapse, w, v, α, β)
     backend = get_backend(C.ρr)
     _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n))
     _collapse_sync(backend)
-    _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, as before
+    _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, so w may be v
     mul!(C.Mb, C.K, C.ρr, -0.5, false)
     for L in C.Ls
         mul!(C.A, L, C.ρr)

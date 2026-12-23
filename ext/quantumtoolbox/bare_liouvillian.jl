@@ -338,12 +338,10 @@ end
 
 # s O on the node's product basis, on `on`. A Hermitian O takes the two-apply path and any other the three-apply path
 # with its adjoint. An operator in single (or any other) precision is rebuilt in double precision first, since ρr and
-# the output are in double precision. Every operator is probed on a few fixed columns, and one with an entry that is
-# not finite is refused. A flag `ishermitian(O)` that is false takes the general path whatever O is (a flag decided
-# factor by factor can be false for a Hermitian product). A flag that is true is checked by the probe. An operator
-# Hermitian to 1000 eps(Float64) takes the fast path. One Hermitian only to the tolerance `port_operator` flags a factor
-# with (rtol 1e-10), or to 1000 eps of a lower precision it was built in, takes the general path, which is right for any
-# operator. One further from Hermitian is an error, since its flag is wrong.
+# the output are in double precision. A flag `ishermitian(O)` that is false takes the general path, which is right for
+# any operator (a flag decided factor by factor can be false for a Hermitian product). A flag that is true is checked by
+# `_probe_hermitian`. A `:hermitian` operator takes the two-apply path, a `:close` one the general path, and any other is
+# an error, since its flag is wrong. An operator with an entry that is not finite is refused whatever its flag.
 function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::MaterializedNode, on)
     O.dims == mn.dims ||
         throw(ArgumentError("c_ops[$k] acts on dims $(O.dims), the node's product basis has dims $(mn.dims)"))
@@ -364,10 +362,14 @@ function _operator_collapse(O::KronFreeOperator, s::Float64, k::Int, mn::Materia
 end
 
 # How close O X is to O† X for a fixed block X of pseudo-random columns (4 complex or 8 real), relative to the size of
-# O X. `:hermitian` within 1000 eps(Float64), the precision O applies in, `:close` within the 1e-10 of `port_operator`
-# or 1000 eps(R) if larger, R the real type O was built in, `:far` beyond, and `:nonfinite` when either product has an entry that is not finite. O applies through a copy with
-# scratch of its own, so the caller's operator is never applied here. A spot check, not a proof (an operator built
-# against these columns passes).
+# O X.
+# - `:hermitian` within 1000 eps(Float64), the precision O applies in.
+# - `:close` within 1e-10, the tolerance `port_operator` flags a factor with, or within 1000 eps(R) if that is larger,
+#   R the real type O was built in.
+# - `:far` beyond that.
+# - `:nonfinite` when either product has an entry that is not finite.
+# O applies through a copy with scratch of its own, so the caller's operator is never applied here. This is a spot check
+# and not a proof, since an operator built against these columns passes.
 function _probe_hermitian(O::KronFreeOperator, Oa::KronFreeOperator, ::Type{R}) where {R<:Real}
     T = eltype(O)
     m = T <: Real ? 8 : 4

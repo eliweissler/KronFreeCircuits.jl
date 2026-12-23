@@ -943,7 +943,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     A = DressedLiouvillian(Ωd, frame === :interaction, ops, _real_drives(drives), hasc, adapt(on, damp), Rd, ph,
                            similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
                            similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
-    B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)    # no c_ops, today's operator
+    B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)
     F = KronFreeSciMLOperator(B, n^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
 end
