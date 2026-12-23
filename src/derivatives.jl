@@ -646,20 +646,23 @@ function _root_data(d::Derivatives, x::Symbol, λ::Symbol)
     throw(ArgumentError("no second derivative along (:$x, :$λ) was computed; computed pairs: $computed"))
 end
 
-# `quantity(nd)` of the derivative data `nd` of `node`, found in the root's `data`. When the node does not depend on the
-# parameters it is zeros shaped like `stored`, the node's own quantity.
-function _read_derivative(quantity, d::Derivatives, data, node::Node, stored)
+# `quantity` of the derivative data of `node`, found in the root's `data`. A node that does not depend on the parameters has
+# no such data and gives zeros shaped like the `quantity` of its `MaterializedNode`, whose fields have the same names.
+function _read_derivative(quantity, d::Derivatives, data, node::Node)
     nd = _node_derivative(data, d.sys, node)
-    return nd === nothing ? zero(stored) : quantity(nd)
+    return nd === nothing ? zero(quantity(materialized(d.sys, node))) : quantity(nd)
 end
-_read_energies(d, data, node) = _read_derivative(nd -> nd.energies, d, data, node, energies(d.sys, node))
-_read_vectors(d, data, node) = _read_derivative(nd -> nd.vectors, d, data, node, eigenvectors(d.sys, node))
-_read_port(d, data, mode::Symbol, p::Port, node) =
-    _read_derivative(nd -> nd.ports[(mode, p)], d, data, node, port(d.sys, mode, p, node))
+_read_energies(d, data, node) = _read_derivative(x -> x.energies, d, data, node)
+_read_vectors(d, data, node) = _read_derivative(x -> x.vectors, d, data, node)
+function _read_port(d, data, mode::Symbol, p::Port, node)
+    port(d.sys, mode, p, node)                                       # an error when the node did not form this port
+    return _read_derivative(x -> x.ports[(mode, p)], d, data, node)
+end
 function _read_port(d, data, key::AbstractVector{Tuple{Symbol,Port}}, node)
     length(key) == 1 && return _read_port(d, data, only(key)..., node)
+    port(d.sys, key, node)
     K = _sortkey!(collect(Tuple{Symbol,Port}, key))
-    return _read_derivative(nd -> nd.joint_ports[K], d, data, node, port(d.sys, key, node))
+    return _read_derivative(x -> x.joint_ports[K], d, data, node)
 end
 
 """
