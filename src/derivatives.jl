@@ -652,12 +652,12 @@ function _read_derivative(quantity, d::Derivatives, data, node::Node, stored)
     nd = _node_derivative(data, d.sys, node)
     return nd === nothing ? zero(stored) : quantity(nd)
 end
-_energy_derivative(d, data, node) = _read_derivative(nd -> nd.energies, d, data, node, energies(d.sys, node))
-_vector_derivative(d, data, node) = _read_derivative(nd -> nd.vectors, d, data, node, eigenvectors(d.sys, node))
-_port_derivative(d, data, mode::Symbol, p::Port, node) =
+_read_energies(d, data, node) = _read_derivative(nd -> nd.energies, d, data, node, energies(d.sys, node))
+_read_vectors(d, data, node) = _read_derivative(nd -> nd.vectors, d, data, node, eigenvectors(d.sys, node))
+_read_port(d, data, mode::Symbol, p::Port, node) =
     _read_derivative(nd -> nd.ports[(mode, p)], d, data, node, port(d.sys, mode, p, node))
-function _port_derivative(d, data, key::AbstractVector{Tuple{Symbol,Port}}, node)
-    length(key) == 1 && return _port_derivative(d, data, only(key)..., node)
+function _read_port(d, data, key::AbstractVector{Tuple{Symbol,Port}}, node)
+    length(key) == 1 && return _read_port(d, data, only(key)..., node)
     K = _sortkey!(collect(Tuple{Symbol,Port}, key))
     return _read_derivative(nd -> nd.joint_ports[K], d, data, node, port(d.sys, key, node))
 end
@@ -670,7 +670,7 @@ root's include the derivative of the constant, a child's do not.
 They are derivatives of the calculation as performed, with the selection, bases, solvers, arithmetic and peak indices
 held fixed (see [`derivatives`](@ref)).
 """
-energies(d::Derivatives, x::Symbol, node::Node=d.sys.root.node) = _energy_derivative(d, _root_data(d, x), node)
+energies(d::Derivatives, x::Symbol, node::Node=d.sys.root.node) = _read_energies(d, _root_data(d, x), node)
 
 """
     eigenvectors(d::Derivatives, x, node=root) -> Matrix
@@ -679,7 +679,7 @@ The first derivatives along `x` of the kept eigenvectors of `node` in its produc
 the element type of the stored vectors. On a complex node they include the term that keeps the phase convention.
 [`derivatives`](@ref) says what is held fixed.
 """
-eigenvectors(d::Derivatives, x::Symbol, node::Node=d.sys.root.node) = _vector_derivative(d, _root_data(d, x), node)
+eigenvectors(d::Derivatives, x::Symbol, node::Node=d.sys.root.node) = _read_vectors(d, _root_data(d, x), node)
 
 """
     port(d::Derivatives, x, mode, p, node=root) -> Matrix
@@ -690,9 +690,9 @@ eigenbasis of `node`, in the element type of the stored port. [`derivatives`](@r
 A port or joint port the node did not form is an `ArgumentError`, as for [`port`](@ref) of a `System`.
 """
 port(d::Derivatives, x::Symbol, mode::Symbol, p::Port, node::Node=d.sys.root.node) =
-    _port_derivative(d, _root_data(d, x), mode, p, node)
+    _read_port(d, _root_data(d, x), mode, p, node)
 port(d::Derivatives, x::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=d.sys.root.node) =
-    _port_derivative(d, _root_data(d, x), key, node)
+    _read_port(d, _root_data(d, x), key, node)
 
 """
     port(d::Derivatives, x, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
@@ -712,7 +712,7 @@ parameter), absolute as at first order. They are symmetric in `(x, λ)`.
 The pair must have been computed, `x == λ` with `order = 2`, else `(x, λ)` in `mixed`.
 """
 energies(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node) =
-    _energy_derivative(d, _root_data(d, x, λ), node)
+    _read_energies(d, _root_data(d, x, λ), node)
 
 """
     eigenvectors(d::Derivatives, x, λ, node=root) -> Matrix
@@ -721,7 +721,7 @@ The second derivatives along `(x, λ)` of the kept eigenvectors of `node` in its
 [`energies`](@ref)`(d, x, λ, node)` and the first-order `eigenvectors(d, x, node)` describe them.
 """
 eigenvectors(d::Derivatives, x::Symbol, λ::Symbol, node::Node=d.sys.root.node) =
-    _vector_derivative(d, _root_data(d, x, λ), node)
+    _read_vectors(d, _root_data(d, x, λ), node)
 
 """
     port(d::Derivatives, x, λ, mode, p, node=root) -> Matrix
@@ -731,9 +731,9 @@ The second derivative along `(x, λ)` of the port `p` of `mode`, or of the joint
 eigenbasis of `node`, as [`energies`](@ref)`(d, x, λ, node)` and the first-order `port(d, x, ...)` describe them.
 """
 port(d::Derivatives, x::Symbol, λ::Symbol, mode::Symbol, p::Port, node::Node=d.sys.root.node) =
-    _port_derivative(d, _root_data(d, x, λ), mode, p, node)
+    _read_port(d, _root_data(d, x, λ), mode, p, node)
 port(d::Derivatives, x::Symbol, λ::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=d.sys.root.node) =
-    _port_derivative(d, _root_data(d, x, λ), key, node)
+    _read_port(d, _root_data(d, x, λ), key, node)
 
 """
     port(d::Derivatives, x, λ, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
