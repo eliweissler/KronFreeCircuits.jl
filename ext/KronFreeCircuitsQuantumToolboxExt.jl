@@ -976,15 +976,4 @@ function _liouville_dims(n::Int)
     return QuantumToolbox.Dimensions(S, S)
 end
 
-# The callables as functions of (w, v, u, p, t[, α, β]) and (v, u, p, t), as SciMLOperators calls an operator. They are
-# internal entries past every check and the flag, reached only through the field `op` of the operator. The solvers call
-# the operator, whose update and apply take the flag.
-for T in (:KronFreeApply, :InteractionApply, :DressedLiouvillian, :DressedCollapse, :BareLiouvillian, :BareFast)
-    @eval begin
-        (A::$T)(w, v, u, p, t) = (_update!(A, p, t); _apply!(A, w, v, true, false))
-        (A::$T)(w, v, u, p, t, α, β) = (_update!(A, p, t); _apply!(A, w, v, α, β))
-        (A::$T)(v, u, p, t) = (_update!(A, p, t); _apply!(A, similar(v, ComplexF64), v, true, false))
-    end
-end
-
 end # module

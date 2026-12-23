@@ -416,9 +416,9 @@ end
     xr = randn(36)
     Href = 2π * (dense_operator(operator(sys)) - E[1] * I)
     F = qt_hamiltonian(sys; basis=:bare).data
-    @test F.op(xr, xr, P0, 0.0) ≈ Href * xr                                # out of place: a complex result
+    @test F(xr, xr, P0, 0.0) ≈ Href * xr                                   # out of place: a complex result
     Hi, fri = drive_hamiltonian(sys, Pair[]; basis=:bare, frame=:interaction)
-    @test Hi.data.op(xr, xr, P0, 0.0) ≈ (Href - Diagonal(fri.ω)) * xr
+    @test Hi.data(xr, xr, P0, 0.0) ≈ (Href - Diagonal(fri.ω)) * xr
     @test qt_operator(sys, (:phi_1, nport()); basis=:bare).data * xr ≈ dense_operator(port_operator(sys, (:phi_1, nport()))) * xr
 end
 
@@ -438,7 +438,7 @@ _devmsg(S, what, x) = "the operator is on $(_place(S)) and its $what is on $(_pl
 # α H(t) v + β w into w by the callable alone, past the checks of mul!
 function _unchecked!(H, w, v, t, α=true, β=false)
     L = H.data
-    L isa _QTX.DressedInteraction || return L.op(w, v, v, P0, t, α, β)
+    L isa _QTX.DressedInteraction || return _QTX._apply!(_QTX._update!(L.op, P0, t), w, v, α, β)
     QuantumToolbox.SciMLOperators.update_coefficients!(L, v, P0, t)
     return _QTX._dressed_apply!(w, L, v, α, β)
 end
