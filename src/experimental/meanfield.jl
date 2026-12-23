@@ -223,19 +223,17 @@ end
 
 A self-consistent mean-field solution of the children of a node, each child solved in the mean field of the others.
 `energy` is the product energy of the last iteration, and `children` holds every child's `MeanFieldChild`.
-Its states are those of the final solve at the final tables, and its tables and bare energy those of the last iteration (details below).
-`start` is where the run began, either `nothing` (delocalized), a displacement `Dict`, or `:warm` when the run was started from another solution.
-A warm-started solution keeps no reference to the solution it came from.
-`converged` is `false` when the run stopped at its iteration limit, and `iterations` is the number of iterations run.
-The `solved` and `terms` of each child are those of a final solve in the mean field of the final expectation values, made after the last iteration and not counted in `iterations`.
-The `expectations` and `bare_energy` of each child are the values `energy` was computed from, those of the last iteration's solve before the final solve (under mixing, the mixed values).
+Each child's `solved` and `terms` are those of one more solve made after the last iteration, in the mean field of the final expectation values.
+Its `expectations` and `bare_energy` are the ones `energy` was computed from (see `self_consistent`).
+`start` is where the run began, either `nothing` (delocalized), a displacement `Dict`, or `:warm` when the run was started from another solution, to which it keeps no reference.
+`converged` is `false` when the run stopped at its iteration limit, and `iterations` is the number of iterations run, without the final solve.
 """
 struct MeanFieldSolution
     energy::Float64
     children::IdDict{Node,MeanFieldChild}
     iterations::Int
     converged::Bool
-    start                    # `nothing` (delocalized), a displacement Dict, or `:warm` (started from another solution)
+    start
 end
 
 """
@@ -289,9 +287,6 @@ end
 # The largest absolute difference of any table entry of any child between two sets of tables.
 _table_change(a, b) = maximum(abs(a[ch][k] - b[ch][k]) for ch in keys(a) for k in keys(a[ch]); init=0.0)
 
-# self_consistent, notes for developers. The energy counts as risen when it goes up by more than 1e-12, an absolute
-# threshold, and the energy test switches from absolute to relative at |E| = 1, so both assume energies of order one.
-# A warm start is recorded as `:warm` in the result so that no chain of earlier solutions is kept alive.
 """
     self_consistent(parent, terms, θ, bare; start=nothing, tol=1e-11, maxiter=300, mixing=0.5, constant=0.0,
                     state=1, weights=nothing, outside=nothing) -> MeanFieldSolution
@@ -325,12 +320,13 @@ function self_consistent(parent::Node, terms::Vector{Term}, θ::NamedTuple, bare
     for ch in parent.children
         haskey(bare, ch) || throw(ArgumentError("`bare` has no solve of the child on modes $(modes(ch))"))
     end
+    solve_all(tables) = IdDict{Node,MeanFieldChild}(
+        ch => mean_field_child(parent, terms, θ, ch, bare[ch], tables; state, weights, outside) for ch in parent.children)
     tables = _initial_tables(parent, terms, start)
     bare_energies = IdDict{Node,Float64}()
-    E_prev, rises, mixing_on = nothing, 0, false
+    E_prev, rises, mixing_on = NaN, 0, false                                 # every comparison with NaN is false
     for it in 1:maxiter
-        solved = IdDict{Node,MeanFieldChild}(ch => mean_field_child(parent, terms, θ, ch, bare[ch], tables; state, weights, outside)
-                                             for ch in parent.children)
+        solved = solve_all(tables)
         new_tables = IdDict{Node,Expectations}(ch => c.expectations for (ch, c) in solved)
         new_bare = IdDict{Node,Float64}(ch => c.bare_energy for (ch, c) in solved)
         if mixing_on
@@ -339,16 +335,14 @@ function self_consistent(parent::Node, terms::Vector{Term}, θ::NamedTuple, bare
             new_bare = IdDict{Node,Float64}(ch => mixing * e + (1 - mixing) * bare_energies[ch] for (ch, e) in new_bare)
         end
         E = product_energy(parent, terms, θ, new_bare, new_tables; constant)
-        E_prev !== nothing && E > E_prev + 1e-12 && (rises += 1)
-        converged = E_prev !== nothing && abs(E - E_prev) < tol * max(1, abs(E)) && _table_change(new_tables, tables) < sqrt(tol)
+        E > E_prev + 1e-12 && (rises += 1)
+        converged = abs(E - E_prev) < tol * max(1, abs(E)) && _table_change(new_tables, tables) < sqrt(tol)
         tables, bare_energies, E_prev = new_tables, new_bare, E
         rises >= 2 && (mixing_on = true)                                     # from the next iteration on
         if converged || it == maxiter
             # one more solve of every child, in the mean field of the final tables (not counted as an iteration)
-            final = IdDict{Node,MeanFieldChild}(ch => mean_field_child(parent, terms, θ, ch, bare[ch], tables; state, weights, outside)
-                                                for ch in parent.children)
             children = IdDict{Node,MeanFieldChild}(ch => MeanFieldChild(ch, c.solved, c.terms, bare_energies[ch], tables[ch])
-                                                   for (ch, c) in final)
+                                                   for (ch, c) in solve_all(tables))
             return MeanFieldSolution(E, children, it, converged, start isa MeanFieldSolution ? :warm : start)
         end
     end
