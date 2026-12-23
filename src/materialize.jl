@@ -151,36 +151,26 @@ These throw an `ArgumentError`.
   `previous` given as well, `arithmetic = :real` on an augmented node or an ancestor, and a `θ` that differs from the
   augmented child's in a parameter its stored terms depend on.
 """
-materialize(root::Node, terms::Vector{Term}, θ::NamedTuple; constant::Coefficient=Coefficient(0),
-            previous::Union{Nothing,System}=nothing, modetypes::Dict{Symbol,Symbol}=Dict{Symbol,Symbol}(),
-            augmented::AbstractVector=AugmentedChild[]) =
-    _materialize_terms(root, terms, θ, constant, previous, modetypes; augmented)
+function materialize(root::Node, terms::Vector{Term}, θ::NamedTuple; constant::Coefficient=Coefficient(0),
+                     previous::Union{Nothing,System}=nothing, modetypes::Dict{Symbol,Symbol}=Dict{Symbol,Symbol}(),
+                     augmented::AbstractVector=AugmentedChild[], _retain::Union{Nothing,Symbol}=nothing)
+    _retain in (nothing, :auto, :always, :never) ||
+        throw(ArgumentError("`_retain` must be nothing, :auto, :always or :never, got $(repr(_retain))"))
+    parents = isempty(augmented) ? nothing : _check_augmented(root, augmented, previous, θ)
+    routed, realnodes, needed, needed_joint = _plan(root, terms, θ, constant, modetypes)
+    # an augmented child enters as its solved node, and it and its ancestors run in complex arithmetic
+    aug = parents === nothing ? nothing : _augmented_nodes!(realnodes, parents, augmented, needed, needed_joint)
+    prev = previous === nothing ? nothing : previous.root
+    mroot = _materialize(root, θ, routed, needed, needed_joint, constant(θ), prev, realnodes; augmented=aug, retain=_retain)
+    return System(mroot, nothing, terms, θ, constant, collect(Any, augmented))
+end
 
 function materialize(root::Node, spec::Spec, θ::NamedTuple; previous::Union{Nothing,System}=nothing,
                      extra_terms::Vector{Term}=Term[], augmented::AbstractVector=AugmentedChild[],
                      _retain::Union{Nothing,Symbol}=nothing)
-    _retain in (nothing, :auto, :always, :never) ||
-        throw(ArgumentError("`_retain` must be nothing, :auto, :always or :never, got $(repr(_retain))"))
-    modetypes = Dict{Symbol,Symbol}(m.name => m.type for m in spec.modes)
-    _check_bases(root, modetypes)
-    sys = _materialize_terms(root, vcat(circuit_terms(spec), extra_terms), θ, constant_term(spec), previous, modetypes;
-                             augmented, retain=_retain)
+    sys = materialize(root, vcat(circuit_terms(spec), extra_terms), θ; constant=constant_term(spec), previous,
+                      modetypes=Dict{Symbol,Symbol}(m.name => m.type for m in spec.modes), augmented, _retain)
     return System(sys.root, spec, sys.terms, sys.θ, sys.constant, sys.augmented)
-end
-
-# The term-list form: the spec form delegates here with the spec's terms and constant.
-# The `augmented` children (`AugmentedChild`) reach `_materialize` as their solved nodes by node, and they and their
-# ancestors are marked complex after `classify` (`_augmented_nodes!`).
-function _materialize_terms(root::Node, terms::Vector{Term}, θ::NamedTuple, constant::Coefficient, previous,
-                            modetypes::Dict{Symbol,Symbol}; augmented::AbstractVector=AugmentedChild[],
-                            retain::Union{Nothing,Symbol}=nothing)
-    parents = isempty(augmented) ? nothing : _check_augmented(root, augmented, previous, θ)
-    routed, realnodes, needed, needed_joint = _plan(root, terms, θ, constant, modetypes)
-    aug = parents === nothing ? nothing : _augmented_nodes!(realnodes, parents, augmented, needed, needed_joint)
-    c = constant(θ)
-    prev = previous === nothing ? nothing : previous.root
-    mroot = _materialize(root, θ, routed, needed, needed_joint, c, prev, realnodes; augmented=aug, retain)
-    return System(mroot, nothing, terms, θ, constant, collect(Any, augmented))
 end
 
 # Everything `_materialize` needs for the tree under `root` solved on `terms`, after the checks (real parameters, bases
@@ -224,7 +214,7 @@ end
 # the whole term list (the spec's cosines and any extra terms alike): each `k` must be an integer and divide
 # the grid size (`check_sectors`).
 function _check_periodic_harmonics(root::Node, factors)
-    for (mode, b) in _tree_bases(root)
+    for (mode, b) in _mode_leaves(root)
         b isa PeriodicGrid || continue
         harmonics = Int[]
         for (m, p) in factors
@@ -238,15 +228,6 @@ function _check_periodic_harmonics(root::Node, factors)
         check_sectors(b, unique!(harmonics), mode)
     end
     return nothing
-end
-
-# Every `mode => basis` child in the tree.
-function _tree_bases(root::Node)
-    bases = Dict{Symbol,Basis}()
-    for node in _all_nodes(root), ch in node.children
-        ch isa Pair && (bases[ch.first] = ch.second)
-    end
-    return bases
 end
 
 const _MODE_TYPE_NAMES = Dict(:c => "compact", :e => "extended", :h => "harmonic")
