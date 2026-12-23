@@ -526,10 +526,10 @@ include("quantumtoolbox/bare_frame.jl")
 # ---- interaction picture, in the frame Ω of the evolved basis:
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
 # Dressed: Ω is the diagonal of 2π(H0 − E₀). Bare: Ω is the frame of the individual subsystems (bare_frame.jl).
-# Dressed: H0 is diagonal and drops out; H_I(t) is a dense matrix refilled at each t (a MatrixOperator, so it takes a
-# ket or a block). Bare: a KronFreeSciMLOperator; the phase vector is formed once per call, buffers follow the block
-# width. The drives are tuples (operators of different element types, one closure type per coefficient), applied by
-# recursion so the loop is unrolled and every call is concretely typed.
+# Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: a `KronFreeSciMLOperator` over an
+# `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
+# are tuples (operators of different element types, one closure type per coefficient), applied by recursion so the loop
+# is unrolled and every call is concretely typed.
 # The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
 # applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}

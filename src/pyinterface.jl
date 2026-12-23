@@ -51,7 +51,7 @@ The parameters, mode names and mode types must be the same.
 Numbers must agree to a relative `1e-9`, so round-off passes against an exact zero, and so does an entry that another zeroing tolerance would have removed.
 Symbolic coefficients are compared at one fixed sample point of the parameters, and one that cannot be evaluated there, such as the square root of a negative number, is an `ArgumentError`.
 A spec built with `subs` that replaces parameters, or edited by hand, does not match its circuit and needs `check = false`.
-So may a loop that writes many records, to save time.
+A loop that writes many records can use `check = false` to save time.
 
 A spec that circuit-quantization cannot read, such as one with `charge_cosines`, is an `ArgumentError` whatever `check` is.
 This package's version and git commit are written under `_generator.kronfree`, the commit as `null` when it is not known.

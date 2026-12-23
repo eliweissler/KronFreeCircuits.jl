@@ -353,8 +353,9 @@ function _bare_fast(Ω, interaction::Bool, H0, ops, fs, cops, D, R, dims::Vector
         ok || throw(ArgumentError("kernels=:fast cannot take the local operators of c_ops on axis $a. The damping, rates or " *
                                   "sum of M†M it forms from them is not finite. kernels=:reference takes them"))
     end
-    replace!(X -> X !== nothing && iszero(X) ? nothing : X, D)     # an axis whose table is exactly zero has none
-    replace!(X -> X !== nothing && iszero(X) ? nothing : X, R)
+    for tables in (D, R)                                   # an axis whose table is exactly zero has none
+        replace!(X -> X !== nothing && iszero(X) ? nothing : X, tables)
+    end
     p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(Ω))
     # the commutator
     for (k, O) in enumerate(ops)
