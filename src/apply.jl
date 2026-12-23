@@ -219,13 +219,12 @@ A vector of terms builds a [`KronFreeOperator`](@ref), their sum. A sum of local
 struct AxisTerm{T<:Number}
     coeff::T
     factors::Vector{Tuple{Int,LocalOp}}
-    function AxisTerm{T}(coeff::T, factors::AbstractVector{<:Tuple{Int,LocalOp}}) where {T<:Number}
+    function AxisTerm(coeff::T, factors::AbstractVector{<:Tuple{Int,LocalOp}}) where {T<:Number}
         axes = first.(factors)
         all(diff(axes) .> 0) || throw(ArgumentError("AxisTerm: factor axes must be strictly increasing, got $axes"))
         return new{T}(coeff, Vector{Tuple{Int,LocalOp}}(factors))
     end
 end
-AxisTerm(coeff::T, factors::AbstractVector{<:Tuple{Int,LocalOp}}) where {T<:Number} = AxisTerm{T}(coeff, factors)
 
 # A term kept in the contraction sum: its coefficient and, per factor, `(axis, op, data)` with
 # `op` for dispatch and `data = _factor_data(on, op)` the stored array the application reads.
@@ -808,15 +807,11 @@ end
 
 # H with every coefficient and factor in Float64 or ComplexF64 (a real number stays real). An operator in double
 # precision already is returned as is. The fused diagonal is summed again in double precision.
-_double(::Type{<:Real}) = Float64
-_double(::Type{<:Complex}) = ComplexF64
-_double(op::DenseOp) = DenseOp(Matrix{_double(eltype(op))}(op.M))
-_double(op::DiagonalOp) = DiagonalOp(Vector{_double(eltype(op))}(op.d))
-_double(op::BandedOp) = BandedOp(op.n, copy(op.offsets), [Vector{_double(eltype(op))}(w) for w in op.weights])
-_double(op::ShiftOp) = ShiftOp(op.n, op.s, _double(eltype(op))(op.factor))
+_double(x::Real) = Float64(x)
+_double(x::Complex) = ComplexF64(x)
 function _in_double_precision(H::KronFreeOperator)
     eltype(H) in (Float64, ComplexF64) && return H
-    return _rebuild(H, _double, c -> _double(typeof(c))(c), _double(eltype(H)), "double precision")
+    return _rebuild(H, op -> _mapdata(_double, op), _double, typeof(_double(zero(eltype(H)))), "double precision")
 end
 
 const _MATRIX_BLOCK = 256
