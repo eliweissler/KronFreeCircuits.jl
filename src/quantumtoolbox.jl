@@ -133,7 +133,7 @@ function _lab_density(frame::Frame, density, sz)
     return frame.density
 end
 
-function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat{<:Number}, t::Real, density::Bool=false)
+function _rotate_back(ω::Vector{Float64}, ψ::AbstractVecOrMat{<:Number}, t::Real, density::Bool)
     size(ψ, 1) == length(ω) ||
         throw(DimensionMismatch("to_lab: the frame has $(length(ω)) frequencies, the state $(size(ψ, 1)) rows"))
     w = copyto!(similar(ψ, Float64, length(ω)), ω)                    # ω where ψ lives

@@ -10,8 +10,7 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backe
 using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
                         _on_storage, adapt
-import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
-                         _rotate_back
+import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab
 
 const SMO = QuantumToolbox.SciMLOperators
 
@@ -787,13 +786,9 @@ QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Operator}) = _time_depe
 LinearAlgebra.dot(::AbstractVector, L::DressedInteraction, ::AbstractVector) = _time_dependent(L)   # e_ops of sesolve
 
 function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
-    KronFreeCircuits._check_density_kw(density)
     _check_state_type(ψ, "to_lab")
-    frame.ω === nothing && return ψ
-    d = KronFreeCircuits._lab_density(frame, density, size(ψ.data))
-    r = Qobj(_rotate_back(frame.ω, ψ.data, t, d); type=ψ.type, dims=ψ.dimensions)
-    KronFreeCircuits._bare_reminder(frame)                             # only once the call has succeeded
-    return r
+    x = to_lab(frame, ψ.data, t; density)
+    return x === ψ.data ? ψ : Qobj(x; type=ψ.type, dims=ψ.dimensions)
 end
 
 # ---- master equation in the dressed basis (secular model), on vec(ρ):
