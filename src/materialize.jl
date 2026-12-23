@@ -369,19 +369,10 @@ Requires the checks of `_check_transportable`. `prev.vectors` is never written.
 """
 function _transport_previous(prev::MaterializedNode, children, dims)
     _check_transportable(prev, children, dims)
-    nodeaxes = [a for a in eachindex(children) if children[a] isa MaterializedNode]
-    isempty(nodeaxes) && return copy(prev.vectors)
-    S = Dict(a => _child_overlap(prev.children[a], children[a]) for a in nodeaxes)
-    T = promote_type(eltype(prev.vectors), (eltype(M) for M in values(S))...)
-    X = Matrix{T}(prev.vectors)                    # a copy
-    # apply_axis! forbids aliasing: alternate between two distinct work arrays, one application per axis.
-    W = similar(X)
-    shape = (dims..., size(X, 2))
-    for a in nodeaxes
-        apply_axis!(reshape(W, shape), DenseOp(Matrix{T}(S[a]')), reshape(X, shape), a)
-        X, W = W, X
-    end
-    return X
+    S = [(a, _child_overlap(prev.children[a], c)) for (a, c) in enumerate(children) if c isa MaterializedNode]
+    isempty(S) && return copy(prev.vectors)
+    T = promote_type(eltype(prev.vectors), (eltype(Sa) for (_, Sa) in S)...)
+    return _apply_ops(Matrix{T}(prev.vectors), dims, Tuple{Int,LocalOp}[(a, DenseOp(Matrix{T}(Sa'))) for (a, Sa) in S])
 end
 
 """
@@ -830,16 +821,7 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
     nodeports = Dict{Tuple{Symbol,Port},NodeMatrix}(k => conj.(ph) .* P .* transpose(ph) for (k, P) in formed)
 
     # Exact full-space amplitudes of the kept states at each kept state's peak point.
-    if isleaf
-        peak_amps = V[peak, :]
-    else
-        peak_amps = Matrix{eltype(V)}(undef, length(peak), length(peak))
-        cis = CartesianIndices(Tuple(dims))
-        for (p, comp) in enumerate(peak)
-            ci = cis[comp]
-            peak_amps[p, :] = _contract_rows(V, [view(amps[a], ci[a], :) for a in eachindex(dims)])
-        end
-    end
+    peak_amps = isleaf ? V[peak, :] : _peak_map(dims, peak, V, amps)
 
     # (8) The remaining required ports, then the joint ports, on the phase-fixed kept vectors.
     for (mode, p) in ports
