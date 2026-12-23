@@ -17,12 +17,11 @@ A square dense matrix `M` as a [`LocalOp`](@ref KronFreeCircuits.LocalOp).
 """
 struct DenseOp{T<:Number} <: LocalOp
     M::Matrix{T}
-    function DenseOp{T}(M::Matrix{T}) where {T<:Number}
+    function DenseOp(M::Matrix{T}) where {T<:Number}
         size(M, 1) == size(M, 2) || throw(DimensionMismatch("DenseOp requires a square matrix, got $(size(M))"))
         return new{T}(M)
     end
 end
-DenseOp(M::Matrix{T}) where {T<:Number} = DenseOp{T}(M)
 DenseOp(A::AbstractMatrix{T}) where {T<:Number} = DenseOp(Matrix{float(T)}(A))
 
 """
@@ -44,7 +43,7 @@ struct BandedOp{T<:Number} <: LocalOp
     n::Int
     offsets::Vector{Int}
     weights::Vector{Vector{T}}
-    function BandedOp{T}(n::Int, offsets::Vector{Int}, weights::Vector{Vector{T}}) where {T<:Number}
+    function BandedOp(n::Int, offsets::Vector{Int}, weights::Vector{Vector{T}}) where {T<:Number}
         n >= 0 || throw(ArgumentError("BandedOp requires n >= 0, got $n"))
         length(offsets) == length(weights) ||
             throw(DimensionMismatch("BandedOp: $(length(offsets)) offsets but $(length(weights)) weight vectors"))
@@ -53,7 +52,6 @@ struct BandedOp{T<:Number} <: LocalOp
         return new{T}(n, offsets, weights)
     end
 end
-BandedOp(n::Int, offsets::Vector{Int}, weights::Vector{Vector{T}}) where {T<:Number} = BandedOp{T}(n, offsets, weights)
 
 """
     ShiftOp(n, s, factor)
@@ -65,12 +63,11 @@ struct ShiftOp{T<:Number} <: LocalOp
     n::Int
     s::Int
     factor::T
-    function ShiftOp{T}(n::Int, s::Int, factor::T) where {T<:Number}
+    function ShiftOp(n::Int, s::Int, factor::T) where {T<:Number}
         n >= 0 || throw(ArgumentError("ShiftOp requires n >= 0, got $n"))
         return new{T}(n, s, factor)
     end
 end
-ShiftOp(n::Int, s::Int, factor::T) where {T<:Number} = ShiftOp{T}(n, s, factor)
 
 # The element type of an operator's data (the type `diagonal`, `dense` and `sparse` return).
 Base.eltype(::DenseOp{T}) where {T} = T
