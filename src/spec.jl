@@ -60,6 +60,16 @@ const _INTEGER_TOL = 1e-12
 
 _spec_error(msg) = throw(ArgumentError("spec: " * msg))
 
+# `f()`, with `prefix` put before the message of an `ArgumentError` it throws.
+function _prefix_errors(f, prefix)
+    try
+        return f()
+    catch e
+        e isa ArgumentError && throw(ArgumentError(prefix * e.msg))
+        rethrow()
+    end
+end
+
 # The first complex construct (`im`, or a call of `cis` or `cispi`) in a spec expression, or `nothing`.
 function _complex_construct(ex)
     ex === :im && return "the symbol `im`"
@@ -72,17 +82,12 @@ function _complex_construct(ex)
     return nothing
 end
 
-# Every spec expression is real-valued (spec Section 20f, "Real inputs"): complex structure enters only through the
-# package's own phase factors and the bases' operators.
+# Every spec expression is real-valued. Complex structure enters only through the package's own phase factors and the
+# bases' operators.
 function _coefficient(x, params::Vector{Symbol}, where_::AbstractString)
     x isa Real && !(x isa Bool) && return Coefficient(x)
     x isa AbstractString || _spec_error("$where_ must be an expression string, got $(repr(x))")
-    c = try
-        Coefficient(x, params)
-    catch e
-        e isa ArgumentError && _spec_error("$where_: $(e.msg)")
-        rethrow()
-    end
+    c = _prefix_errors(() -> Coefficient(x, params), "spec: $where_: ")
     bad = _complex_construct(c.ex)
     bad === nothing || _spec_error("$where_: the expression \"$x\" uses $bad; spec expressions must be real-valued")
     return c
@@ -106,8 +111,8 @@ function _matrix(d, key::Symbol, N::Int, params)
 end
 
 # E_C and E_L are symmetric by construction (a scaled inverse capacitance and an inverse inductance matrix), and only
-# their symmetric part enters the Hamiltonian, so an asymmetric pair is a typo or an exporter bug: it is rejected, not
-# symmetrized (Eli, 2026-10-19).
+# their symmetric part enters the Hamiltonian, so an asymmetric pair is a typo or an exporter bug. It is rejected, not
+# symmetrized.
 # Identical expressions pass; otherwise a pair with a non-analytic entry (`_nonanalytic`) is rejected, since agreement at
 # test points cannot prove it equal, and an analytic pair is compared at the three test points of `_test_points`.
 function _check_symmetric(M::Matrix{Coefficient}, rows, key::Symbol)
@@ -148,6 +153,14 @@ function _check_mode_names(modes::Vector{ModeSpec})
     allunique(m.name for m in modes) || _spec_error("mode names must be unique")
     isempty(modes) && _spec_error("modes must be nonempty")
     return nothing
+end
+
+# The energy, the multipliers (`key` is `:omega` or `:kappa`) and the offset of one cosine entry `c`.
+function _cosine_entry(c, key::Symbol, where_::AbstractString, N::Int, params)
+    (c isa JSON3.Object && haskey(c, :energy) && haskey(c, key) && haskey(c, :offset)) ||
+        _spec_error("$where_ must have \"energy\", \"$key\" and \"offset\"")
+    multipliers = _numbers(c[key], "$where_.$key", N)
+    return _coefficient(c[:energy], params, "$where_.energy"), multipliers, _coefficient(c[:offset], params, "$where_.offset")
 end
 
 # A cosine's `omega` must be an integer (to `_INTEGER_TOL`) on every compact mode.
@@ -194,12 +207,7 @@ function parse_spec(json::AbstractString)
         _spec_error("parameters must be an array of strings")
     params = Symbol[_identifier(p) for p in d[:parameters]]
     allunique(params) || _spec_error("parameters must be unique")
-    try
-        check_parameter_names(params)
-    catch e
-        e isa ArgumentError && _spec_error(e.msg)
-        rethrow()
-    end
+    _prefix_errors(() -> check_parameter_names(params), "spec: ")
 
     for k in (:modes, :cosines)
         d[k] isa AbstractVector || _spec_error("$k must be an array")
@@ -221,27 +229,19 @@ function parse_spec(json::AbstractString)
 
     cosines = CosineSpec[]
     for (k, c) in enumerate(d[:cosines])
-        where_ = "cosines[$k]"
-        (c isa JSON3.Object && haskey(c, :energy) && haskey(c, :omega) && haskey(c, :offset)) ||
-            _spec_error("$where_ must have \"energy\", \"omega\" and \"offset\"")
-        omega = _numbers(c[:omega], "$where_.omega", N)
-        _check_compact_omega(omega, modes, where_)
-        push!(cosines, CosineSpec(_coefficient(c[:energy], params, "$where_.energy"), omega,
-                                  _coefficient(c[:offset], params, "$where_.offset")))
+        energy, omega, offset = _cosine_entry(c, :omega, "cosines[$k]", N, params)
+        _check_compact_omega(omega, modes, "cosines[$k]")
+        push!(cosines, CosineSpec(energy, omega, offset))
     end
 
     charge_cosines = ChargeCosineSpec[]
     for (k, c) in enumerate(get(d, :charge_cosines, ()))
-        where_ = "charge_cosines[$k]"
-        (c isa JSON3.Object && haskey(c, :energy) && haskey(c, :kappa) && haskey(c, :offset)) ||
-            _spec_error("$where_ must have \"energy\", \"kappa\" and \"offset\"")
-        kappa = _numbers(c[:kappa], "$where_.kappa", N)
+        energy, kappa, offset = _cosine_entry(c, :kappa, "charge_cosines[$k]", N, params)
         for (j, m) in enumerate(modes)
             m.type === :c && kappa[j] != 0 &&
-                _spec_error("$where_.kappa[$j] = $(kappa[j]) on compact mode $(m.name) must be zero")
+                _spec_error("charge_cosines[$k].kappa[$j] = $(kappa[j]) on compact mode $(m.name) must be zero")
         end
-        push!(charge_cosines, ChargeCosineSpec(_coefficient(c[:energy], params, "$where_.energy"), kappa,
-                                               _coefficient(c[:offset], params, "$where_.offset")))
+        push!(charge_cosines, ChargeCosineSpec(energy, kappa, offset))
     end
 
     constant = _coefficient(get(d, :constant, "0"), params, "constant")
@@ -278,6 +278,8 @@ function _check_finite(x::Real, where_::AbstractString)
     isfinite(x) || _spec_error("$where_ = $x is not finite")
     return nothing
 end
+_check_finite(A::AbstractArray, where_::AbstractString) =
+    foreach(I -> _check_finite(A[I], "$where_[$(join(Tuple(I), ','))]"), CartesianIndices(A))
 
 # Symmetrize a numeric `E_C` or `E_L` at round-off level, then zero its round-off, as the circuit-quantization exporter
 # does for a numeric matrix: with `scale = max|M|`, a pair differing by more than `tol * scale` is rejected and any other
@@ -349,18 +351,13 @@ function numeric_spec(; modes::AbstractVector{<:Pair{Symbol,Symbol}},
     specs = [_mode(i, name, type) for (i, (name, type)) in enumerate(modes)]
     _check_mode_names(specs)
 
-    for (key, A) in ((:E_C, EC), (:E_L, EL)), I in CartesianIndices(A)
-        _check_finite(A[I], "$key[$(I[1]),$(I[2])]")
-    end
-    for (key, v) in (("flux_linear", fl), ("n_g", ng)), i in eachindex(v)
-        _check_finite(v[i], "$key[$i]")
+    for (where_, x) in ("E_C" => EC, "E_L" => EL, "flux_linear" => fl, "n_g" => ng)
+        _check_finite(x, where_)
     end
     for (where_, energy, omega, offset) in entries
         _check_finite(energy, "$where_.energy")
         _check_finite(offset, "$where_.offset")
-        for j in eachindex(omega)
-            _check_finite(omega[j], "$where_.omega[$j]")
-        end
+        _check_finite(omega, "$where_.omega")
     end
     _check_finite(constant, "constant")
 

@@ -115,12 +115,7 @@ function promote_mode(spec::Spec, mode::Symbol; parameter::Symbol=mode)
         throw(ArgumentError("promote_mode: the new parameter :$parameter is already a parameter of the spec"))
     parameter in names[fast] &&
         throw(ArgumentError("promote_mode: the new parameter :$parameter is the name of a remaining mode"))
-    try
-        check_parameter_names([parameter])
-    catch e
-        e isa ArgumentError && throw(ArgumentError("promote_mode: $(e.msg)"))
-        rethrow()
-    end
+    _prefix_errors(() -> check_parameter_names([parameter]), "promote_mode: ")
     for f in fast, (i, j) in ((s, f), (f, s))
         _iszero(spec.E_C[i, j]) ||
             throw(ArgumentError("promote_mode: E_C[$(names[i]),$(names[j])] = $(expr_string(spec.E_C[i, j].ex)) couples the slow mode " *
