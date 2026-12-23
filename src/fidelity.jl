@@ -76,8 +76,8 @@ _check_block(G, d) = size(G) == (d, d) || throw(DimensionMismatch(
     "the target acts on $d states, but the gate gives a matrix of size $(size(G)). Pass the block on the target's states"))
 
 """
-    logical_channel(sys, L, frame, labels, T, node=root; reltol=1e-8, abstol=1e-10, kwargs...) -> channel
-    logical_channel(sys, H, frame, labels, T, node=root; reltol=1e-8, abstol=1e-10, kwargs...) -> U
+    logical_channel(sys, L, frame, labels, T, node=root; threads, stack, kwargs...) -> channel
+    logical_channel(sys, H, frame, labels, T, node=root; threads, stack, kwargs...) -> U
 
 What an evolution from time 0 to `T` (in ns) does to a few logical states, ready for [`average_gate_fidelity`](@ref).
 
@@ -88,8 +88,7 @@ the order of the rows and columns of the result, which is in the lab frame. With
 - `L` and `frame` from [`drive_liouvillian`](@ref) give a function `channel(ρ)`, which takes a `d×d` matrix to the
   `d×d` block of the final state. The evolution runs here, once, and calling `channel` afterwards costs nothing. Any
   input matrix is allowed, also one that is not Hermitian.
-- `H` and `frame` from [`drive_hamiltonian`](@ref) give the `d×d` block `U` of the propagator. A bare `H` must be built
-  with `batch=true`.
+- `H` and `frame` from [`drive_hamiltonian`](@ref) give the `d×d` block `U` of the propagator.
 
 Population that leaves the logical states is missing from the result, which is how leakage enters the fidelity.
 
@@ -99,14 +98,15 @@ channel = logical_channel(sys, L, frame, [(1, 1), (1, 2), (2, 1), (2, 2)], T)
 average_gate_fidelity(channel, target; correction)
 ```
 
-All start states evolve together in one solve, `d²` densities for `L` and `d` states for `H`, so they share the time
-steps and must fit in memory at once. On a GPU a stack of small densities takes little longer than one of them.
+The start states, `d²` densities for `L` and `d` kets for `H`, go through [`evolve_states`](@ref), which takes the
+keywords. By default they evolve one per Julia thread on the CPU and in one stacked solve on a GPU, and `threads` and
+`stack` change that. A bare `H` must be built with `batch=true` for a stack. `reltol`, `abstol` and other keywords of
+QuantumToolbox's `mesolve` or `sesolve` go there too.
 
-Pass the `node` that `L` or `H` was built for if it is not the root. Other keywords go to QuantumToolbox's `mesolve` or
-`sesolve`.
+Pass the `node` that `L` or `H` was built for if it is not the root.
 
-Two labels that stand for the same dressed state, a bare `H` without `batch=true`, or a frame that came with another
-kind of object, throw an `ArgumentError`.
+Two labels that stand for the same dressed state, or a frame that came with another kind of object, throw an
+`ArgumentError`.
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """

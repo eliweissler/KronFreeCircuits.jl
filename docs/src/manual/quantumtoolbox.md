@@ -228,7 +228,7 @@ Without it, the phase between the two states counts as an error.
 With it, only the decay is left.
 
 A channel on `d` logical states needs `d²` start matrices, 16 for a two-qubit gate.
-They evolve together in one solve, and `idle` can then be called as often as you like.
+They evolve through [`evolve_states`](@ref), and `idle` can then be called as often as you like.
 With a Hamiltonian in place of `Li`, `logical_channel` returns the matrix of the gate.
 
 ## Running on a GPU
@@ -243,3 +243,15 @@ Dressed Hamiltonians stay on the CPU.
 Each object keeps its own work buffers, so give each task its own with `copy(L)` (see [Limitations and pitfalls](@ref "Time evolution")).
 `sesolve_map` and `mesolve_map` already do this.
 `mcsolve` takes these objects too, and [Limitations and pitfalls](@ref "Time evolution") says how to run it on threads.
+
+[`evolve_states`](@ref) evolves many initial states under one drive and makes the copies for you.
+On the CPU it runs one state per Julia thread, and on a GPU it evolves all of them in one solve.
+The keywords `threads` and `stack` change that.
+
+```@example qt
+starts = [Qobj(eigenvectors(sys)[:, dressed_index(sys, l)]; dims=36) for l in labels]   # the two logical states
+finals = to_lab.(Ref(fi), evolve_states(Li, starts, 1.0; threads=2), 1.0)
+[round(real(expect(ket2dm(ψ), ρ)); digits=3) for (ψ, ρ) in zip(starts, finals)]   # what is left of each start state
+```
+
+The second state has lost about 5% in 1 ns to the decay of transmon 2.
