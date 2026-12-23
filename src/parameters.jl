@@ -1,5 +1,3 @@
-using RuntimeGeneratedFunctions
-
 const _CONSTANT_SYMBOLS = (:pi, :π, :im, :ℯ, :e)
 
 """
@@ -67,10 +65,9 @@ end
 _make(ex, deps::Vector{Symbol}) = Coefficient(ex, deps, _compile(ex, deps))
 _make(ex::Number, ::Vector{Symbol}) = Coefficient(ex, Symbol[], _Constant(ComplexF64(ex)))
 
-# Functions a coefficient expression may call, and the named constants it may use.
+# Functions a coefficient expression may call.
 const _ALLOWED_CALLS = (:+, :-, :*, :/, :^, ://, :sqrt, :exp, :cos, :sin, :tan, :cosh, :sinh, :tanh,
                        :log, :abs, :cis, :cispi, :sign, :conj, :real, :imag)
-const _ALLOWED_CONSTANTS = (:pi, :π, :im, :ℯ)
 
 """
     check_parameter_names(params)
@@ -120,7 +117,7 @@ function _check_expr(ex, src::AbstractString)
     if ex isa Number
         return nothing
     elseif ex isa Symbol
-        ex in _CONSTANT_SYMBOLS && !(ex in _ALLOWED_CONSTANTS) && bad("the symbol :$ex")
+        ex === :e && bad("the symbol :e")                  # Euler's number is `ℯ`
         return nothing
     elseif ex isa Expr
         ex.head === :call || bad("expression head :$(ex.head)")
@@ -202,15 +199,13 @@ function (c::Coefficient)(θ::NamedTuple)
     return c.f(θ)::ComplexF64
 end
 
-_union_deps(a::Coefficient, b::Coefficient) = union(a.deps, b.deps)
-
-# Arithmetic among constants folds to a constant, computed as the compiled expression would compute it.
-Base.:*(x::Number, c::Coefficient) =
-    c.ex isa Number ? Coefficient(x * c.ex) : _make(:($x * $(c.ex)), copy(c.deps))
-Base.:*(a::Coefficient, b::Coefficient) =
-    a.ex isa Number && b.ex isa Number ? Coefficient(a.ex * b.ex) : _make(:($(a.ex) * $(b.ex)), _union_deps(a, b))
-Base.:+(a::Coefficient, b::Coefficient) =
-    a.ex isa Number && b.ex isa Number ? Coefficient(a.ex + b.ex) : _make(:($(a.ex) + $(b.ex)), _union_deps(a, b))
+# `a op b`. Two constants fold to a constant, computed as the compiled expression would compute it.
+_combine(op, a::Coefficient, b::Coefficient) =
+    a.ex isa Number && b.ex isa Number ? Coefficient(op(a.ex, b.ex)) :
+                                         _make(Expr(:call, nameof(op), a.ex, b.ex), union(a.deps, b.deps))
+Base.:*(a::Coefficient, b::Coefficient) = _combine(*, a, b)
+Base.:+(a::Coefficient, b::Coefficient) = _combine(+, a, b)
+Base.:*(x::Number, c::Coefficient) = Coefficient(x) * c
 Base.:-(c::Coefficient) = c.ex isa Number ? Coefficient(-c.ex) : _make(:(-($(c.ex))), copy(c.deps))
 
 """
