@@ -59,6 +59,13 @@ function child_keys(parent::Node, terms::Vector{Term}, child::Node)
     return keys
 end
 
+# The keys of `child_keys` split into the ports (one factor) and the joint ports (more) that `_solve_node` forms.
+function _split_keys(keys::Vector{_FactorKey})
+    ports = Tuple{Symbol,Port}[only(K) for K in keys if length(K) == 1]
+    joint = _FactorKey[K for K in keys if length(K) > 1]
+    return ports, joint
+end
+
 """
     bare_child(parent, terms, θ, child) -> MaterializedNode
 

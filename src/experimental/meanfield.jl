@@ -148,13 +148,6 @@ struct MeanFieldChild
     expectations::Expectations
 end
 
-# The keys of `child_keys` split into the ports (one factor) and the joint ports (more) that `_solve_node` forms.
-function _split_keys(keys::Vector{_FactorKey})
-    ports = Tuple{Symbol,Port}[only(K) for K in keys if length(K) == 1]
-    joint = _FactorKey[K for K in keys if length(K) > 1]
-    return ports, joint
-end
-
 # The real part of a sum `z` that should be real, or an error when its imaginary part is not negligible: `what` is the
 # sum, and `terms` the terms that are then not Hermitian.
 function _real_sum(z::Number, what, terms)
@@ -386,4 +379,68 @@ function mean_field_solutions(parent::Node, spec::Spec, θ::NamedTuple; kwargs..
     c = constant_term(spec)(θ)
     abs(imag(c)) <= 1e-12 || throw(ArgumentError("the constant of the spec at θ has imaginary part $(imag(c))"))
     return mean_field_solutions(parent, circuit_terms(spec), θ; constant=real(c), kwargs...)
+end
+
+# Basis augmentation from mean-field solutions (see augment.jl).
+
+"""
+    mean_field_augment(parent, spec, θ; m, window = 0.5, max_solutions = 4, bare = false, cap = nothing,
+                       starts = default_starts(parent), allow_fewer = false, kwargs...)
+        -> (; children, solutions, used, energy, unconverged)
+
+The augmented children of every child of `parent`, built from its mean-field solutions, a convenience over the pieces
+that adds no behaviour of its own. See [Experimental](../experimental.md).
+
+It forms the `bare_child` of every child of `parent` once and runs
+`mean_field_solutions(parent, spec, θ; starts, bare, kwargs...)` with them, so that the solutions' states, the union
+basis and `augment` share one product basis per child. Every keyword not named here goes to `mean_field_solutions`.
+It uses the solutions whose energy is within `window` of the lowest (inclusive), in order, at most `max_solutions` of
+them. `window` is an energy in the spec's unit, and its default assumes GHz.
+For each child, in order, it forms one `BasisSource` per used solution, labelled `"solution <index>"`, holding at most
+the first `m` of the child's kept mean-field states with their energies, limited by `cap`. With `bare = true` a last
+source, labelled `"bare"`, holds the bare child's kept states with no limit. It merges the sources with
+`union_basis(sources; m, allow_fewer)` and presents the child through the result with `augment`.
+
+`children` holds the `AugmentedChild` of each child of `parent`, in order, `solutions` every solution found, `used` the
+indices in `solutions` of the solutions used, and `energy` the lowest product energy, `solutions[1].energy`.
+`unconverged` counts the used solutions that did not converge, which are used like the others, with no warning.
+
+A used solution in which a child kept fewer than `min(m, cap)` mean-field states (`m` when `cap` is `nothing`) is an
+`ArgumentError`, raised before any union, as are `m < 1`, `window < 0`, `max_solutions < 1` and `cap < 1`.
+"""
+function mean_field_augment(parent::Node, spec::Spec, θ::NamedTuple; m::Int, window::Real = 0.5, max_solutions::Int = 4,
+                            bare::Bool = false, cap::Union{Nothing,Int} = nothing, starts = default_starts(parent),
+                            allow_fewer::Bool = false, kwargs...)
+    m >= 1 || throw(ArgumentError("`m` must be at least 1, got $m"))
+    window >= 0 || throw(ArgumentError("`window` must be at least 0, got $window"))
+    max_solutions >= 1 || throw(ArgumentError("`max_solutions` must be at least 1, got $max_solutions"))
+    cap === nothing || cap >= 1 || throw(ArgumentError("`cap` must be at least 1 or `nothing`, got $cap"))
+    terms = circuit_terms(spec)
+    _check_node_children(parent)
+    # the bare solves are formed once: the solutions' states are coordinates on their children, and `augment` and the
+    # "bare" source take the same objects
+    bares = IdDict{Node,MaterializedNode}(ch => bare_child(parent, terms, θ, ch) for ch in parent.children)
+    solutions = mean_field_solutions(parent, spec, θ; starts, bare=bares, kwargs...)
+    used = first(Int[i for i in eachindex(solutions) if solutions[i].energy - solutions[1].energy <= window], max_solutions)
+    unconverged = count(i -> !solutions[i].converged, used)
+    need = cap === nothing ? m : min(m, cap)
+    for i in used, ch in parent.children
+        kept = size(solutions[i].children[ch].solved.vectors, 2)
+        kept >= need || throw(ArgumentError("the child on modes $(modes(ch)) kept $kept mean-field states in solution $i, " *
+                                            "but the union needs $need of them; raise the node's `compute`/`keep`"))
+    end
+    children = AugmentedChild[]
+    for ch in parent.children
+        b = bares[ch]
+        sources = BasisSource[]
+        for i in used
+            s = solutions[i].children[ch].solved
+            k = min(m, size(s.vectors, 2))
+            push!(sources, BasisSource("solution $i", s.vectors[:, 1:k], s.energies[1:k]; cap))
+        end
+        bare && push!(sources, BasisSource("bare", b.vectors, b.energies))
+        U, report = union_basis(sources; m, allow_fewer)
+        push!(children, augment(parent, terms, θ, ch, b, U, report))
+    end
+    return (; children, solutions, used, energy = solutions[1].energy, unconverged)
 end
