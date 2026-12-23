@@ -49,9 +49,7 @@ end
 
 function ChainRulesCore.rrule(::typeof(spectrum), root::Node, spec::Spec, θ::NamedTuple;
                               ports::AbstractVector=Tuple{Symbol,Port}[], derivative_options::NamedTuple=(;))
-    KronFreeCircuits._check_spectrum_options(ports, derivative_options)
-    sys = materialize(root, spec, θ)
-    y = KronFreeCircuits._spectrum_output(sys, ports)
+    sys, y = KronFreeCircuits._spectrum_solve(root, spec, θ, ports, derivative_options)
     jacobian = Ref{Any}(nothing)            # the derivatives, formed on the pullback's first call
     function spectrum_pullback(ȳ)
         ȳ = unthunk(ȳ)
@@ -70,9 +68,7 @@ end
 
 function ChainRulesCore.frule((_, _, _, Δθ), ::typeof(spectrum), root::Node, spec::Spec, θ::NamedTuple;
                               ports::AbstractVector=Tuple{Symbol,Port}[], derivative_options::NamedTuple=(;))
-    KronFreeCircuits._check_spectrum_options(ports, derivative_options)
-    sys = materialize(root, spec, θ)
-    y = KronFreeCircuits._spectrum_output(sys, ports)
+    sys, y = KronFreeCircuits._spectrum_solve(root, spec, θ, ports, derivative_options)
     Δθ = unthunk(Δθ)
     if all(x -> _allzero(_component(Δθ, x)), keys(θ))
         # a zero tangent: zeros, without the derivative pass
