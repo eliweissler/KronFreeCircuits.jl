@@ -135,23 +135,17 @@ function _check_expr(ex, src::AbstractString)
     end
 end
 
-# The save loader's one extension of the grammar: `Complex(a, b)` and `Rational(a, b)` of numeric literals (a unary minus
-# on a literal counts) are the literals themselves; any other call is left for `_check_expr`.
-_literal(x::Number) = x
-_literal(ex::Expr) = ex.head === :call && length(ex.args) == 2 && ex.args[1] === :- && ex.args[2] isa Number ?
-                     -ex.args[2] : nothing
-_literal(_) = nothing
-
+# The save loader's one extension of the grammar. `Complex(a, b)` and `Rational(a, b)` of numeric literals are the
+# literals themselves. Any other call is left for `_check_expr`.
 _restore_literals(ex) = ex
 function _restore_literals(ex::Expr)
     ex.head === :call || return ex
-    f, args = ex.args[1], ex.args[2:end]
-    lits = map(_literal, args)
-    if length(args) == 2 && !any(isnothing, lits)
-        f === :Complex && all(x -> x isa Real, lits) && return Complex(lits...)
-        f === :Rational && all(x -> x isa Integer, lits) && return Rational(lits...)
+    f, args = ex.args[1], map(_restore_literals, ex.args[2:end])
+    if length(args) == 2
+        f === :Complex && all(x -> x isa Real, args) && return Complex(args...)
+        f === :Rational && all(x -> x isa Integer, args) && return Rational(args...)
     end
-    return Expr(:call, f, map(_restore_literals, args)...)
+    return Expr(:call, f, args...)
 end
 
 """
@@ -162,7 +156,7 @@ Read back a coefficient written by `_coefficient_string`, with the stored `deps`
 """
 function _saved_coefficient(src::AbstractString, deps::Vector{Symbol})
     check_parameter_names(deps)
-    ex = _normalize_dots(_restore_literals(Meta.parse(src; raise=false)))
+    ex = _restore_literals(_normalize_dots(Meta.parse(src; raise=false)))   # integers beyond Int64 become literals first
     _check_expr(ex, src)
     for d in free_symbols(ex)
         d in deps || throw(ArgumentError("symbol :$d in \"$src\" is not among the declared dependencies"))

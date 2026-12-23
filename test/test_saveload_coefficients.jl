@@ -16,3 +16,16 @@ rt(c) = _saved_coefficient(_coefficient_string(c), copy(c.deps))
     @test_throws ArgumentError _saved_coefficient("Complex(E_J, 1.0)", [:E_J])  # only literal arguments
     @test_throws ArgumentError _saved_coefficient("E_J", Symbol[])          # undeclared symbol
 end
+
+@testset "a unary minus on a number and an exact big rational survive a save" begin
+    # The parser keeps `- 2` as a call of minus on 2, not as the literal -2, and the saved text must read back as that call.
+    for src in ("- 2*E_J", "-(2)*E_J", "+(2)*E_J", "-(2.5)", "E_J - (-(3))")
+        c = Coefficient(src, [:E_J])
+        @test _identical(rt(c), c)
+        @test rt(c)((E_J=3.0,)) == c((E_J=3.0,))
+    end
+    # numerators and denominators beyond Int64
+    for x in (Int128(10)^20 // 3, -(Int128(10)^20) // 3, big(10)^40 // 7, 1 // Int128(10)^20)
+        @test _identical(rt(Coefficient(x)), Coefficient(x))
+    end
+end
