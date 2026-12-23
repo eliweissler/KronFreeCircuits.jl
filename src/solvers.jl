@@ -29,7 +29,91 @@ A node with `compute == 0` (all eigenpairs) accepts only a solver that is, or re
 constructor exempts only `Auto` from this check, so a user solver with a custom `resolve` that resolves to `Dense`
 must set `compute` explicitly.
 """
-Solver
+abstract type Solver end
+
+"Full dense diagonalization."
+struct Dense <: Solver end
+
+"""
+    Lanczos(; tol=1e-10, krylovdim=0, maxiter=1000, verbosity=0, on=Array)
+
+Iterative solver. `krylovdim == 0` lets the solver choose.
+`maxiter` bounds the restarts (grid Hamiltonians are stiff and can need several hundred) and `verbosity` is passed to KrylovKit (0 is silent).
+`on` is the array storage the operator and the Krylov vectors live on (`Array`, or a device array type such as
+`CuArray` with `using CUDA, cuTENSOR`). The eigenpairs are returned as host arrays either way.
+A single-vector Krylov space does not resolve repeated eigenvalues (KrylovKit documents this). Use `LOBPCG` or `Dense` where exact degeneracies are expected.
+"""
+struct Lanczos <: Solver
+    tol::Float64
+    krylovdim::Int
+    maxiter::Int
+    verbosity::Int
+    on::Any
+end
+Lanczos(tol, krylovdim, maxiter, verbosity) = Lanczos(tol, krylovdim, maxiter, verbosity, Array)
+Lanczos(; tol=1e-10, krylovdim=0, maxiter=1000, verbosity=0, on=Array) = Lanczos(tol, krylovdim, maxiter, verbosity, on)
+
+# Auto, notes for developers. `dense_cutoff = 1000` is the most conservative crossover between Dense and the
+# iterative solvers measured on a transmon leaf and on the other leaf shapes. A single-mode leaf takes ShiftInvert
+# because its matrix is banded, so the shifted factorization is cheap, and it comes with an inertia certificate.
+"""
+    Auto(; dense_cutoff=1000, on=Array)
+
+The default solver of every [`Node`](@ref). It picks a solver for the node at materialization, from the node's kind,
+product dimension and storage.
+
+- `Dense()` when the product dimension `N` is at most `dense_cutoff`, or when `0 < compute` and `N < 3 compute + 5`,
+  where the block solvers are unreliable (a node whose children kept their states by an energy window can be small
+  without notice).
+- Otherwise, at a single-mode leaf (one basis child), `ShiftInvert()` on the host, whatever `on` is. The parent copies
+  the kept result onto its own storage.
+- Otherwise, at a coupled leaf (two or more basis children), `ChebyshevFilter(on=on)`, on the host or a device. Pass
+  `ShiftInvert()` explicitly on the CPU when the inertia certificate matters, or on a fine phase grid where
+  Chebyshev's residuals stall.
+- Otherwise, at a branch, `LOBPCG(preconditioner=:ritz, seed=:product, on=on)`.
+
+The resolved solvers take their default settings, and an explicit solver always wins. `compute == 0` (all
+eigenpairs) is valid only for a node that resolves to `Dense`, and otherwise `materialize` raises an `ArgumentError`
+naming the resolved solver. Any `Dense` that runs above 10 000 states warns, explicit or resolved (e.g.
+`Auto(dense_cutoff=20000)` on a 15 000-state node). See [Solvers](../manual/solvers.md).
+"""
+struct Auto <: Solver
+    dense_cutoff::Int
+    on::Any
+    function Auto(dense_cutoff::Integer, on)
+        dense_cutoff >= 0 || throw(ArgumentError("Auto: dense_cutoff must be nonnegative, got $dense_cutoff"))
+        return new(dense_cutoff, on)
+    end
+end
+Auto(; dense_cutoff=1000, on=Array) = Auto(dense_cutoff, on)
+
+# The array storage a solver's block lives on.
+storage(::Solver) = Array
+storage(s::Lanczos) = s.on
+storage(a::Auto) = a.on
+
+"""
+    resolve(solver, info) -> Solver
+
+The solver that diagonalizes a node, given its `solver` field and `info = (; isleaf, dims, m)`,
+which holds whether all its children are bases, its product dimensions, and the number of eigenpairs requested.
+Every solver resolves to itself. [`Auto`](@ref) resolves by the node's shape (see its docstring).
+`materialize` resolves each node once, before building its operator, and builds the operator's
+storage and scratch from the resolved solver.
+"""
+resolve(s::Solver, info) = s
+function resolve(a::Auto, info)
+    N = prod(info.dims)
+    N <= a.dense_cutoff && return Dense()
+    # A request for 0 < m pairs that the block solvers cannot serve (they need N ≥ 3m + 5) resolves to Dense; `compute == 0`
+    # (all pairs, m == N) keeps its own error below, so that a large node asking for everything stays explicit.
+    get(info, :compute, info.m) != 0 && N < 3 * info.m + 5 && return Dense()
+    # A single-mode leaf is banded, so its shifted factorization costs milliseconds, and ShiftInvert on the host beats
+    # every device solver measured there. It runs on the host whatever `on` is, and the parent copies its result over.
+    info.isleaf && length(info.dims) == 1 && return ShiftInvert()
+    info.isleaf && return ChebyshevFilter(on=a.on)
+    return LOBPCG(preconditioner=:ritz, seed=:product, on=a.on)
+end
 
 """
     solve(solver, H, m) -> (vals::Vector{Float64}, vecs::Matrix{eltype(H)})

@@ -4,6 +4,88 @@
 # by one step of block inverse iteration, checks the true residuals against the package operator, and certifies the
 # count of the lowest states by Sylvester inertia.
 
+# ShiftInvert, notes for developers.
+# - Shift. On a leaf built by `materialize`, E_min is the leaf's Gershgorin lower bound (the minimum of the charge
+#   polynomial plus the classical minimum of the potential), about one zero-point energy below the ground state. On an
+#   operator built directly it is the Ritz value of one unrestarted 30-step Lanczos run, which never lies below the
+#   lowest eigenvalue but can lie far above it on a stiff leaf. A failed Cholesky is retried at E_min − shift_margin·4^r
+#   for r = 1, 2, … down to the Gershgorin lower bound of H minus shift_margin, where it always succeeds (a debug
+#   message names the shift that worked). Only a numerical breakdown of every Cholesky falls back to LU. With the
+#   automatic shift that LU fallback is still certified. The default shift_margin was taken from the zero-pi fixtures.
+# - Polishing. A Lanczos pair stops with Krylov residual r just under inner_tol, and H v − E v = −(E − σ)(H − σ) r, so
+#   components of r on high-lying states reach the true residual magnified by up to |E − σ|·‖H‖. One step of block
+#   inverse iteration with the same factorization, then Rayleigh–Ritz with H, damps them to the roundoff floor.
+# - Acceptance. A backward-stable solve, Dense included, leaves residuals of a few eps·‖H‖, hence the floor
+#   10 eps·‖H‖, which ChebyshevFilter shares. A debug message reports a pair accepted at the floor.
+# - Certificate. The cut τ lies in the first gap above the m-th energy wider than 2 tol, so a degenerate level is never
+#   cut, and the inertia of an LDLᵀ factorization of H − τI must count as many eigenvalues below τ as were computed.
+#   It costs one more Lanczos pair and one LDLᵀ factorization, two if the first breaks down. Single-vector Lanczos
+#   resolves one copy of an exactly degenerate level per Krylov space, so it can return a 4-fold level as two copies
+#   with passing residuals, which the certificate catches.
+"""
+    ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
+                certify=:auto, maxnnz=10^8)
+
+Leaf solver on the CPU. It runs KrylovKit's Lanczos, through LinearSolve.jl's `EigenvalueProblem` with the
+`KrylovKitEigen` backend, on `(H − σI)⁻¹`, with `H − σI` factored once from the sparse matrix `sparse(H; maxnnz)`.
+Arithmetic is real when `eltype(H) <: Real` and complex otherwise. It then polishes the pairs, checks every true
+residual and certifies the count of the lowest states. See [Solvers](../manual/solvers.md).
+
+- `tol` is the acceptance threshold on each true residual norm `‖H v − E v‖` of a unit vector, in the Hamiltonian's
+  energy units. A pair above it raises an error naming the worst residual. When `tol` lies below what double
+  precision can deliver, the threshold is the roundoff floor `10 eps·‖H‖` instead, with `‖H‖` the larger of
+  `gershgorin_bound(H)` and the lowest energy's magnitude. `‖H‖` grows like `1/h²` on a phase grid and like `ncut²`
+  in a charge basis.
+- `shift=:auto` puts `σ` a distance `shift_margin` below a lower estimate of the lowest eigenvalue, so `H − σI` is
+  positive definite and is factored by sparse Cholesky. A failed Cholesky is retried further down, and LU with a
+  warning is the last resort. A number is used as `σ` itself, factored by Cholesky when `H − σI` is positive definite
+  and by LU otherwise, and the `m` eigenvalues nearest `σ` are returned.
+- `shift_margin` is that distance, in the Hamiltonian's energy units. The default suits GHz and must be set for other
+  energy scales.
+- `inner_tol`, `krylovdim` and `maxiter` are KrylovKit's tolerance on the inverted operator (not the acceptance
+  criterion), Krylov dimension (`0` lets the solver choose `2m + 10`) and restart bound.
+- `certify` checks completeness by counting the eigenvalues below a cut above the `m`-th energy with an `LDLᵀ`
+  inertia, and raises on a mismatch. `:auto` (the default) certifies whenever the lowest `m` are sought, that is
+  whenever `σ` lies below the spectrum, and not for an explicit interior shift. `true` certifies always, so an
+  interior shift then raises unless the states nearest `σ` are the lowest. `certify=false` runs no check, and a
+  degenerate level may be undercounted without an error.
+- `maxnnz` is the nonzero cap of `sparse(H)`. A larger operator is refused before assembly.
+
+Lanczos can return too few copies of an exactly degenerate level. The certificate then raises, as it does when a
+degenerate level straddles the `m`-th energy and leaves no gap to cut in. `Dense()` or `ChebyshevFilter()` is the
+solver for such a leaf.
+"""
+struct ShiftInvert <: Solver
+    tol::Float64
+    shift::Union{Symbol,Float64}
+    shift_margin::Float64
+    inner_tol::Float64
+    krylovdim::Int
+    maxiter::Int
+    certify::Union{Bool,Symbol}
+    maxnnz::Int
+    function ShiftInvert(tol::Real, shift::Union{Symbol,Real}, shift_margin::Real, inner_tol::Real, krylovdim::Integer,
+                         maxiter::Integer, certify::Union{Bool,Symbol}, maxnnz::Integer)
+        tol > 0 && isfinite(tol) || throw(ArgumentError("ShiftInvert: tol must be positive and finite, got $tol"))
+        shift === :auto || (shift isa Real && isfinite(shift)) ||
+            throw(ArgumentError("ShiftInvert: shift must be :auto or a finite number, got $(repr(shift))"))
+        shift_margin > 0 && isfinite(shift_margin) ||
+            throw(ArgumentError("ShiftInvert: shift_margin must be positive and finite, got $shift_margin"))
+        inner_tol > 0 && isfinite(inner_tol) ||
+            throw(ArgumentError("ShiftInvert: inner_tol must be positive and finite, got $inner_tol"))
+        krylovdim >= 0 || throw(ArgumentError("ShiftInvert: krylovdim must be nonnegative, got $krylovdim"))
+        maxiter >= 1 || throw(ArgumentError("ShiftInvert: maxiter must be at least 1, got $maxiter"))
+        certify isa Bool || certify === :auto ||
+            throw(ArgumentError("ShiftInvert: certify must be :auto, true or false, got $(repr(certify))"))
+        maxnnz >= 1 || throw(ArgumentError("ShiftInvert: maxnnz must be positive, got $maxnnz"))
+        return new(tol, shift isa Real ? Float64(shift) : shift, shift_margin, inner_tol, krylovdim, maxiter,
+                   certify, maxnnz)
+    end
+end
+ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
+            certify=:auto, maxnnz=10^8) =
+    ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, certify, maxnnz)
+
 # The Krylov dimension of the one Lanczos run that estimates the lowest eigenvalue for the automatic shift.
 const _EMIN_KRYLOVDIM = 30
 

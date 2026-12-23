@@ -7,6 +7,70 @@
 # prefix of the active ones, in order), then `callback(info)` with `info.λs` the Ritz values of
 # the columns that were active during the iteration, before the active views shrink.
 
+# LOBPCG, notes for developers.
+# - The wrapper uses only the public interface of LOBPCGEigensolver.jl. Unconverged pairs are never returned
+#   silently and never retried. The default eta was taken from the audit fixture (GHz).
+# - `:ritz` divides column j of the residual by hypot(D − θ_j, eta), θ_j the column's latest Ritz value.
+# - Guards are extra states that converge with the block and are then discarded, and the lowest m pairs of the sorted
+#   block are returned. They make exact excited-state seeds and sector-confined seeds recoverable in practice. On a
+#   stiff grid leaf they can set the iteration count and warn even on a warm start, which guard = 0 avoids for warm
+#   leaf sweeps. A guard stopping rule is an open item.
+# - With `seed = :product` a warm start's guard columns are the next `guard` product states by energy (random with
+#   `:random`), and the product seed is perturbed like X0. Warm-start columns are perturbed by a fixed pseudo-random
+#   vector of norm sqrt(eps) times the column's norm, so exact eigenvector seeds do not present a zero residual.
+# - With guards a warm start saves applies of H (n_matvec) more than iterations, since once the seeded columns lock
+#   each remaining iteration applies H to a few active columns.
+# - A failed warm start is retried once from a random block with a warning, and a failure on the perturbed product
+#   seed the same way, logged at debug level only.
+"""
+    LOBPCG(; tol=1e-8, maxiter=1000, preconditioner=:ritz, eta=0.01, guard=4, seed=:product, on=Array, callback=nothing)
+
+Block iterative solver, a wrapper of the JuliaMolSim LOBPCG eigensolver (LOBPCGEigensolver.jl). The operator
+dimension must satisfy `N ≥ 3m + 5`, and smaller problems call for `Dense()`. See [Solvers](../manual/solvers.md).
+
+- `tol` is the convergence threshold on each residual norm `‖H v − λ v‖` of a unit vector, in the Hamiltonian's
+  energy units. Pairs not converged within `maxiter` iterations raise an error naming the unconverged count and the
+  largest residual.
+- `preconditioner` is `:ritz` (adaptive per-Ritz Jacobi, `1 / hypot(D − θ_j, eta)` with `D` the diagonal of `H`),
+  `:jacobi` (fixed shifted Jacobi, `1 / (D − σ)` with `σ = minimum(D) − 1`) or `:none`.
+- `eta` is the regularization of `:ritz`, in the Hamiltonian's energy units. The default suits GHz and must be set
+  for other energy scales.
+- `guard` is the number of extra columns appended to the block, which converge with the rest and are then dropped.
+  They make a missed lower state unlikely but are no guarantee, and `guard=0` drops that protection. The guard
+  shrinks so the block fits `N ≥ 3(m + guard) + 5`, and a guard still unconverged at `maxiter` gives a warning.
+- `seed=:product` starts the block from [`product_seed`](@ref KronFreeCircuits.product_seed), the lowest product
+  states of the separable part, and `:random` from a random block. A previous solution's vectors (`X0`, from the
+  `previous` of [`materialize`](@ref)) win for the first `m` columns.
+- `on` is the array storage the block lives on (`Array`, or a device array type).
+- `callback` is `nothing` or a function called with the solver's per-iteration `info` named tuple. Its return value
+  is ignored, and an exception it throws propagates unchanged.
+
+A warm-start block on which the eigensolver fails is replaced once by a random block, with a warning.
+"""
+struct LOBPCG <: Solver
+    tol::Float64
+    maxiter::Int
+    preconditioner::Symbol
+    eta::Float64
+    guard::Int
+    seed::Symbol
+    on::Any
+    callback::Any
+    function LOBPCG(tol::Real, maxiter::Integer, preconditioner::Symbol, eta::Real, guard::Integer, seed::Symbol, on, callback)
+        tol > 0 && isfinite(tol) || throw(ArgumentError("LOBPCG: tol must be positive and finite, got $tol"))
+        maxiter >= 1 || throw(ArgumentError("LOBPCG: maxiter must be at least 1, got $maxiter"))
+        preconditioner in (:ritz, :jacobi, :none) ||
+            throw(ArgumentError("LOBPCG: preconditioner must be :ritz, :jacobi or :none, got :$preconditioner"))
+        eta > 0 && isfinite(eta) || throw(ArgumentError("LOBPCG: eta must be positive and finite, got $eta"))
+        guard >= 0 || throw(ArgumentError("LOBPCG: guard must be nonnegative, got $guard"))
+        seed in (:product, :random) || throw(ArgumentError("LOBPCG: seed must be :product or :random, got $(repr(seed))"))
+        return new(tol, maxiter, preconditioner, eta, guard, seed, on, callback)
+    end
+end
+LOBPCG(; tol=1e-8, maxiter=1000, preconditioner=:ritz, eta=0.01, guard=4, seed=:product, on=Array, callback=nothing) =
+    LOBPCG(tol, maxiter, preconditioner, eta, guard, seed, on, callback)
+storage(s::LOBPCG) = s.on
+
 """
     FixedJacobi(D)
 

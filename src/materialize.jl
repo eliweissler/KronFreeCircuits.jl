@@ -519,41 +519,10 @@ function _edge_support(V::AbstractMatrix, dims::Vector{Int}, axis::Int, w::Int)
     return [sqrt(sum(abs2, view(X, :, edge, :, j))) for j in axes(V, 2)]
 end
 
-# The array storage a solver's block lives on.
-storage(::Solver) = Array
-storage(s::LOBPCG) = s.on
-storage(s::Lanczos) = s.on
-storage(::ShiftInvert) = Array
-storage(s::ChebyshevFilter) = s.on
-storage(a::Auto) = a.on
-
 # How many of the lowest eigenpairs the node's solver returns.
 # A node cannot compute more pairs than it has states: a child kept by an energy window (`within`) may keep fewer than it
 # computed, so the product dimension is only known here.
 _compute_count(node::Node, dims) = node.compute == 0 ? prod(dims) : min(node.compute, prod(dims))
-
-"""
-    resolve(solver, info) -> Solver
-
-The solver that diagonalizes a node, given its `solver` field and `info = (; isleaf, dims, m)`,
-which holds whether all its children are bases, its product dimensions, and the number of eigenpairs requested.
-Every solver resolves to itself. [`Auto`](@ref) resolves by the node's shape (see its docstring).
-`materialize` resolves each node once, before building its operator, and builds the operator's
-storage and scratch from the resolved solver.
-"""
-resolve(s::Solver, info) = s
-function resolve(a::Auto, info)
-    N = prod(info.dims)
-    N <= a.dense_cutoff && return Dense()
-    # A request for 0 < m pairs that the block solvers cannot serve (they need N ≥ 3m + 5) resolves to Dense; `compute == 0`
-    # (all pairs, m == N) keeps its own error below, so that a large node asking for everything stays explicit.
-    get(info, :compute, info.m) != 0 && N < 3 * info.m + 5 && return Dense()
-    # A single-mode leaf is banded, so its shifted factorization costs milliseconds, and ShiftInvert on the host beats
-    # every device solver measured there. It runs on the host whatever `on` is, and the parent copies its result over.
-    info.isleaf && length(info.dims) == 1 && return ShiftInvert()
-    info.isleaf && return ChebyshevFilter(on=a.on)
-    return LOBPCG(preconditioner=:ritz, seed=:product, on=a.on)
-end
 
 # The resolved solver of `node` over its materialized `children` (bases or `MaterializedNode`s);
 # `materialize` and `operator` both go through here, so they build the same operator.

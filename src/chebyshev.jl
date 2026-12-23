@@ -3,6 +3,154 @@
 # and 1 × nb rows cross to the host, plus the seed going in and the result coming out. This file is the algorithm.
 # Every rule that decides whether its input or output can be trusted is a named call into chebyshev_checks.jl.
 
+# The largest `degree` a ChebyshevFilter accepts.
+const _MAX_DEGREE = 10_000
+
+# The default number of Krylov cycles (the `krylov` option). A second cycle pays when the product seed places the
+# first filter poorly (three-mode Fock leaf, 4 filter steps after one cycle against none after two).
+const _KRYLOV_CYCLES = 2
+
+# ChebyshevFilter, notes for developers. The algorithm is src/chebyshev.jl and its checks src/chebyshev_checks.jl,
+# whose comments give the degree cap, the cut and the seed admixture in full.
+# - Iteration. The unlocked columns of a block of nb = m + extra columns (capped at the dimension) are filtered by the
+#   degree-d Chebyshev polynomial of the first kind on [λ_cut, λ_max] mapped to [−1, 1], then orthonormalized, then
+#   Rayleigh–Ritz. λ_cut is the largest Ritz value θ_nb of the block (initially of the seed), so every block direction
+#   is amplified, the lowest m the most, and the extra columns set the rate. Residuals fall by about cosh(d acosh|x|)
+#   per iteration, x the image of the m-th lowest Ritz value on the interval mapped to [−1, 1].
+# - Locking and stopping. Columns lock in order from the bottom once their Rayleigh–Ritz residual is below tol/2, below
+#   twice the floor 10 eps·‖H‖, or stalled below 100 times the floor (less than halved by a filter that promised a
+#   factor of about 10). Block vectors carry rounding of a few eps along the top of the spectrum, which grows with the
+#   grid, hence the last two rules. The solve stops when the lowest m + g are locked, g = min(extra − 1, 4) guards, and
+#   no unlocked Ritz value lies below the m-th locked energy. Nothing locks before the first filter (unless nb = N),
+#   since a seed spanning an invariant subspace has zero residuals however far it lies from the lowest states. The
+#   lowest m locked pairs are accepted at tol with a fresh residual.
+# - Polishing. Pairs above the threshold get up to three rounds of a short filter with its cut far above the block,
+#   which removes that rounding, then Rayleigh–Ritz. The second and third rounds first repeat the last filter of the
+#   solve on the wanted columns, for what a column locked on a stalled residual still lacks.
+# - Degree. The applied degree is lowered so the filter amplifies the lowest Ritz value at most 1/√eps over λ_cut,
+#   past which the upper columns fall below the resolution of the Gram-based orthogonalization. A weak filter (λ_max
+#   far above λ_cut, as in a large charge basis) allows a high degree. The maxiter error says when the last filter's
+#   d acosh|x| was below 2.
+# - Guards. The top column sets λ_cut and sits at the cut, where the filter does not converge it, so it is no guard,
+#   hence extra ≥ 2. A guard is waived only while the last filter's log-gain at its Ritz value is below 0.1 times the
+#   log-gain at the m-th lowest Ritz value, so a deep ground state cannot waive the guards of the states above it. A
+#   guard near-degenerate with the top column gains about nothing and would never lock, and under a filter weak
+#   everywhere every guard is waited for. When guards are what remains unconverged at maxiter, the error advises
+#   raising extra or maxiter.
+# - Rescaling. Every rescale_every steps the pair (T_{k−1}, T_k) is divided column-wise by the norm of T_k. The
+#   recurrence is linear, so only column scales change.
+# - ortho. SVQB (Stathopoulos and Wu 2002) uses the eigendecomposition of the unit-diagonal Gram matrix, drops
+#   directions below 1e-12 times the largest eigenvalue and refills them with random vectors. CholeskyQR2 (Fukaya et
+#   al. 2014) is cheaper and orthonormal to working precision while the block's condition number stays below about
+#   1/√eps. A pass whose factorization fails, or whose factor has a diagonal ratio above 0.1/√eps, goes to SVQB.
+# - Completeness. A lower state outside the seed span is found only if the filter lifts its admixture of about
+#   1e-2/√N to O(1) before the m wanted and the guard columns lock, so it is missed below an overlap of about
+#   1e-2 G^(−k), G ≈ 1/√eps the capped gain and k the iterations to lock. The defaults were tested against
+#   invariant-seed traps, weak filters, crossing sweeps, degenerate blocks and deep references without a wrong
+#   result, which is evidence, not proof.
+# - Krylov cycles. With `seed=:product`, nb ≥ 32 and an operator at least 4 times the Krylov dimension, up to `krylov`
+#   cycles run before the filter iterations. A cycle takes a start block of 16 to 32 random combinations of the
+#   current Ritz vectors, builds an orthonormal basis of the block Krylov space of p(H) about 1.5 times the unlocked
+#   columns wide, and replaces the unlocked columns by Rayleigh–Ritz with H. It counts as one iteration and locks by
+#   the same rule. Its Krylov space holds at most as many copies of a degenerate level as its start block has
+#   columns, which three checks cover. A cycle with a wanted Ritz value above the one it would replace is rejected,
+#   and filter iterations take over. A converged energy above the product seed's Ritz value of the same index, an
+#   upper bound, restarts with filter iterations alone. A level with as many copies as the start block, or more,
+#   within 10 max(tol, floor) among the lowest m is tested by projecting the start block of a solve without cycles
+#   against the converged columns and filtering it once, and the solve restarts if one of its Ritz values lies below
+#   the m-th energy. A restart continues the iteration count against maxiter. Product states that span an invariant
+#   subspace start with filter iterations and run cycles only after three have not finished. The start blocks come
+#   from a fixed generator. The cycles hold two more blocks of about 1.5 nb columns, released when they end.
+# - Performance. A leaf stored as fused global bands (no dense factor, at most 64 flat-index offsets) applies each
+#   recurrence step C = (2/e)(H B − c B) − A in one pass, one kernel on a device and a host loop of at most 4 threads,
+#   since the step is memory-bound. Other operators apply H and update the recurrence in two passes.
+"""
+    ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
+                    bound=:gershgorin, seed=:product, on=Array, callback=nothing, krylov=2)
+
+Block leaf solver using Chebyshev-filtered subspace iteration (Zhou–Saad ChFSI) on the package operator, on the host
+or a device. Each iteration filters a block of `m + extra` columns with a Chebyshev polynomial that damps the upper
+part of the spectrum, then orthonormalizes it and performs Rayleigh–Ritz. By default a few block Krylov cycles start
+the solve. Results are host arrays. See [Solvers](../manual/solvers.md).
+
+- `tol` is the acceptance threshold on each true residual norm `‖H v − E v‖` of a unit vector, in the Hamiltonian's
+  energy units. When it lies below the roundoff floor `10 eps·‖H‖`, the floor is the threshold instead, as for
+  [`ShiftInvert`](@ref).
+- `degree ∈ 1:10000` is the largest polynomial degree per iteration. Each iteration lowers it as far as the block's
+  conditioning requires, so the default filters as hard as the block allows.
+- `extra ≥ 2` sets the columns beyond `m`. They set the convergence rate and absorb near-degenerate states, and up to
+  four of them are guards that must converge before the iteration stops. A small `extra` can take many more
+  iterations.
+- `maxiter` bounds the iterations. Running out raises an error naming the converged count and the applied degree.
+- `rescale_every` sets how often the recurrence is rescaled against overflow.
+- `ortho` is `:cholqr` (CholeskyQR2, the default) or `:svqb`, each with two passes. A `:cholqr` pass that fails hands
+  its block to SVQB.
+- `bound` is the upper end `λ_max` of the filtered interval. `:gershgorin` uses
+  [`gershgorin_bound`](@ref KronFreeCircuits.gershgorin_bound), a rigorous bound, and a finite number is used as given.
+  A number below the largest eigenvalue is detected and raises an error naming the bound.
+- `seed=:product` starts from [`product_seed`](@ref KronFreeCircuits.product_seed), the lowest product states of the
+  separable part, plus a fixed random admixture of relative size `1e-2` per column, and `:random` starts from a random
+  block. An operator with an axis above 2000 states has no product seed and starts from a random block.
+- `on` is the array storage the block lives on (`Array`, or a device array type).
+- `callback` is `nothing` or a function called once per iteration, after locking, with the named tuple
+  `(; iteration, λ, residuals, n_locked, λ_cut, λ_max, degree)` of host copies. `λ_cut` and `degree` are those of the
+  last filter, or `NaN` and `0` before the first, and the residuals at iteration 0 are `Inf` when a Krylov cycle comes
+  first. Its return value is ignored.
+- `krylov` is the largest number of block Krylov cycles that start a solve from the `:product` seed, each counted as
+  one iteration. `krylov=0` runs the filter iterations alone. A node with `solver=Auto()` uses the default, so give a
+  leaf `solver=ChebyshevFilter(krylov=0)` to turn them off there. A small block or operator, and `seed=:random`, run
+  no cycles. A solve that starts again after a failed check keeps counting its iterations against `maxiter`.
+
+The random parts come from a fixed generator, so a default solve is repeatable and leaves the global one alone.
+
+!!! warning
+    There is no completeness certificate. A lower state outside the seed's span is found only through the random
+    admixture and the guard columns, and a solve can miss it with passing residuals. This is likelier with a weak
+    filter (a low `degree`, or a spectral bound far above the block), a loose `tol` or a small `extra`. Keep
+    `tol ≤ 1e-6` and the default or a larger `extra`, and use `ShiftInvert()` (certified) or `Dense()` when
+    completeness matters.
+
+# References
+
+- Y. Zhou, Y. Saad, M. L. Tiago and J. R. Chelikowsky, "Self-consistent-field calculations using
+  Chebyshev-filtered subspace iteration", J. Comput. Phys. 219, 172–184 (2006),
+  [doi:10.1016/j.jcp.2006.03.017](https://doi.org/10.1016/j.jcp.2006.03.017). The filtered subspace iteration.
+- Y. Zhou and Y. Saad, "A Chebyshev–Davidson algorithm for large symmetric eigenproblems", SIAM J. Matrix
+  Anal. Appl. 29, 954–971 (2007), [doi:10.1137/050630404](https://doi.org/10.1137/050630404). The scaled
+  three-term recurrence on the interval mapped to `[−1, 1]`.
+- A. Stathopoulos and K. Wu, "A block orthogonalization procedure with constant synchronization
+  requirements", SIAM J. Sci. Comput. 23, 2165–2182 (2002),
+  [doi:10.1137/S1064827500370883](https://doi.org/10.1137/S1064827500370883). SVQB and Cholesky-QR.
+- T. Fukaya, Y. Nakatsukasa, Y. Yanagisawa and Y. Yamamoto, "CholeskyQR2: a simple and communication-avoiding
+  algorithm for computing a tall-skinny QR factorization on a large-scale parallel system", ScalA 2014, 31–38,
+  [doi:10.1109/ScalA.2014.11](https://doi.org/10.1109/ScalA.2014.11). Two Cholesky-QR passes.
+- J. Winkelmann, P. Springer and E. Di Napoli, "ChASE: Chebyshev accelerated subspace iteration eigensolver
+  for sequences of Hermitian eigenvalue problems", ACM Trans. Math. Softw. 45(2), 21 (2019),
+  [doi:10.1145/3313828](https://doi.org/10.1145/3313828). A related ChFSI implementation with locking.
+"""
+struct ChebyshevFilter <: Solver
+    tol::Float64
+    degree::Int
+    extra::Int
+    maxiter::Int
+    rescale_every::Int
+    ortho::Symbol
+    bound::Union{Symbol,Float64}
+    seed::Symbol
+    on::Any
+    callback::Any
+    krylov::Int
+    function ChebyshevFilter(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
+                             ortho::Symbol, bound::Union{Symbol,Real}, seed::Symbol, on, callback, krylov::Integer=_KRYLOV_CYCLES)
+        _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, krylov)   # chebyshev_checks.jl
+        return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback, krylov)
+    end
+end
+ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
+                seed=:product, on=Array, callback=nothing, krylov=_KRYLOV_CYCLES) =
+    ChebyshevFilter(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback, krylov)
+storage(s::ChebyshevFilter) = s.on
+
 # Relative eigenvalue cutoff of the unit-diagonal Gram matrix in SVQB.
 const _SVQB_CUTOFF = 1e-12
 
