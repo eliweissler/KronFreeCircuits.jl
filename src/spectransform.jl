@@ -65,7 +65,7 @@ function substitute(spec::Spec, values::NamedTuple)
                 sub.(spec.flux_linear), sub.(spec.n_g), keep(cosines), keep(charge_cosines), sub(spec.constant))
 end
 
-# Promoting a mode of a `Spec` to a parameter (design Section 4.1).
+# Promoting a mode of a `Spec` to a parameter.
 
 """
     PromotedSpec

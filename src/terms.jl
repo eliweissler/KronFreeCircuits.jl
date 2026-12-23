@@ -110,7 +110,7 @@ the diagonal terms `4 E_C[i,i] n_i²` (`n2port()`), the cross terms `4 (E_C[i,j]
 constant of [`constant_term`](@ref), so the offset charge enters only through the linear and constant
 pieces.
 A compact mode on a [`PeriodicGrid`](@ref) is expanded exactly like one in the charge basis (the
-periodic gauge, design 2026-10-30). A literal `n_g = "0"` drops its linear term.
+periodic gauge). A literal `n_g = "0"` drops its linear term.
 """
 function circuit_terms(spec::Spec)
     N = length(spec.modes)

@@ -233,17 +233,13 @@ struct _OperatorTerm{T<:Number}
     factors::Vector{Tuple{Int,LocalOp,Any}}
 end
 
-# KronFreeOperator, notes for developers. Terms whose factors are all DiagonalOp are fused with `constant` into one
-# state-shaped vector H.diag, applied by a single broadcast, and kept in H.diagterms (the constant as a zero-factor
-# term) for introspection. The application reads only H.diag. The other terms are records in H.terms holding, per
-# factor, (axis, op, data) with data the array the application reads. Every array H owns (diag, factor data, scratch)
-# is stored on `on` at construction (adapt(on, …), the scratch allocated like the adapted diag). DenseOp factors are
-# applied as ITensor contractions over H.inds (one index per axis) and H.blockinds (one block-axis index per width,
-# cached on first use), and the other factors keep their kernels and broadcasts. The two work buffers reuse their
-# active prefix and grow only when a block exceeds the capacity. An operator with no DenseOp factor and at most 64
-# distinct offsets in the flat index (a leaf, typically) is also stored as those global bands, prod(dims) × nbands
-# entries built from the terms at construction, and mul! applies them in one kernel. None of the derived quantities
-# is assembled at construction.
+# How a KronFreeOperator is stored. Terms whose factors are all DiagonalOp are fused with `constant` into one
+# state-shaped vector H.diag, which is all the application reads of them. H.diagterms keeps the terms themselves (the
+# constant as a term with no factors) for the adjoint, the per-axis eigenbases and the extensions. Every other term is
+# in H.terms, with the array the application reads beside each factor. DenseOp factors are applied as ITensor
+# contractions over H.inds (one index per axis) and H.blockinds (one block index per width), the other factors by
+# kernels and broadcasts. An operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf,
+# typically) is also stored as those bands, and mul! then applies them in one kernel.
 """
     KronFreeOperator(dims, terms; constant=0.0, block_capacity=1, on=Array, hermitian=true)
 
@@ -272,7 +268,7 @@ mutable struct KronFreeOperator{V<:AbstractVector,B<:AbstractArray}
     on::Any
     inds::Vector{ITensors.Index}               # one distinct index per axis, even for equal sizes
     blockinds::Dict{Int,ITensors.Index}        # block-axis index per block width, made on demand
-    diagterms::Vector{AxisTerm}                # the terms fused into `diag` (the constant as a zero-factor term); introspection only
+    diagterms::Vector{AxisTerm}                # the terms fused into `diag` (the constant as a term with no factors)
     hermitian::Bool                            # what `ishermitian` reports (stored, not checked)
     bands::Any                                 # `nothing`, or the whole operator as global bands (see `_fused_bands`)
     # Derived quantities, computed on first request and memoized (host data, valid for every storage);

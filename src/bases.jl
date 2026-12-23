@@ -41,8 +41,6 @@ struct PhaseGrid <: Basis
 end
 PhaseGrid(a::Real, b::Real, N::Integer; order::Integer=8) = PhaseGrid(a, b, N, order)
 
-# PeriodicGrid, the sweet-spot doublets. At n_g = ½ the pairs (k, 1 − k) of the free rotor are degenerate only to
-# O(Δ^order). At order 8 they split by 1.1e-8 at N = 32, 4.4e-11 at N = 64 and only by round-off at N = 128.
 """
     PeriodicGrid(N; order=8, sectors=1)
 
@@ -66,7 +64,8 @@ The basis serves these ports.
 Plane waves `e^{ikφ}` with integer `k` are exact eigenvectors of both stencils, with symbols
 `σ₁(k) = Σ_j w¹_j sin(jkΔ)/Δ ≈ k` and `σ₂(k) = -Σ_j w²_j cos(jkΔ)/Δ² ≈ k²`, so the free rotor's
 discrete spectrum is `4 E_C (σ₂(k) - 2 n_g σ₁(k) + n_g²)`. At `n_g = ½` the pairs `(k, 1 - k)` are
-degenerate only to `O(Δ^order)`.
+degenerate only to `O(Δ^order)`. At order 8 they split by `1.1e-8` at `N = 32`, `4.4e-11` at `N = 64` and only by
+round-off at `N = 128`.
 
 In this gauge a gate drive `n_g(t) = n_g + n_g^{AC}(t)` adds `-4 Σ_j (E_C[i,j] + E_C[j,i]) n_g,j^{AC}(t) n̂_i`
 on each mode `i`, up to a c-number. For a single mode that is `-8 E_C n_g^{AC}(t) n̂`, so the kept-basis
@@ -290,32 +289,20 @@ end
 """
     displacement(N, α) -> Matrix{ComplexF64}
 
-Closed-form matrix elements of `D(α) = exp(α a† - α* a)` on the first `N` Fock levels
-(exact elements of the infinite operator, not the exponential of a truncated generator, so the block is not unitary).
+Matrix elements of `D(α) = exp(α a† - α* a)` on the first `N` Fock levels. They are exact elements of the infinite
+operator, not the exponential of a truncated generator, so the block is not unitary.
 
-For `n = m + a ≥ m` the element is `⟨n|D(α)|m⟩ = √(m!/n!) e^{-|α|²/2} α^a L_m^{(a)}(|α|²)`, and `⟨m|D(α)|n⟩ = conj(⟨n|D(-α)|m⟩)`,
-so `D(-α) = D(α)'`. The factors leave the `Float64` range long before the element does (for `|α| ≳ 37.7` the Laguerre
-polynomial overflows and `e^{-|α|²/2}` underflows, and the polynomial also overflows for `N ≳ 1030` at any `α`), so the
-polynomial is taken from GSL's Tricomi function with an extended exponent,
-`L_m^{(a)}(x) = (-1)^m U(-m, a + 1, x) / m!` with `U = val · 10^e10` (`gsl_sf_hyperg_U_int_e10_e`), and the magnitude
-`√(m!/(m+a)!) |α|^a e^{-|α|²/2} L_m^{(a)}(|α|²)` is formed as
-`(-1)^m sign(val) · exp(a log|α| - |α|²/2 - (log m! + log (m+a)!)/2 + e10 log 10 + log|val|)`.
-The logarithms are summed before the exponential, so nothing overflows, and an element below the `Float64` range comes
-out as zero. The sum of logarithms limits the relative accuracy of an element to about `eps` times its largest term
-(`1e-13` at `N = 400`, `1e-12` at `N = 1100`), and the cost is `O(N³)`.
-A `|α| ≥ 2^20` that is a finite `Float64` gives the zero matrix (every element is below the range for any `N` that fits in
-memory).
+For `n = m + a ≥ m` the element is `⟨n|D(α)|m⟩ = √(m!/n!) e^{-|α|²/2} α^a L_m^{(a)}(|α|²)`, and
+`⟨m|D(α)|n⟩ = conj(⟨n|D(-α)|m⟩)`.
+The factors leave the `Float64` range long before the element does (for `|α| ≳ 37.7`, or `N ≳ 1030` at any `α`). The
+Laguerre polynomial is therefore taken from GSL's Tricomi function with an extended exponent,
+`L_m^{(a)}(x) = (-1)^m U(-m, a + 1, x) / m!`, and the logarithms of all factors are summed before one exponential.
+The relative accuracy is about `1e-13` at `N = 400` and `1e-12` at `N = 1100`, and the cost is `O(N³)`.
 
-The evaluation is in `Float64`. An `α` of another type is converted first, a real one to `Float64` and any other to
-`ComplexF64`, so that `displacement(N, α)` is the matrix of the converted argument for every numeric type (an integer, a
-rational, an irrational constant, single or extended precision) and a real or an imaginary `α` keeps its exact phases.
-
-An `α` whose modulus is not a finite `Float64` gives the matrix with every element `NaN + NaN im`, the same one whether
-`α` is not finite as given (`Inf`, `NaN`, `complex(Inf, 1.0)`), has finite parts whose modulus overflows
-(`complex(1.7e308, 1.7e308)`) or leaves the `Float64` range when it is converted (`big"1e400"`), while a representable
-`|α| ≥ 2^20`, however large (`1e300`, `complex(1e300, 1e300)`, `big"1e300"`), gives the zero matrix, which is the
-correctly rounded result. An unrepresentable argument of the Fock operators that call this (`e^{ikφ̂}`, `e^{2πik n̂}`) is
-a unit error or a diverged optimization, and a zero matrix would silently delete the term where `NaN` fails loudly.
+`α` is converted to `Float64` or `ComplexF64` first, and a real or an imaginary `α` keeps its exact phases.
+A finite `|α| ≥ 2^20` gives the zero matrix, which is the correctly rounded result. An `α` whose modulus is not a finite
+`Float64` gives a matrix of `NaN`. Such an argument is a unit error or a diverged optimization, and a zero matrix would
+silently delete the term.
 """
 displacement(N::Int, α::Number) = displacement(N, α isa Real ? Float64(α) : ComplexF64(α))   # out of the Float64 range: ±Inf, so NaN
 
