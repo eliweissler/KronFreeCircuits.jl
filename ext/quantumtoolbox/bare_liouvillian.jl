@@ -35,6 +35,23 @@ mutable struct BareLiouvillian{V,C,M,RM,H<:KronFreeOperator,O<:Tuple,F<:Tuple,CO
     t::Float64           # the time of the last update
 end
 
+# The object with its buffers, of the sizes that the operators `applied` by the kernels below and the collapse operators
+# need. Those are all of them, except with kernels=:fast, where most have a program of their own.
+function BareLiouvillian(Ω, interaction::Bool, H0, ops::Tuple, fs::Tuple, cops::Tuple; applied=(H0, ops...))
+    N = length(Ω)
+    isrealop(O) = eltype(O) <: Real
+    whole = [C.O for C in cops if C isa Union{OperatorCollapse,GeneralCollapse}]
+    cr = any(isrealop, whole)
+    cc = !all(isrealop, whole) || any(C -> C isa LocalCollapse, cops)            # the tables need no buffer
+    pack = cr || any(isrealop, applied)
+    cplx = cc || !all(isrealop, applied)
+    square(used) = similar(Ω, ComplexF64, used ? N : 0, used ? N : 0)
+    packed(used) = similar(Ω, Float64, used ? N : 0, used ? 2N : 0)
+    return BareLiouvillian(Ω, interaction, H0, ops, fs, cops, pack, fill!(similar(Ω, ComplexF64), 1), square(true),
+                           square(true), square(cplx), packed(pack), packed(pack), square(cc), packed(cr),
+                           zeros(length(fs)), 0.0)
+end
+
 function _update!(L::BareLiouvillian, p, t)
     L.t = t
     _coefficients!(L.c, L.fs, p, t)
@@ -396,22 +413,9 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
         cops = (cops..., TableCollapse(map(x -> adapt(on, x), _flat_tables(D, R, dims))...))
     end
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
-    Ωd = adapt(on, Ω)
-    isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
-    realop(C) = isop(C) && eltype(C.O) <: Real
-    cr = any(realop, cops)                          # a real KronFreeOperator collapse operator
-    cc = any(C -> C isa LocalCollapse || (isop(C) && !realop(C)), cops)     # a complex or local one (tables need none)
-    all_ops = (H, ops...)
-    pack = cr || any(O -> eltype(O) <: Real, all_ops)
-    cplx = cc || any(O -> !(eltype(O) <: Real), all_ops)
-    ρr = similar(Ωd, ComplexF64, N, N)
-    xr = similar(Ωd, Float64, pack ? N : 0, pack ? 2N : 0)
-    A = BareLiouvillian(Ωd, frame === :interaction, H, ops, _real_drives(drives), cops, pack,
-                        fill!(similar(Ωd, ComplexF64), 1), ρr, similar(ρr), similar(ρr, cplx ? N : 0, cplx ? N : 0),
-                        xr, similar(xr), similar(ρr, cc ? N : 0, cc ? N : 0), similar(xr, cr ? N : 0, cr ? 2N : 0),
-                        zeros(length(drives)), 0.0)
-    B = kernels === :fast ? _bare_fast(A, D, R, dims, on) : A
-    F = _scimlop(B, N^2, false; hermitian=false, constant=false)
+    parts = (adapt(on, Ω), frame === :interaction, H, ops, _real_drives(drives), cops)
+    L = kernels === :fast ? _bare_fast(parts..., D, R, dims, on) : BareLiouvillian(parts...)
+    F = _scimlop(L, N^2, false; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end
 

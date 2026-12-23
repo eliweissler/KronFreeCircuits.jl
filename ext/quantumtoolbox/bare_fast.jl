@@ -311,13 +311,13 @@ function _drive_rides(p::_Plan, H0::KronFreeOperator, ops, drv)
     return rides, drv
 end
 
-# The fast object over the reference `A` on a node of axis sizes `dims`, stored as `on`. D and R hold the damping and the
-# rates of the tables per axis (`_axis_tables`), and the local collapse operators add theirs. A table that came out
-# exactly zero is left out.
-function _bare_fast(A::BareLiouvillian, D, R, dims::Vector{Int}, on)
-    locals = [C for C in A.cops if C isa LocalCollapse]
-    rest = Tuple(C for C in A.cops if !(C isa LocalCollapse))
-    na = length(dims); N = length(A.Ω)
+# The fast object from the parts of a `BareLiouvillian`, on a node of axis sizes `dims`, stored as `on`. D and R hold the
+# damping and the rates of the tables per axis (`_axis_tables`), and the local collapse operators add theirs. A table
+# that came out exactly zero is left out.
+function _bare_fast(Ω, interaction::Bool, H0, ops, fs, cops, D, R, dims::Vector{Int}, on)
+    locals = [C for C in cops if C isa LocalCollapse]
+    rest = Tuple(C for C in cops if !(C isa LocalCollapse))
+    na = length(dims); N = length(Ω)
     Ks = Vector{Union{Nothing,Matrix{ComplexF64}}}(nothing, na)
     Da(a) = (D[a] === nothing && (D[a] = zeros(ComplexF64, dims[a], dims[a])); D[a])
     Ra(a) = (R[a] === nothing && (R[a] = zeros(dims[a], dims[a])); R[a])
@@ -351,21 +351,21 @@ function _bare_fast(A::BareLiouvillian, D, R, dims::Vector{Int}, on)
     end
     replace!(X -> X !== nothing && iszero(X) ? nothing : X, D)     # an axis whose table is exactly zero has none
     replace!(X -> X !== nothing && iszero(X) ? nothing : X, R)
-    p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(A.ρr))
+    p = _Plan(on, dims, N, KronFreeCircuits._bare_fibers(Ω))
     # the commutator
-    for (k, O) in enumerate(A.ops)
+    for (k, O) in enumerate(ops)
         _has_program(O, true) && _check_finite(O, "the port of drive $k")
     end
-    _has_program(A.H0, false) && _check_finite(A.H0, "H₀")
-    drv = [first(_operator_program(p, O, true)) for O in A.ops]
+    _has_program(H0, false) && _check_finite(H0, "H₀")
+    drv = [first(_operator_program(p, O, true)) for O in ops]
     rides = Dict{Int,Any}()                                # the drives that ride on a term of H0
-    _has_program(A.H0, false) && ((rides, drv) = _drive_rides(p, A.H0, A.ops, drv))
-    H0prog, h0d = _operator_program(p, A.H0, false, rides)
+    _has_program(H0, false) && ((rides, drv) = _drive_rides(p, H0, ops, drv))
+    H0prog, h0d = _operator_program(p, H0, false, rides)
     H0prog === nothing || any(s -> s.dst == _Z, H0prog) ||
         error("internal error of kernels=:fast, the program of H₀ has no step into Z")
     r = zeros(N); hasr = false
     h0d === nothing || (r .+= h0d; hasr = true)
-    A.interaction && (r .-= Array(A.Ω); hasr = true)
+    interaction && (r .-= Array(Ω); hasr = true)
     # the noise
     noise = []
     for (a, M) in dense
@@ -377,31 +377,18 @@ function _bare_fast(A::BareLiouvillian, D, R, dims::Vector{Int}, on)
     allsteps = [something(H0prog, []); (something(s, []) for s in drv)...; noise]
     S = isempty(allsteps) ? typeof(_adj(p, _S1, _S2)) : typeof(first(allsteps))
     named(k) = any(s -> s.src == k || s.dst == k, allsteps)
-    S1 = similar(A.ρr, named(_S1) ? N : 0, named(_S1) ? N : 0)
-    S2 = similar(A.ρr, named(_S2) ? N : 0, named(_S2) ? N : 0)
-    # the reference's scratch for what stays with it
-    isop(C) = C isa Union{OperatorCollapse,GeneralCollapse}
-    fallback = KronFreeOperator[O for (O, prog) in ((A.H0, H0prog), zip(A.ops, drv)...) if prog === nothing]
-    cr = any(C -> isop(C) && eltype(C.O) <: Real, rest)
-    cc = any(C -> isop(C) && !(eltype(C.O) <: Real), rest)
-    pack = cr || any(O -> eltype(O) <: Real, fallback)
-    cplx = cc || any(O -> !(eltype(O) <: Real), fallback)
-    yc = cplx ? A.yc : similar(A.ρr, 0, 0)
-    cx = cc ? A.cx : similar(A.ρr, 0, 0)
-    xr = pack ? A.xr : similar(A.xr, 0, 0)
-    # an operator with a program is never applied through the core again, so it keeps scratch for one column only (a
-    # KronFreeOperator in c_ops that shared its scratch holds its own reference to it)
+    scratch(k) = similar(Ω, ComplexF64, named(k) ? N : 0, named(k) ? N : 0)
+    # An operator with a program is never applied through the core again, so it keeps scratch for one column only (a
+    # KronFreeOperator in c_ops that shared its scratch holds its own reference to it).
+    fallback = [O for (O, prog) in ((H0, H0prog), zip(ops, drv)...) if prog === nothing]
     thin(O, prog) = prog === nothing ? O : KronFreeCircuits.with_block_capacity(O, 1)
-    H0 = thin(A.H0, H0prog)
-    ops = Tuple(thin(O, prog) for (O, prog) in zip(A.ops, drv))
-    ref = BareLiouvillian(A.Ω, A.interaction, H0, ops, A.fs, rest, pack, A.ph, A.ρr, A.Z, yc, xr,
-                          pack ? A.yr : similar(A.yr, 0, 0), cx, cr ? A.cxr : similar(A.cxr, 0, 0), A.c, A.t)
+    ref = BareLiouvillian(Ω, interaction, thin(H0, H0prog), map(thin, ops, Tuple(drv)), fs, rest; applied=fallback)
     flat = _flat_tables(D, R, dims)                        # the arguments of the out kernels, na = 0 without any table
     rates = NTuple{3,Int}[(flat.roff[a], dims[a], flat.st[a]) for a in 1:na if flat.roff[a] > 0]
     tab = (; map(x -> adapt(on, x), flat)..., na=any(!isnothing, D) || any(!isnothing, R) ? na : 0, rates)
     return BareFast(ref, H0prog === nothing ? nothing : Vector{S}(H0prog),
                     Union{Nothing,Vector{S}}[s === nothing ? nothing : Vector{S}(s) for s in drv], Vector{S}(noise),
-                    S1, S2, adapt(on, hasr ? r : zeros(0)), tab, length(dense), count(!isnothing, Ks))
+                    scratch(_S1), scratch(_S2), adapt(on, hasr ? r : zeros(0)), tab, length(dense), count(!isnothing, Ks))
 end
 
 # The damping of diag(m) on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) = −½ |m_i − m_j|² + i Im((m_i − m_j) m̄_j), in the
