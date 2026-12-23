@@ -20,10 +20,6 @@ end
     end
 end
 
-# The host backend runs kernels on tasks, so it must wait before BLAS reads the result. Device kernels and cuBLAS share
-# one stream and stay ordered, so a device sync would only stall the host (as `_density_sync`).
-_collapse_sync(backend) = backend isa KernelAbstractions.CPU && KernelAbstractions.synchronize(backend)
-
 mutable struct DressedCollapse{T<:DressedLiouvillian,V,M}
     tables::T            # the drives and the rate tables, today's operator
     Ω::V                 # rad/ns
@@ -46,7 +42,6 @@ function _apply!(C::DressedCollapse, w, v, α, β)
     ρ = reshape(v, n, n); W = reshape(w, n, n)
     backend = get_backend(C.ρr)
     _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n))
-    _collapse_sync(backend)
     _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, as before
     mul!(C.Mb, C.K, C.ρr, -0.5, false)
     for L in C.Ls
@@ -54,7 +49,6 @@ function _apply!(C::DressedCollapse, w, v, α, β)
         mul!(C.Mb, C.A, L', 0.5, true)
     end
     _collapse_out_kernel!(backend)(W, C.Mb, C.Ω, Float64(t), C.interaction, ComplexF64(α); ndrange=(n, n))
-    _collapse_sync(backend)
     return w
 end
 

@@ -1,5 +1,5 @@
 using KronFreeCircuits: Basis, ChargeBasis, PhaseGrid, FockBasis, localop, fd_weights, coordinates,
-                        positive_mask, edge_support, displacement, modetype, dimension, dense,
+                        positive_mask, _edge_support, displacement, _check_bases, dimension, dense,
                         nport, n2port, phiport, phi2port, expiphi, exp2pin
 
 @testset "Bases" begin
@@ -23,7 +23,7 @@ using KronFreeCircuits: Basis, ChargeBasis, PhaseGrid, FockBasis, localop, fd_we
     D = displacement(40, 0.3im); @test (D * D')[1:20, 1:20] ≈ I(20) atol=1e-10
     @test D[1:10, 1:10] ≈ exp(0.3im*(a + a'))[1:10, 1:10] atol=1e-8
     @test positive_mask(g) == (φ .>= 0) && all(positive_mask(f))
-    @test edge_support(g, reshape(ψ, :, 1), 4)[1] < 1e-15
+    @test _edge_support(reshape(ψ, :, 1), [g.N], 1, 4)[1] < 1e-15
 end
 
 @testset "Bases: grid exp2pin direction" begin
@@ -41,7 +41,7 @@ end
 @testset "Bases: metadata and remaining ports" begin
     c = ChargeBasis(3); g = PhaseGrid(-1.0, 1.0, 11; order=4); f = FockBasis(6; phi_zpf=0.5)
     @test (dimension(c), dimension(g), dimension(f)) == (7, 11, 6)
-    @test (modetype(c), modetype(g), modetype(f)) == (:c, :e, :h)
+    @test all(_check_bases(Node([:m => b]), Dict(:m => t)) === nothing for (b, t) in ((c, :c), (g, :e), (f, :h)))
     @test coordinates(c) == collect(-3.0:3.0) && coordinates(f) == collect(0.0:5.0)
     @test positive_mask(c) == [false, false, false, true, true, true, true]
     @test fd_weights(8, 1) ≈ [1/280, -4/105, 1/5, -4/5, 0, 4/5, -1/5, 4/105, -1/280]
@@ -70,9 +70,9 @@ end
     α = 0.4 - 0.25im; Dp = displacement(60, α); Dm = displacement(60, -α)
     @test (Dp * Dm)[1:20, 1:20] ≈ I(20) atol=1e-10
     @test Dp[1:15, 1:15] ≈ exp(α * a' - conj(α) * a)[1:15, 1:15] atol=1e-8
-    # edge_support: per-column norm over the first and last w points
+    # _edge_support: per-column norm over the first and last w points
     V = zeros(11, 2); V[1, 1] = 3; V[11, 1] = 4; V[6, 2] = 1
-    @test edge_support(g, V, 2) ≈ [5.0, 0.0]
+    @test _edge_support(V, [g.N], 1, 2) ≈ [5.0, 0.0]
 end
 
 @testset "PeriodicGrid: cyclic stencils of -i∂ and -∂²; plane-wave symbols; sectors" begin
@@ -114,7 +114,7 @@ end
     @test_throws ArgumentError check_sectors(PeriodicGrid(15), [2], :phi)
     @test check_sectors(PeriodicGrid(16; sectors=4), [2, 4], :phi) === nothing
     @test_throws ArgumentError PeriodicGrid(15; sectors=2)
-    @test KronFreeCircuits.modetype(PeriodicGrid(16)) === :c && KronFreeCircuits.spacing(PeriodicGrid(16)) ≈ 2π / 16
+    @test KronFreeCircuits.spacing(PeriodicGrid(16)) ≈ 2π / 16
 end
 
 @testset "suggest_bases" begin

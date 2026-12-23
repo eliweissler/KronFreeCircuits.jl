@@ -55,32 +55,12 @@ function _contract_rows(X::AbstractArray, rows)
     return Y
 end
 
-"""
-    branch_peak_phase(C::AbstractArray{<:Number}, amps::AbstractVector{<:AbstractMatrix}; mask=nothing)
-        -> (comp::Int, α::ComplexF64)
-
-The branch phase rule of `:positive_sector`.
-`C` is a kept vector of a branch node reshaped to the node's `dims`.
-`amps[a]` is a matrix, one per axis. For a node child it is its `peak_amplitudes` matrix (`amps[a][p, i]`
-is the full-space amplitude of the child's kept state `i` at the peak point of its kept state `p`),
-for a basis child the identity (its peak point is the basis index itself).
-The function selects row `a*` of `amps[a]` for the dominant component itself.
-Returns `comp`, the linear index of the dominant component `(a*, b*, …) = argmax |C|` (over `mask`),
-and `α`, the exact full-space amplitude of the state at the joint peak of that component,
-`α = Σ C[a, b, …] amps[1][a*, a] amps[2][b*, b] ⋯`.
-`mask` (`prod(size(C))` booleans, axis 1 fastest, or `nothing` for none) restricts the argmax as
-the leaf rule does, falling back to the global argmax when `C` has no weight on `mask`.
-A sign or phase change of a child state rescales its coefficients and its amplitudes inversely,
-so `α` does not depend on the children's phase conventions.
-"""
-function branch_peak_phase(C::AbstractArray{<:Number}, amps::AbstractVector{<:AbstractMatrix}; mask=nothing)
-    length(amps) == ndims(C) ||
-        throw(ArgumentError("branch_peak_phase: $(length(amps)) amplitude matrices for a $(ndims(C))-axis tensor"))
-    comp = mask === nothing ? argmax(abs.(vec(C))) : _sector_peak(vec(C), findall(vec(mask)))[1]
-    return comp, _joint_peak_amplitude(C, amps, comp)
-end
-
-# The exact full-space amplitude of `C` at the joint peak of its component `comp`.
+# The exact full-space amplitude at the joint peak of component `comp = (a*, b*, …)` of `C`, a kept vector of a branch
+# node reshaped to the node's `dims`, that is Σ C[a, b, …] amps[1][a*, a] amps[2][b*, b] ⋯. For a node child
+# `amps[k][p, i]` is the amplitude of its kept state `i` at the peak point of its kept state `p`, and for a basis child
+# `amps[k]` is the identity. The branch rule of `:positive_sector` makes this amplitude real and positive for the
+# dominant component (`_sector_peak`). A phase change of a child state cancels between `C` and `amps`, so the rule does
+# not depend on the phase conventions of the children.
 function _joint_peak_amplitude(C::AbstractArray{<:Number}, amps::AbstractVector{<:AbstractMatrix}, comp::Int)
     ci = CartesianIndices(C)[comp]
     return ComplexF64(_contract_rows(C, [view(amps[a], ci[a], :) for a in 1:ndims(C)])[1])

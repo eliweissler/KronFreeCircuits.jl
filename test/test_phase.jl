@@ -1,5 +1,3 @@
-using KronFreeCircuits: branch_peak_phase
-
 @testset "branch_peak_phase" begin
     # two children with 3 and 2 kept states; synthetic peak-amplitude matrices and a coefficient tensor
     A1 = ComplexF64[0.9 0.1 0.2; 0.3 0.8 0.1; 0.2 0.2 0.7]; A2 = ComplexF64[0.95 0.2; 0.1 0.9]

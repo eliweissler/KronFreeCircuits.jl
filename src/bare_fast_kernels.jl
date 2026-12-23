@@ -54,10 +54,9 @@ _bare_fibers(A) = !(get_backend(A) isa KernelAbstractions.CPU)
 # (`mul!` leaves BLAS for it unless both coefficients are real).
 function _bare_mode!(Y::AbstractMatrix, X::AbstractMatrix, G::AbstractMatrix, P::Int, n::Int, Q::Int, α, β, τ=zero(ComplexF64))
     if _bare_fibers(Y)
-        backend = get_backend(Y)
-        _bare_fiber_kernel!(backend)(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β), iszero(τ) ? nothing : ComplexF64(τ), Val(n);
-                                     ndrange=(P, n, Q), workgroupsize=_bare_fiber_groups(P, n, Q))
-        _density_sync(backend)
+        _bare_fiber_kernel!(get_backend(Y))(reshape(Y, P, n, Q), reshape(X, P, n, Q), G, ComplexF64(α), ComplexF64(β),
+                                            iszero(τ) ? nothing : ComplexF64(τ), Val(n);
+                                            ndrange=(P, n, Q), workgroupsize=_bare_fiber_groups(P, n, Q))
     elseif !iszero(τ)
         throw(ArgumentError("a share τ X is for the fiber kernel only"))
     elseif P == 1
@@ -85,9 +84,7 @@ _bare_left!(Y::AbstractMatrix, X::AbstractMatrix, Gt::AbstractMatrix, n::Int, Q:
 end
 
 function _bare_dagger!(Y, X)
-    backend = get_backend(Y)
-    _bare_dagger_kernel!(backend)(Y, X; ndrange=size(Y))
-    _density_sync(backend)
+    _bare_dagger_kernel!(get_backend(Y))(Y, X; ndrange=size(Y))
     return Y
 end
 
@@ -164,10 +161,8 @@ function _bare_fast_out!(W, Z, ρr, ph, r, tab, hasz::Bool, hasr::Bool, interact
     (; idx, dims, doff, dtab, rtab, na, rates) = tab
     _bare_fast_out_kernel!(backend)(W, Z, ρr, ph, r, idx, dims, doff, dtab, na, hasz, hasr, interaction,
                                     ComplexF64(α), ComplexF64(β); ndrange=(N, N))
-    _density_sync(backend)
     for (ro, n, sa) in rates
         _bare_fast_rates_kernel!(backend)(W, ρr, ph, rtab, ro, n, sa, interaction, ComplexF64(α); ndrange=(N, N ÷ n))
-        _density_sync(backend)
     end
     return W
 end

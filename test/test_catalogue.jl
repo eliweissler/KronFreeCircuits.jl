@@ -5,7 +5,7 @@
 
 using Random
 using KronFreeCircuits: Node, Dense, LOBPCG, lowest, materialize, energies, port, eigenvectors, materialized,
-                        circuit_terms, constant_term, modes, localop, dense, branch_peak_phase, fix_phases!,
+                        circuit_terms, constant_term, modes, localop, dense, fix_phases!,
                         GivenSystem, Term, Factor, Coefficient, Port, positive_mask, SelectionRule, SelectionContext,
                         nport, n2port, phiport, phi2port, expiphi, ChargeBasis, PhaseGrid, FockBasis, load_spec
 
