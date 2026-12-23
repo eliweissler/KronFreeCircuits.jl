@@ -309,33 +309,9 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function drive_hamiltonian end
 
-# Notes on drive_liouvillian for developers. The kernels and their costs are described where they live, in
+# The kernels of drive_liouvillian and their costs are described where they live, in
 # ext/quantumtoolbox/bare_liouvillian.jl (bare, `kernels=:reference`), ext/quantumtoolbox/bare_fast.jl (bare,
-# `kernels=:fast`) and ext/quantumtoolbox/dressed_collapse.jl (dressed `c_ops`). In short
-# - Dressed basis. Two products of n×n matrices per general collapse operator, plus one for the whole set. With tables
-#   alone, one product per drive and O(n²) besides.
-# - Bare basis. The commutator is one block apply of the node's operator on the N columns of ρ and one per drive port,
-#   plus O(N²). A local operator costs three products along its axis with `:reference`. With `:fast` a diagonal or
-#   single-entry one becomes table data and any other costs two, with the M†M of each axis summed once at build. An
-#   operator O costs two block applies when it is Hermitian to double-precision rounding and three otherwise, one of
-#   them with its adjoint. All tables together cost one pass over ρ per call and no buffer of the size of ρ.
-# - `:fast` forms 2π times each coefficient, and the shares of drives that ride on a term of H0 are summed before they
-#   meet the density, so these must stay finite where `:reference` can stay finite for a small enough density.
-# - `:fast` drops the imaginary parts of an operator as given (a port, a term factor, a drive operator or a local M)
-#   that are at most eps(Float64)² times its largest entry in magnitude, and stores it real. A sum M†M is stored real
-#   only when its imaginary parts are exactly zero. Drives share a product only with a factor equal entry by entry as
-#   stored after that rule.
-# - A part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
-#   right to rounding of its own size on the host and in the products `:fast` makes itself. On the device it is right
-#   only to rounding of the size of all terms in the reference path, since cuTENSOR forms the product in the Gauss
-#   form at some shapes, and `:fast` takes that path for a KronFreeOperator in `c_ops` and for global bands.
-# - The `hermitian` flag of an operator built by hand is spot-checked on a few fixed vectors at build, not proven.
-#   One Hermitian only to the rounding of the single precision it was built in takes the general path.
-# - In the subsystem frame a local jump or projector only picks up a phase, which a Lindblad term does not see, so the
-#   per-child tables act on ρ_I directly. A local `child => M` is rotated on its own axis, and a KronFreeOperator is
-#   applied to the lab-frame density inside the phase sandwich.
-# - A bare object reads only the Hermitian part of its input and returns an exactly Hermitian output. A dressed object
-#   uses a non-Hermitian input as given.
+# `kernels=:fast`) and ext/quantumtoolbox/dressed_collapse.jl (dressed `c_ops`).
 """
     drive_liouvillian(sys, drives, node=root; basis=:dressed, c_ops=nothing, jumps=nothing, dephasing=nothing,
                       n=nothing, frame=:interaction, on=Array, kernels=:reference)

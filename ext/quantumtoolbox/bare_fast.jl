@@ -1,7 +1,7 @@
-# ---- kernels=:fast, the bare master equation with faster kernels. The reference `BareLiouvillian` of
-# bare_liouvillian.jl stays the oracle. `BareFast` holds one built the reference way, with the same checks, and takes
-# from it what it has no faster form for. Its parts honour the reference's accumulator contract (ρr Hermitian to the
-# bit in, every term adds half of itself to Z, the output is Z + Z† in conjugate pairs).
+# ---- kernels=:fast, the bare master equation with faster kernels. `BareFast` holds a `BareLiouvillian` of
+# bare_liouvillian.jl, the reference, and applies through it what has no faster form here. Its terms add to the same Z
+# by the same rule. ρr is Hermitian to the bit, every term adds half of itself to Z, and the output is Z + Z† in
+# conjugate pairs.
 #
 # Local collapse operators `child => M` are taken by axis. With exact zeros of M after its conversion to ComplexF64,
 # - a diagonal M = diag(m) is a damping on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) on (i_a, j_a), complex in general
@@ -19,6 +19,11 @@
 # separable diagonal of H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored
 # as global bands (raw axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators,
 # are applied as in the reference, into the same Z.
+#
+# A part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
+# right to rounding of its own size on the host and in the products made here. On the device the reference path gets it
+# right only to rounding of the size of all terms, since cuTENSOR forms the product in the Gauss form at some shapes.
+# `:fast` takes that path too, for a KronFreeOperator in `c_ops` and for global bands.
 
 # One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
 # buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the program's runtime multiplier. The
