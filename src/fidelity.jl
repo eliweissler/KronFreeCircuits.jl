@@ -12,9 +12,9 @@ for a gate with Kraus operators `G_k` on `d` states. A unitary gate has a single
 `gate` takes one of three forms.
 - A `d×d` matrix is the evolution on the states that `target` acts on.
 - A vector of `d×d` matrices holds the Kraus operators `G_k`.
-- A function takes a `d×d` input matrix `ρ` and returns the `d×d` output, for example from a master equation solve. It
-  must be linear. It is called `d²` times, on Hermitian matrices that need not be density matrices, so it works with
-  [`drive_liouvillian`](@ref).
+- A function takes a `d×d` input matrix `ρ` and returns the `d×d` output. [`logical_channel`](@ref) makes one from a
+  master equation. A function of your own must be linear. It is called `d²` times, on Hermitian matrices that need not
+  be density matrices.
 
 Leakage counts as an error. If the evolution has more than `d` states, start in the `d` states of the target and pass
 only their block of the result, without normalizing it. The population missing from the block lowers the fidelity.
@@ -46,15 +46,21 @@ end
 # Σ_k |tr(W† G_k)|² = Σ_B tr((W B W†)† G(B)) over any orthonormal basis of the d×d matrices, here a Hermitian one.
 function average_gate_fidelity(channel, target::AbstractMatrix; correction=I)
     W, d = _corrected_target(target, correction)
-    total = 0.0
-    for i in 1:d, j in 1:d
-        B = zeros(ComplexF64, d, d)
-        i == j ? (B[i, i] = 1) : i < j ? (B[i, j] = B[j, i] = 1 / √2) : (B[i, j] = im / √2; B[j, i] = -im / √2)
+    total = sum(_hermitian_basis(d)) do B
         out = channel(B)
         _check_block(out, d)
-        total += real(dot(W * B * W', out)) + (i == j ? real(tr(out)) : 0.0)
+        real(dot(W * B * W', out)) + real(tr(B)) * real(tr(out))   # tr(B) is 1 for |i⟩⟨i| and 0 for the others
     end
     return total / (d * (d + 1))
+end
+
+# d² Hermitian matrices, orthonormal under tr(A†B): |i⟩⟨i|, (|i⟩⟨j| + |j⟩⟨i|)/√2 and i(|i⟩⟨j| − |j⟩⟨i|)/√2.
+function _hermitian_basis(d)
+    return map(vec(collect(Iterators.product(1:d, 1:d)))) do (i, j)
+        B = zeros(ComplexF64, d, d)
+        i == j ? (B[i, i] = 1) : i < j ? (B[i, j] = B[j, i] = 1 / √2) : (B[i, j] = im / √2; B[j, i] = -im / √2)
+        B
+    end
 end
 
 # correction† * target, which the gate itself is compared with
@@ -68,3 +74,40 @@ end
 
 _check_block(G, d) = size(G) == (d, d) || throw(DimensionMismatch(
     "the target acts on $d states, but the gate gives a matrix of size $(size(G)). Pass the block on the target's states"))
+
+"""
+    logical_channel(sys, L, frame, labels, T, node=root; reltol=1e-8, abstol=1e-10, kwargs...) -> channel
+    logical_channel(sys, H, frame, labels, T, node=root; reltol=1e-8, abstol=1e-10, kwargs...) -> U
+
+What an evolution from time 0 to `T` (in ns) does to a few logical states, ready for [`average_gate_fidelity`](@ref).
+
+`labels` lists the logical states by their bare labels, such as `[(1, 1), (1, 2), (2, 1), (2, 2)]` for two qubits. Each
+stands for the dressed state that [`dressed_index`](@ref) assigns to it, whatever the basis of the solve. Their order is
+the order of the rows and columns of the result, which is in the lab frame. With `d` labels
+
+- `L` and `frame` from [`drive_liouvillian`](@ref) give a function `channel(ρ)`, which takes a `d×d` matrix to the
+  `d×d` block of the final state. The evolution runs here, once, and calling `channel` afterwards costs nothing. Any
+  input matrix is allowed, also one that is not Hermitian.
+- `H` and `frame` from [`drive_hamiltonian`](@ref) give the `d×d` block `U` of the propagator. A bare `H` must be built
+  with `batch=true`.
+
+Population that leaves the logical states is missing from the result, which is how leakage enters the fidelity.
+
+```julia
+L, frame = drive_liouvillian(sys, drives; basis=:bare, jumps=[t1 => R])
+channel = logical_channel(sys, L, frame, [(1, 1), (1, 2), (2, 1), (2, 2)], T)
+average_gate_fidelity(channel, target; correction)
+```
+
+All start states evolve together in one solve, `d²` densities for `L` and `d` states for `H`, so they share the time
+steps and must fit in memory at once. On a GPU a stack of small densities takes little longer than one of them.
+
+Pass the `node` that `L` or `H` was built for if it is not the root. Other keywords go to QuantumToolbox's `mesolve` or
+`sesolve`.
+
+Two labels that stand for the same dressed state, a bare `H` without `batch=true`, or a frame that came with another
+kind of object, throw an `ArgumentError`.
+
+Defined by the QuantumToolbox extension, so $_QT_HINT.
+"""
+function logical_channel end

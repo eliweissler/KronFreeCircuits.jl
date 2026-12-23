@@ -325,6 +325,9 @@ with time in ns and rates in 1/ns. `H(t)` is the Hamiltonian of [`drive_hamilton
 given in the same forms. `L` is a `SuperOperator` on `vec(ρ)`, applied without forming the Liouvillian. The collapse
 operators of `c_ops`, `jumps` and `dephasing` may be given together, and their dissipators add.
 
+`L` also acts on a matrix whose columns are the `vec(ρ)` of several densities. `mesolve` evolves such a stack in one
+solve when it is given as a `SuperOperator` initial state, and [`logical_channel`](@ref) does this for a gate.
+
 $_QT_NODE
 
 Keywords

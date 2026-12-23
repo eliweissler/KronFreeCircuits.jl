@@ -119,6 +119,7 @@ load_metadata
 
 ```@docs
 average_gate_fidelity
+logical_channel
 ```
 
 ### QuantumToolbox

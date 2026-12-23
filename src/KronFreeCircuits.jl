@@ -23,7 +23,7 @@ export Spec, load_spec, parse_spec, numeric_spec, spec_json, save_spec, substitu
        arithmetic, circuit_quantization, QuantizedCircuit, record_json, save_record, load_record, suggest_bases,
        derivatives, blocks, block_levels, spectrum, phase_wavefunction, charge_wavefunction, port_operator,
        qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, Frame, to_lab, save_system, load_system,
-       system_nodes, load_node, load_metadata, average_gate_fidelity
+       system_nodes, load_node, load_metadata, average_gate_fidelity, logical_channel
 # Supported but not exported (write `KronFreeCircuits.name`): the operator machinery, the custom-solver interface
 # (see the `Solver` docstring), basis augmentation, and types and helpers rarely named directly.
 public LocalOp, DenseOp, DiagonalOp, BandedOp, ShiftOp, localop, apply_axis!, dense, diagonal, realpart, imagpart,
