@@ -41,15 +41,6 @@ function circuit_quantization()
     return _CQ
 end
 
-const _NUMPY = PythonCall.pynew()      # numpy, filled on first use
-
-function _numpy()
-    lock(_CQ_LOCK) do
-        PythonCall.pyisnull(_NUMPY) && PythonCall.pycopy!(_NUMPY, pyimport("numpy"))
-    end
-    return _NUMPY
-end
-
 # Why the circuit-quantization function `to_spec`, from the module file `origin`, cannot take the round-off zeroing
 # keywords `zero_rtol` and `zero_atol`, or `nothing` when it can; read from the function's signature.
 function _zero_keywords_missing(to_spec::Py, origin::AbstractString)::Union{Nothing,String}
@@ -96,8 +87,7 @@ function _subs_value(v, symbols::Dict{String,Py}, replaced::Py)
     sympy = pyimport("sympy")
     v isa Py && return v
     v isa Bool && throw(ArgumentError("subs: a value must be a number, a name or a SymPy expression, got $v"))
-    v isa Integer && return sympy.Integer(string(v))
-    v isa Rational && return sympy.Rational(string(numerator(v)), string(denominator(v)))
+    v isa Union{Integer,Rational} && return _sympy_number(sympy, v)
     v isa Real && return sympy.Float(Float64(v))
     if v isa Union{AbstractString,Symbol}
         name = string(v)
@@ -137,18 +127,19 @@ function _check_frame(S::AbstractMatrix, N::Int)
     return nothing
 end
 
-# `f()`, a circuit-quantization frame change, with the `ValueError` of an inadmissible frame as an `ArgumentError`
-# carrying the Python message, whose matrix indices are circuit-quantization's, counted from 0; any other exception
-# passes through.
-function _frame_call(f)
-    return try
-        f()
+# `f()`, with a Python `ValueError` as an `ArgumentError` whose text is `message` of the Python text. Any other
+# exception passes through.
+function _value_error(f, message)
+    try
+        return f()
     catch err
         err isa PythonCall.PyException && pyisinstance(err.v, pybuiltins.ValueError) || rethrow()
-        throw(ArgumentError("frame: " * pyconvert(String, pystr(err.v)) *
-                            " (circuit-quantization's message: its matrix indices count from 0)"))
+        throw(ArgumentError(message(pyconvert(String, pystr(err.v)))))
     end
 end
+
+# `f()`, a circuit-quantization frame change, which refuses an inadmissible frame with a `ValueError`.
+_frame_call(f) = _value_error(f, m -> "frame: $m (circuit-quantization's message: its matrix indices count from 0)")
 
 # A frame entry as an exact SymPy number: integers and rationals as they are, a float by its shortest round-trip
 # decimal string.
@@ -312,15 +303,14 @@ end
 # The numeric Hamiltonian `h` in the frame φ = S φ′, by circuit-quantization's NumPy frame change, whose `ValueError`
 # becomes an `ArgumentError`; the caller has checked the size and finiteness of `S`.
 function _transformed(h::Py, S::AbstractMatrix{<:Real})::Py
-    S_np = _numpy().array(Matrix{Float64}(S))
+    S_np = pyimport("numpy").array(Matrix{Float64}(S))
     return _frame_call(() -> h.transformed(S_np))
 end
 
 """
-    Spec(qc::QuantizedCircuit{Py}; zero_rtol=1e-12, zero_atol=0.0) -> Spec
-    Spec(qc::QuantizedCircuit{Py}, S::AbstractMatrix{<:Real}; zero_rtol=1e-12, zero_atol=0.0) -> Spec
+    Spec(qc::QuantizedCircuit{Py}, S=nothing; zero_rtol=1e-12, zero_atol=0.0) -> Spec
 
-The spec of constants of `qc` in its base frame, or in the frame `φ = S φ′`.
+The spec of constants of `qc` in the frame `φ = S φ′`, `S` a real matrix, or in its base frame without `S`.
 It is [`numeric_spec`](@ref) of the arrays of `circuit_quantization`'s NumPy frame change `transformed(S)`, with no symbolic work.
 `S` follows the rules of `Spec(res; frame=S)`, and the modes are named and retyped as there.
 The size and finiteness of `S` are checked in Julia, its admissibility by circuit-quantization, and an inadmissible `S` is an `ArgumentError`.
@@ -328,19 +318,13 @@ In the new frame each compact mode's offset charge is the source part transforme
 `zero_rtol` and `zero_atol` are passed to `numeric_spec`, whose round-off zeroing they set as in `Spec(res)`.
 A negative or non-finite tolerance is an `ArgumentError` naming it, raised before any Python call.
 """
-function KronFreeCircuits.Spec(qc::QuantizedCircuit{Py}; zero_rtol::Real=_ZERO_RTOL,
-                               zero_atol::Real=_ZERO_ATOL)
-    zero_rtol = _check_zero_tolerance(zero_rtol, :zero_rtol)
-    zero_atol = _check_zero_tolerance(zero_atol, :zero_atol)
-    return _numeric_spec(qc.handle, qc.mode_names; zero_rtol, zero_atol)
-end
-
-function KronFreeCircuits.Spec(qc::QuantizedCircuit{Py}, S::AbstractMatrix{<:Real};
+function KronFreeCircuits.Spec(qc::QuantizedCircuit{Py}, S::Union{Nothing,AbstractMatrix{<:Real}}=nothing;
                                zero_rtol::Real=_ZERO_RTOL, zero_atol::Real=_ZERO_ATOL)
     zero_rtol = _check_zero_tolerance(zero_rtol, :zero_rtol)
     zero_atol = _check_zero_tolerance(zero_atol, :zero_atol)
-    _check_frame(S, length(qc.mode_names))
-    return _numeric_spec(_transformed(qc.handle, S), qc.mode_names; zero_rtol, zero_atol)
+    S === nothing || _check_frame(S, length(qc.mode_names))
+    h = S === nothing ? qc.handle : _transformed(qc.handle, S)
+    return _numeric_spec(h, qc.mode_names; zero_rtol, zero_atol)
 end
 
 # --- Run records -----------------------------------------------------------------------------------------------------
@@ -395,7 +379,6 @@ function _json_value(x, where::AbstractString)::Py
     throw(ArgumentError("metadata: $where = $(repr(x)) is not JSON-serializable " *
                         "(use nothing, Bool, integers, finite floats, strings, vectors, tuples, NamedTuples or Dicts)"))
 end
-
 
 # The values that the parameters of `framed`, a Result `res` in the frame `frame`, take when `res` is at the
 # parameter values of `qc`, its quantization in its own frame, as the SymPy substitution `to_record` takes.
@@ -573,10 +556,7 @@ function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Noth
     if values !== nothing
         qc = QuantizedCircuit(res; values, mode_names=names)
         subs = _framed_subs(framed, qc, frame)
-        if check
-            rebuilt = frame === nothing ? Spec(qc; zero_rtol, zero_atol) : Spec(qc, frame; zero_rtol, zero_atol)
-            _check_record(spec, rebuilt)
-        end
+        check && _check_record(spec, Spec(qc, frame; zero_rtol, zero_atol))
     end
     data = cq.to_record(framed; subs, mode_names=pynames, zero_rtol, zero_atol)
     # Without values, `to_record`'s spec fields are `to_spec(framed; mode_names, zero_rtol, zero_atol)`: the JSON of
@@ -613,13 +593,8 @@ function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Noth
     text = pyconvert(String, json.dumps(doc; indent=2, ensure_ascii=false, allow_nan=false))
     # `circuit_quantization.load_record` reads the spec fields with `load_spec` before anything else, so a document it
     # rejects is a record that `load_record` cannot read.
-    try
-        cq.load_spec(text)
-    catch err
-        err isa PythonCall.PyException && pyisinstance(err.v, pybuiltins.ValueError) || rethrow()
-        throw(ArgumentError("record_json: circuit-quantization cannot read the spec of the record, so the record was " *
-                            "not written: " * pyconvert(String, pystr(err.v))))
-    end
+    _value_error(() -> cq.load_spec(text), m -> "record_json: circuit-quantization cannot read the spec of the record, " *
+                                                "so the record was not written: $m")
     return text
 end
 
