@@ -52,9 +52,6 @@ function _port_derivatives(mn::MaterializedNode, V1::AbstractMatrix, dx::Vector{
     return ports, joint
 end
 
-# The columns of `R` that are not finite.
-_nonfinite_columns(R::AbstractMatrix) = Int[j for j in axes(R, 2) if !all(isfinite, view(R, :, j))]
-
 # Whether a child's derivative data holds a value that is not finite.
 _undefined(d) = d isa NodeDerivative &&
     (!all(isfinite, d.energies) || !all(isfinite, d.vectors) || any(P -> !all(isfinite, P), values(d.ports)) ||

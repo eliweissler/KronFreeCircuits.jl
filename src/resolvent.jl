@@ -374,6 +374,27 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
     return reshape(sol.u, N, w), iters[]
 end
 
+# The columns of `R` that are not finite.
+_nonfinite_columns(R::AbstractMatrix) = Int[j for j in axes(R, 2) if !all(isfinite, view(R, :, j))]
+
+# Divides the overlaps `c[l]` by the detunings `s − E[l]` in place. States in `skip` are left out (set to zero), and so
+# are states within `tol` of `s`. Returns those of the latter whose overlap is above `zero_overlap`, the clashes.
+function _divide_by_detuning!(c::AbstractVector, E::Vector{Float64}, s::Float64, tol::Float64, zero_overlap::Float64, skip=())
+    clashes = Int[]
+    for l in eachindex(E)
+        δ = s - E[l]
+        if l in skip
+            c[l] = 0
+        elseif abs(δ) <= tol
+            abs(c[l]) <= zero_overlap || push!(clashes, l)
+            c[l] = 0
+        else
+            c[l] /= δ
+        end
+    end
+    return clashes
+end
+
 """
     _apply_resolvent(res, R, shifts, exclude) -> (W, clashes)
 
@@ -390,7 +411,7 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
     n = size(R, 2)
     length(shifts) == length(exclude) == n ||
         throw(DimensionMismatch("$n columns, $(length(shifts)) shifts and $(length(exclude)) exclusion lists"))
-    nonfinite = [j for j in 1:n if !all(isfinite, view(R, :, j))]
+    nonfinite = _nonfinite_columns(R)
     if !isempty(nonfinite)
         R = copy(R)
         R[:, nonfinite] .= 0
@@ -401,40 +422,17 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
     # the part of R on the complement of the known states, with one cancellation
     Rc = c === nothing ? nothing : R - res.vectors * Ck - res.other_vectors * Co
     tol = res.degenerate_tol
-    clashes = [Int[] for _ in 1:n]
-    for j in 1:n
-        zero_overlap = 1e-10 * norm(view(R, :, j))
-        for l in axes(Ck, 1)
-            if l in exclude[j]
-                Ck[l, j] = 0
-                continue
-            end
-            δ = shifts[j] - res.energies[l]
-            if abs(δ) <= tol
-                abs(Ck[l, j]) <= zero_overlap || push!(clashes[j], l)
-                Ck[l, j] = 0
-            else
-                Ck[l, j] /= δ
-            end
-        end
-        other_clash = false
-        for l in axes(Co, 1)
-            δ = shifts[j] - res.other_energies[l]
-            if abs(δ) <= tol
-                other_clash |= abs(Co[l, j]) > zero_overlap
-                Co[l, j] = 0
-            else
-                Co[l, j] /= δ
-            end
-        end
-        other_clash && push!(clashes[j], 0)
+    Rnorm = [norm(view(R, :, j)) for j in 1:n]
+    clashes = Vector{Int}[_divide_by_detuning!(view(Ck, :, j), res.energies, shifts[j], tol, 1e-10 * Rnorm[j], exclude[j]) for j in 1:n]
+    for j in 1:n                                # 0 stands for the other states, whichever of them clash
+        other = _divide_by_detuning!(view(Co, :, j), res.other_energies, shifts[j], tol, 1e-10 * Rnorm[j])
+        isempty(other) || push!(clashes[j], 0)
     end
     W = res.vectors * Ck + res.other_vectors * Co
     if c !== nothing
-        scale = [norm(view(R, :, j)) for j in 1:n]
         B = adapt(c.H.on, convert(Matrix{eltype(c.basis)}, -Rc))
         X, iterations, residuals, from_start, at_floor, floor_residuals = try
-            _complement_solve(c.H, c.D, c.basis, B, shifts; tol=c.tol, maxiter=c.maxiter, scale)
+            _complement_solve(c.H, c.D, c.basis, B, shifts; tol=c.tol, maxiter=c.maxiter, scale=Rnorm)
         catch e
             e isa ErrorException ? error("node on modes $(c.modes): " * e.msg) : rethrow()
         end
