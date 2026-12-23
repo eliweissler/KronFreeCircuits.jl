@@ -95,6 +95,18 @@ function kron_three_oscillators(d::Int)::Matrix{ComplexF64}
     return kron_reference([d, d, d], terms)
 end
 
+"""
+    branch_peak_phase(C, amps; mask=nothing) -> (comp, α)
+
+The branch phase rule of `:positive_sector` on one coefficient tensor `C`, composed as `materialize` composes it. `comp`
+is the linear index of the dominant component of `C` (over `mask`, or over everything when `C` has no weight on `mask`),
+and `α` is the full-space amplitude at the joint peak of that component. `amps` holds one amplitude matrix per axis.
+"""
+function branch_peak_phase(C::AbstractArray{<:Number}, amps::AbstractVector{<:AbstractMatrix}; mask=nothing)
+    comp = mask === nothing ? argmax(abs.(vec(C))) : KronFreeCircuits._sector_peak(vec(C), findall(vec(mask)))[1]
+    return comp, KronFreeCircuits._joint_peak_amplitude(C, amps, comp)
+end
+
 using JSON3
 
 """

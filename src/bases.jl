@@ -110,11 +110,6 @@ dimension(b::PhaseGrid) = b.N
 dimension(b::PeriodicGrid) = b.N
 dimension(b::FockBasis) = b.N
 
-modetype(::ChargeBasis) = :c
-modetype(::PhaseGrid) = :e
-modetype(::PeriodicGrid) = :c
-modetype(::FockBasis) = :h
-
 coordinates(b::ChargeBasis) = collect(Float64, -b.ncut:b.ncut)
 coordinates(b::PhaseGrid) = collect(range(b.a, b.b; length=b.N))
 coordinates(b::PeriodicGrid) = collect(-π .+ 2π .* (0:b.N-1) ./ b.N)
@@ -346,16 +341,4 @@ function displacement(N::Int, α::Union{Float64,ComplexF64})
         a > 0 && (D[m+1, n+1] = mag * (exact ? conj(_unit_power(-α, a)) : cis(-a * (θ + π))))  # conj(⟨n|D(-α)|m⟩)
     end
     return D
-end
-
-"""
-    edge_support(b::PhaseGrid, V, w) -> Vector{Float64}
-
-Per column of `V`, the 2-norm of its entries on the first `w` and last `w` grid points.
-"""
-function edge_support(b::PhaseGrid, V::AbstractMatrix, w::Int)
-    size(V, 1) == b.N || throw(DimensionMismatch("edge_support: V has $(size(V, 1)) rows, grid has $(b.N) points"))
-    w >= 0 || throw(ArgumentError("edge_support: w must be >= 0, got $w"))
-    idx = [i for i in 1:b.N if i <= w || i > b.N - w]
-    return [norm(view(V, idx, j)) for j in axes(V, 2)]
 end
