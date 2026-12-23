@@ -86,7 +86,7 @@ function _iszero_ex(ex::Expr)
     op === :/ && return _iszero_ex(args[1])
     return false
 end
-_iszero(c::Coefficient) = iszero_expr(c) || _iszero_ex(c.ex)
+_iszero(c::Coefficient) = _iszero_ex(c.ex)
 
 # Sum of coefficients, skipping those that are identically zero.
 function _sum(cs)

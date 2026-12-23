@@ -240,8 +240,8 @@ end
 """
     check_sectors(b::PeriodicGrid, harmonics, mode) -> nothing
 
-Require `N` divisible by every integer harmonic `ω` of a cosine on `mode` and by `b.sectors`,
-so the translation by `2π/ω` maps the grid to itself and the charge-parity sectors are exact.
+Require `N` divisible by every integer harmonic `ω` of a cosine on `mode`, so the translation by `2π/ω` maps the grid
+to itself and the charge-parity sectors are exact. The constructor of `b` has checked `b.sectors` already.
 """
 function check_sectors(b::PeriodicGrid, harmonics::AbstractVector{<:Integer}, mode::Symbol)
     for ω in harmonics
@@ -249,8 +249,6 @@ function check_sectors(b::PeriodicGrid, harmonics::AbstractVector{<:Integer}, mo
         b.N % ω == 0 || throw(ArgumentError("mode :$mode: PeriodicGrid N = $(b.N) is not divisible by the harmonic " *
                                             "ω = $ω of a cosine (an expiphi(ω) factor) on this mode; choose N a multiple of $(abs(ω))"))
     end
-    b.N % b.sectors == 0 ||
-        throw(ArgumentError("mode :$mode: PeriodicGrid N = $(b.N) is not divisible by sectors = $(b.sectors)"))
     return nothing
 end
 
