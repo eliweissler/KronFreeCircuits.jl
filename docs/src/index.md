@@ -50,4 +50,5 @@ println(dressed_state_string(sys, 1))                                        # t
 - [A soft zero-pi qubit](@ref) solves the Gyenis et al. device and draws its wavefunctions.
 - [Two coupled soft zero-pi qubits](@ref) couples two of them as in Liu, Weissler and Combes, with a three-level tree and the static ZZ rate.
 - [Time evolution of two transmons](@ref) drives two coupled transmons with QuantumToolbox, through the Schrödinger and the master equation in both bases, and ends with a noisy CZ gate.
+- [Tuning a readout with gradients](@ref) differentiates a readout error through the master equation and uses the gradient to improve the circuit.
 - [Limitations and pitfalls](@ref) lists what can go wrong without an error, and what is not supported yet.
