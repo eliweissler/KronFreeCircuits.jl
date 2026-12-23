@@ -234,7 +234,6 @@ function check_bare_apply(sys, drives, node; ts=(0.7,), seed=5, device=false, ke
         L, fr = drive_liouvillian(sys, drives, node; basis=:bare, kernels=kern, frame, on)
         @test size(L) == (N^2, N^2) && issuper(L) && fr.density
         @test frame === :lab ? fr.ω === nothing : fr.ω == Ω
-        A = L.data.op
         for t in ts
             ρ = test_density(N; seed).data
             H = _dense_bare_H(sys, drives, node, t)
@@ -248,9 +247,9 @@ function check_bare_apply(sys, drives, node; ts=(0.7,), seed=5, device=false, ke
             o = L.data(v, v, P0, t)                                                  # out of place
             @test o isa on && _bare_close(o, r, H, ρ)
             @test Array(v) == vec(ρ)                                                 # the input is not written
-            x = copy(v); A(x, x, x, P0, t)                                           # w === v
+            x = copy(v); L.data(x, x, x, P0, t)                                      # w === v
             @test _bare_close(x, r, H, ρ)
-            x = copy(v); A(x, x, x, P0, t, α, β)
+            x = copy(v); L.data(x, x, x, P0, t, α, β)
             @test _bare_close(x, α * r + β * vec(ρ), H, ρ)
         end
     end
