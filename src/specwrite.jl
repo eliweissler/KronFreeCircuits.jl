@@ -35,7 +35,7 @@ function expr_string(ex::Expr)
     strs = map(expr_string, args)
     if f in _BINARY_OPS && length(args) >= 2        # n-ary `+` and `*` print as a flat parenthesized chain
         return "(" * join(strs, " $f ") * ")"
-    elseif f in (:+, :-) && length(args) == 1       # unary sign; `-2` would read back as a literal, `-(2)` as this call
+    elseif f in (:+, :-) && length(args) == 1       # unary sign (`-2` would read back as a literal)
         return args[1] isa Number ? "($f($(strs[1])))" : "($f$(strs[1]))"
     end
     return "$f(" * join(strs, ", ") * ")"
