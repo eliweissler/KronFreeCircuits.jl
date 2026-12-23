@@ -1,4 +1,4 @@
-using KronFreeCircuits: _port_matrix, DenseOp, Term, Factor, Coefficient, materialized, operator, _mode_leaves, _key_character
+using KronFreeCircuits: _sandwich, _apply_ops, DenseOp, Term, Factor, Coefficient, materialized, operator, _mode_leaves, _key_character
 
 # Two modes, `c` compact and `e` extended, coupled by one cosine on both: its factors `expiphi(±1)` on `c` and `e`.
 const ce_json = """
@@ -11,17 +11,19 @@ const ce_json = """
  "cosines": [{"energy": "E_J", "omega": [1, 1], "offset": "0"}]}
 """
 
-@testset "_port_matrix over several axes equals the Kronecker sandwich" begin
+@testset "V' (⊗ₐ Oₐ) V over several axes equals the Kronecker sandwich" begin
+    port_matrix(V, dims, ops) = V' * _apply_ops(V, dims, ops)
     rng = MersenneTwister(11); dims = [3, 4, 2]
     V = randn(rng, ComplexF64, prod(dims), 5)
     A1 = randn(rng, ComplexF64, 3, 3); A3 = randn(rng, ComplexF64, 2, 2)
     ops = [(1, DenseOp(A1)), (3, DenseOp(A3))]
-    P = _port_matrix(V, dims, ops)
+    P = port_matrix(V, dims, ops)
     @test P ≈ V' * kron(A3, Matrix(I, 4, 4), A1) * V atol=1e-12 * norm(V)^2 * norm(A1) * norm(A3)
-    @test _port_matrix(V, dims, 1, DenseOp(A1)) == _port_matrix(V, dims, [(1, DenseOp(A1))])
+    key = [(:a, nport())]                                       # any key: on complex vectors only the operators count
+    @test _sandwich(nothing, dims, V, V, key, [(1, DenseOp(A1), key)]) == port_matrix(V, dims, [(1, DenseOp(A1))])
     Vr = randn(rng, prod(dims), 5)
-    @test _port_matrix(Vr, dims, [(1, DenseOp(real(A1))), (3, DenseOp(real(A3)))]) isa Matrix{Float64}
-    @test_throws ArgumentError _port_matrix(V, dims, [(1, DenseOp(A1)), (1, DenseOp(A1))])
+    @test port_matrix(Vr, dims, [(1, DenseOp(real(A1))), (3, DenseOp(real(A3)))]) isa Matrix{Float64}
+    @test_throws ArgumentError port_matrix(V, dims, [(1, DenseOp(A1)), (1, DenseOp(A1))])
 end
 
 # With `c` on a `ChargeBasis` (real `expiphi`) and `e` on a `PhaseGrid` (paired `expiphi`), the cosine's terms have no

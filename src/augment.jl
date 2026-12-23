@@ -355,7 +355,7 @@ function _augmented_node(a::AugmentedChild, ports::Vector{Tuple{Symbol,Port}}, j
     P = copy(s.ports)
     J = copy(s.joint_ports)
     for (mode, p) in missing_ports
-        P[(mode, p)] = _node_port(s.node, leaves, s.children, s.dims, s.vectors, mode, p)
+        P[(mode, p)] = _joint_port(s.node, leaves, s.children, s.dims, s.vectors, [(mode, p)])
     end
     for K in missing_joint
         J[K] = _joint_port(s.node, leaves, s.children, s.dims, s.vectors, K)

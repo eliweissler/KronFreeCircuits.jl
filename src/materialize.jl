@@ -431,33 +431,6 @@ function _apply_ops(V::AbstractMatrix, dims::Vector{Int}, ops::AbstractVector{<:
     return reshape(X, size(V))
 end
 
-# ⟨v_i| ⊗ₐ Oₐ |v_j⟩ for the columns of V (`_apply_ops`, then one contraction with V').
-# On real `V` it takes only real operators (the components the method below passes).
-_port_matrix(V::NodeMatrix, dims::Vector{Int}, ops::AbstractVector{<:Tuple{Int,LocalOp}}) = V' * _apply_ops(V, dims, ops)
-_port_matrix(V::NodeMatrix, dims::Vector{Int}, axis::Int, op::LocalOp) = _port_matrix(V, dims, [(axis, op)])
-
-# The port with operator `op` and conjugation character `ch` (spec Section 20f).
-# On a complex node the character is not needed, and a real dense operator (a real child's port) is converted first,
-# since BLAS has no mixed real–complex gemm.
-# On a real node the port is formed from the components `R = realpart(op)`, `I = imagpart(op)` in real arithmetic, in
-# its natural type: a real port is `Vᵀ R V` (`Matrix{Float64}`), an imaginary one `i Vᵀ I V`, and a paired or general one
-# `Vᵀ R V + i Vᵀ I V` (`Matrix{ComplexF64}`, whose real and imaginary parts are the separately computed components).
-_port_matrix(V::Matrix{ComplexF64}, dims::Vector{Int}, axis::Int, op::LocalOp, ::PortCharacter) =
-    _port_matrix(V, dims, axis, op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op)
-function _port_matrix(V::Matrix{Float64}, dims::Vector{Int}, axis::Int, op::LocalOp, ch::PortCharacter)
-    ch.kind === :real && return _port_matrix(V, dims, axis, realpart(op))
-    Im = _port_matrix(V, dims, axis, imagpart(op))
-    ch.kind === :imaginary && return complex.(zero(Im), Im)
-    return complex.(_port_matrix(V, dims, axis, realpart(op)), Im)
-end
-
-# The port `p` of `mode` on the columns of `V`, a node's vectors over its materialized `children`; its character is
-# the port's in the leaf of its mode, which a real node child's ports carry (spec Section 20f).
-function _node_port(node::Node, leaves, children, dims::Vector{Int}, V::NodeMatrix, mode::Symbol, p::Port)
-    a = axis_of(node, mode)
-    return _port_matrix(V, dims, a, _childop(children[a], mode, p), _factor_character(leaves, Factor(mode, p)))
-end
-
 # A node child's joint port on the sorted key `K`, which spans two or more of its modes.
 function _jointop(mn::MaterializedNode, K::_FactorKey)
     haskey(mn.joint_ports, K) ||
@@ -472,44 +445,38 @@ _axis_ops(node::Node, children, K::_FactorKey) =
     Tuple{Int,LocalOp,_FactorKey}[(a, length(Ka) == 1 ? _childop(children[a], Ka[1]...) : _jointop(children[a], Ka), Ka)
                                   for (a, Ka) in _axis_groups(node, K)]
 
-# The joint port `V† (⊗ₐ Oₐ) V` on the columns of `V`, a node's vectors over its materialized `children`, of the sorted
-# key `K` spanning several of its modes: each child's operator for its group of `K` (`_axis_ops`) applied in the
-# product basis, then one contraction (`_port_matrix`).
-# On a complex node a real dense operator (a real child's port) is converted first, as for a single port.
-# On a real node it is formed from components in real arithmetic, in its natural type by the key's character
-# (`_key_character`): `R = Re(⊗ₐ Oₐ)` and `I = Im(⊗ₐ Oₐ) = Re(−i ⊗ₐ Oₐ)` are each a sum of products of the operators'
-# real and imaginary components (`_real_expansion` with `s = 1`, on each group's own character); a real port is `R`
-# (`Matrix{Float64}`), an imaginary one `i I` and a paired or general one `R + i I` (`Matrix{ComplexF64}`).
-function _joint_port(node::Node, leaves, children, dims::Vector{Int}, V::Matrix{ComplexF64}, K::_FactorKey)
-    ops = Tuple{Int,LocalOp}[(a, op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op)
-                             for (a, op, _) in _axis_ops(node, children, K)]
-    return _port_matrix(V, dims, ops)
+# `W† (⊗ₐ Oₐ) V` on the product basis of dimensions `dims`, for the sorted key `K` whose operators are `ops`, one per child
+# as `(axis, op, sub-key)` (`_axis_ops`).
+# On complex vectors a real dense operator (a real child's port) is converted first, since BLAS has no mixed
+# real–complex product.
+# On real vectors the real part R and the imaginary part I of ⊗ₐ Oₐ act separately in real arithmetic
+# (`_real_expansion`), and the result has the key's natural type. It is `W†RV` (`Matrix{Float64}`) for a real key,
+# `i W†IV` for an imaginary one and `W†RV + i W†IV` otherwise (`Matrix{ComplexF64}`).
+function _sandwich(leaves, dims::Vector{Int}, W::Matrix{ComplexF64}, V::Matrix{ComplexF64}, K::_FactorKey, ops)
+    converted(op) = op isa DenseOp ? DenseOp(convert(Matrix{ComplexF64}, op.M)) : op
+    return W' * _apply_ops(V, dims, Tuple{Int,LocalOp}[(a, converted(op)) for (a, op, _) in ops])
 end
-_joint_port(node::Node, leaves, children, dims::Vector{Int}, V::Matrix{Float64}, K::_FactorKey) =
-    _real_sandwich(leaves, dims, V, V, K, _axis_ops(node, children, K))
-
-# `W† (⊗ₐ Oₐ) V` on real `W` and `V` over a real node's product basis of dimensions `dims`, for the sorted key `K` with
-# the operators `ops` (`(axis, op, sub-key)`, as `_axis_ops` returns them), in its natural type by the key's character:
-# `R = Re(⊗ₐ Oₐ)` and `I = Im(⊗ₐ Oₐ) = Re(−i ⊗ₐ Oₐ)` are each a sum of products of the operators' real and imaginary
-# components (`_real_expansion` with `s = 1`, on each group's own character), and the result is `W†RV` (`Matrix{Float64}`)
-# for a real key, `i W†IV` for an imaginary one and `W†RV + i W†IV` for a paired or general one (`Matrix{ComplexF64}`).
-function _real_sandwich(leaves, dims::Vector{Int}, W::Matrix{Float64}, V::Matrix{Float64}, K::_FactorKey,
-                        ops::AbstractVector{<:Tuple{Int,LocalOp,_FactorKey}})
-    ch = _key_character(leaves, K)
+function _sandwich(leaves, dims::Vector{Int}, W::Matrix{Float64}, V::Matrix{Float64}, K::_FactorKey, ops)
     both(kind) = kind === :general ? :paired : kind          # no conjugation relation: real and imaginary parts, as for a pair
     fs = Tuple{Int,LocalOp,Symbol,Int}[(a, op, both(_key_character(leaves, Ka).kind), 1) for (a, op, Ka) in ops]
-    function component(c)
+    function component(c)                                    # W† Re(c ⊗ₐ Oₐ) V
         X = zeros(size(W, 2), size(V, 2))
         for r in _real_expansion(c, fs)
             X .+= r.coeff .* (W' * _apply_ops(V, dims, r.factors))
         end
         return X
     end
-    ch.kind === :real && return component(1.0)
+    kind = _key_character(leaves, K).kind
+    kind === :real && return component(1.0)
     Im = component(-im)
-    ch.kind === :imaginary && return complex.(zero(Im), Im)
+    kind === :imaginary && return complex.(zero(Im), Im)
     return complex.(component(1.0), Im)
 end
+
+# The joint port `V† (⊗ₐ Oₐ) V` of the sorted key `K` on the columns of `V`, a node's vectors over its materialized
+# `children`. With one factor it is the port of that factor.
+_joint_port(node::Node, leaves, children, dims::Vector{Int}, V::NodeMatrix, K::_FactorKey) =
+    _sandwich(leaves, dims, V, V, K, _axis_ops(node, children, K))
 
 # Per column of V, the 2-norm of its entries on the first and last `w` points of axis `axis`.
 function _edge_support(V::AbstractMatrix, dims::Vector{Int}, axis::Int, w::Int)
@@ -800,7 +767,7 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
     selports = Dict{Tuple{Symbol,Port},NodeMatrix}()
     leaves = _mode_leaves(node)
     for (mode, p) in ports_needed(node.keep)
-        selports[(mode, p)] = _node_port(node, leaves, children, dims, V, mode, p)
+        selports[(mode, p)] = _joint_port(node, leaves, children, dims, V, [(mode, p)])
     end
     idx = validate_selection(select(node.keep, SelectionContext(E, V, selports, prev, reference)), size(V, 2), node.keep)
     formed = Dict{Tuple{Symbol,Port},NodeMatrix}(k => P[idx, idx] for (k, P) in selports)
@@ -902,7 +869,7 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
     # (8) The remaining required ports, then the joint ports, on the phase-fixed kept vectors.
     for (mode, p) in ports
         haskey(nodeports, (mode, p)) && continue
-        nodeports[(mode, p)] = _node_port(node, leaves, children, dims, V, mode, p)
+        nodeports[(mode, p)] = _joint_port(node, leaves, children, dims, V, [(mode, p)])
     end
     nodejoint = Dict{_FactorKey,NodeMatrix}()
     for K in joint_ports
@@ -1070,10 +1037,7 @@ It equals `port(sys, mode, nport(), leaf)` when that port was formed.
 function charge_port(sys::System, mode::Symbol)
     leaf = _leaf_holding(sys.root, mode)
     leaf === nothing && throw(ArgumentError("mode :$mode is not a basis child of any node of this system"))
-    a = axis_of(leaf.node, mode)
-    b = leaf.children[a]
-    V, dims = leaf.vectors, leaf.dims
-    return _port_matrix(V, dims, a, localop(b, nport()), character(b, nport()))
+    return _joint_port(leaf.node, _mode_leaves(leaf.node), leaf.children, leaf.dims, leaf.vectors, [(mode, nport())])
 end
 
 # The materialized node with a `mode => basis` child, or `nothing`.
