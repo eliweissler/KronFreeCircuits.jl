@@ -58,9 +58,9 @@ function _resolvent(mn::MaterializedNode{T}, H::Union{Nothing,KronFreeOperator}=
     idx = r.vectors === nothing ? Int[] : r.unkept
     Vo = r.vectors === nothing ? Matrix{T}(undef, size(mn.vectors, 1), 0) : r.vectors
     Eo = r.energies[idx]
-    if projected || r.complete || k == N
-        return Resolvent{T}(copy(mn.energies), mn.vectors, Eo, Vo, collect(idx), nothing, Float64(degenerate_tol))
-    end
+    resolvent(E, V, indices, complement=nothing) =
+        Resolvent{T}(copy(mn.energies), mn.vectors, E, V, collect(indices), complement, Float64(degenerate_tol))
+    (projected || r.complete || k == N) && return resolvent(Eo, Vo, idx)
     if _resolve_node_solver(mn.node, mn.children) isa Dense
         H === nothing &&
             throw(ArgumentError("the node on modes $(modes(mn.node)) did not retain its computed pairs; " *
@@ -69,21 +69,21 @@ function _resolvent(mn::MaterializedNode{T}, H::Union{Nothing,KronFreeOperator}=
               "for its derivatives; set retain = :always on it to avoid this" _id=(:kronfree_rediagonalized, objectid(mn.node)) maxlog=1
         F = eigen(Hermitian(Matrix(H)))
         other = setdiff(1:N, mn.kept)
-        Vo = _other_vectors(convert(Matrix{T}, F.vectors), F.values, mn.vectors, mn.kept, other, degenerate_tol)
-        return Resolvent{T}(copy(mn.energies), mn.vectors, F.values[other], Vo, other, nothing, Float64(degenerate_tol))
+        U = _other_vectors(convert(Matrix{T}, F.vectors), F.values, mn.vectors, mn.kept, other, degenerate_tol)
+        return resolvent(F.values[other], U, other)
     end
     r.vectors === nothing && mn.kept != 1:k &&
         throw(ArgumentError("the node on modes $(modes(mn.node)) did not retain its unkept computed vectors " *
                             "(retain = :never) and keeps states $(mn.kept), not its $k lowest: the complement of its " *
                             "kept states is not an invariant subspace above them; set retain = :auto or :always on it"))
-    truncate && return Resolvent{T}(copy(mn.energies), mn.vectors, Eo, Vo, collect(idx), nothing, Float64(degenerate_tol))
+    truncate && return resolvent(Eo, Vo, idx)
     H === nothing &&
         throw(ArgumentError("the node on modes $(modes(mn.node)) does not hold its complete spectrum; its forward " *
                             "operator is needed for the linear solve on the complement of its computed states"))
     Hk = with_block_capacity(H, k)
     basis = adapt(H.on, hcat(mn.vectors, Vo))
     c = _Complement(Hk, _full_diagonal(Hk), basis, Float64(lintol), linmaxiter, log, collect(Symbol, modes(mn.node)))
-    return Resolvent{T}(copy(mn.energies), mn.vectors, Eo, Vo, collect(idx), c, Float64(degenerate_tol))
+    return resolvent(Eo, Vo, idx, c)
 end
 
 # The re-diagonalization's vectors at the positions `other`, made orthogonal to the stored kept vectors `K` (at the
@@ -107,7 +107,8 @@ function _other_vectors(U::Matrix{T}, values::Vector{Float64}, K::AbstractMatrix
     return Vo
 end
 
-# Re⟨A_j, B_j⟩ per column, on the host.
+# The norm of each column, and Re⟨A_j, B_j⟩ per column, on the host.
+_hostnorms(A::AbstractMatrix) = vec(Array(_colnorms(A)))
 _colredot(A::AbstractMatrix, B::AbstractMatrix) = vec(Array(real.(sum(conj.(A) .* B; dims=1))))
 
 # The round-off cap of the complement solve, in units of `eps ‖R_j‖`: the floors measured on the weak-coupling cases were
@@ -238,12 +239,12 @@ function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::Abstra
     _capture!(H, D, basis, B, shifts, tol, maxiter, eta, scale)                       # debugging, see complement_capture.jl
     N, n = size(B)
     length(shifts) == n || throw(DimensionMismatch("$n columns and $(length(shifts)) shifts"))
-    scale = scale === nothing ? vec(Array(_colnorms(B))) : collect(Float64, scale)
+    scale = scale === nothing ? _hostnorms(B) : collect(Float64, scale)
     length(scale) == n || throw(DimensionMismatch("$n columns and $(length(scale)) scales"))
     row(v) = _to_storage(B, reshape(v, 1, :))
     cap = _FLOOR_CAP * eps(Float64) .* scale     # the round-off cap of each column
     QB = _project!(copy(B), basis, similar(B, size(basis, 2), n))
-    b = vec(Array(_colnorms(QB)))
+    b = _hostnorms(QB)
     from_start = findall(b .<= cap)
     act = [j for j in 1:n if b[j] > cap[j]]
     met = falses(n)                              # met its target by the recurrence
@@ -275,19 +276,15 @@ function _complement_solve(H::KronFreeOperator, D::AbstractVector, basis::Abstra
     T .-= X .* S
     _project!(T, basis, similar(B, size(basis, 2), n))
     T .-= QB
-    tr = vec(Array(_colnorms(T)))
+    tr = _hostnorms(T)
     goal = tol .* b
     # The residual tests below are written so that a NaN residual fails them.
-    done() = all(met .| atfloor)
-    for j in 1:n
-        met[j] || atfloor[j] || (atfloor[j] = tr[j] <= cap[j])     # at maxiter, but at the round-off floor
-    end
-    if !done()
-        j = findfirst(.!(met .| atfloor))
+    atfloor .|= .!met .& (tr .<= cap)                              # at maxiter, but at the round-off floor
+    j = findfirst(.!(met .| atfloor))
+    j === nothing ||
         error("the linear solve on the complement did not converge at column $j: true residual $(tr[j] / b[j]) " *
               "relative to its complement part ($(tr[j] / scale[j]) relative to the right-hand side) after " *
               "$iterations iterations (tolerance $tol, at most $maxiter iterations)")
-    end
     met0 = copy(met)                                               # met the target by the recurrence
     for j in 1:n
         j in from_start && continue
@@ -320,14 +317,14 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
     Minv = 1 ./ hypot.(D .- S, eta)
     C = similar(Bn, size(basis, 2), w)
     if E === nothing
-        A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),Nothing,typeof(C)}(H, S, basis, nothing, C, N, w, Float64[])
+        G = nothing
         P = _GroupJacobi(Minv, basis, similar(C), N, w)
     else
         τ = 1 ./ Array(real.(abs2.(basis)' * Minv))                  # known × w, ⟨Φ_l|M_j|Φ_l⟩⁻¹
         G = _to_storage(Bn, [τ[l, j] - (E[l] - shifts[j]) for l in eachindex(E), j in 1:w])
-        A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),typeof(G),typeof(C)}(H, S, basis, G, C, N, w, Float64[])
         P = _GroupJacobi(1 ./ hypot.(D .- S .+ real.(abs2.(basis) * G), eta), nothing, similar(C), N, w)
     end
+    A = _GroupOp{eltype(Bn),typeof(H),typeof(basis),typeof(S),typeof(G),typeof(C)}(H, S, basis, G, C, N, w, Float64[])
     anchor = fill(Inf, w)                        # the true residual at the last improvement by a factor of 2
     stalled = zeros(Int, w)                      # checks since then
     Tw = similar(Bn); Xq = similar(Bn); Cw = similar(C)
@@ -338,12 +335,12 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
         Tw .-= Xq .* S
         _project!(Tw, basis, Cw)
         Tw .-= Bn
-        return vec(Array(_colnorms(Tw)))
+        return _hostnorms(Tw)
     end
     iters = Ref(0)
     function stop(ws)
         iters[] += 1
-        rn = vec(Array(_colnorms(reshape(ws.r, N, w))))
+        rn = _hostnorms(reshape(ws.r, N, w))
         for j in 1:w
             (met[j] || atfloor[j] || isempty(A.κ) || A.κ[j] > 0) && continue
             rn[j] <= capn[j] && (atfloor[j] = true; continue)     # round-off, not a missing state: checked after
