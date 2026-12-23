@@ -10,24 +10,23 @@ using KronFreeCircuits: Node, Dense, Lanczos, lowest, modes, isleaf, axis_of, ro
     r = route(top, ts)
     @test length(r[top]) == 1 && Set(modes(r[top][1])) == Set([:theta1, :theta2])
     @test all(t -> issubset(modes(t), [:theta1, :phi1]), r[q1])
-    rp = required_ports(top, r)
+    rp, _ = required_ports(top, r)
     @test rp[q1] == [(:theta1, nport())] && rp[q2] == [(:theta2, nport())] && isempty(rp[top])
     @test_throws ArgumentError route(Node([:theta1 => c]), ts)
 end
 
 @testset "joint port requests" begin
-    using KronFreeCircuits: required_joint_ports, _axis_groups, Term, Factor, Coefficient, expiphi
+    using KronFreeCircuits: _axis_groups, Term, Factor, Coefficient, expiphi
     ab = Node([:a => ChargeBasis(3), :b => ChargeBasis(3)]); abc = Node([ab, :c => ChargeBasis(3)])
     root = Node([abc, Node([:d => ChargeBasis(3)])])
     cosine(s) = Term(Coefficient("E", [:E]), [Factor(:a, expiphi(s)), Factor(:b, expiphi(-s)), Factor(:c, expiphi(s)), Factor(:d, expiphi(-s))])
     single = Term(Coefficient("g", [:g]), [Factor(:b, nport()), Factor(:d, nport())])
     r = route(root, [cosine(1), cosine(-1), single])
     @test _axis_groups(root, cosine(1)) == [(1, [(:a, expiphi(1)), (:b, expiphi(-1)), (:c, expiphi(1))]), (2, [(:d, expiphi(-1))])]
-    jp = required_joint_ports(root, r)
+    rp, jp = required_ports(root, r)
     @test jp[abc] == [[(:a, expiphi(1)), (:b, expiphi(-1)), (:c, expiphi(1))], [(:a, expiphi(-1)), (:b, expiphi(1)), (:c, expiphi(-1))]]
     @test jp[ab] == [[(:a, expiphi(1)), (:b, expiphi(-1))], [(:a, expiphi(-1)), (:b, expiphi(1))]]
     @test isempty(jp[root]) && isempty(jp[root.children[2]])
-    rp = required_ports(root, r)
     @test rp[root.children[2]] == [(:d, expiphi(-1)), (:d, expiphi(1)), (:d, nport())]   # singles are still requested
     @test rp[ab] == [(:b, nport())]                                                     # grouped factors are not
     @test rp[abc] == [(:b, nport())]
@@ -64,7 +63,7 @@ end
     T5 = mk((:a, phiport()), (:c, n2port()))      # same (a, phi) as T2
     r = route(root, [T1, T2, T3, T4, T5])
     @test r[inner] == [T1] && r[root] == [T2, T4, T5] && r[la] == [T3] && isempty(r[lb])
-    rp = required_ports(root, r)
+    rp, _ = required_ports(root, r)
     @test rp[la] == [(:a, phiport()), (:a, nport())]   # T2/T5 (deduped), T1, then own port already present
     @test rp[lb] == [(:b, nport())]
     @test rp[inner] == [(:a, phiport())]
@@ -73,7 +72,7 @@ end
     la2 = Node([:a => c]; ports=[(:a, n2port())])
     root2 = Node([Node([la2, lb]), :c => c])
     r2 = route(root2, [T1, T2])
-    @test required_ports(root2, r2)[la2] == [(:a, phiport()), (:a, nport()), (:a, n2port())]
+    @test first(required_ports(root2, r2))[la2] == [(:a, phiport()), (:a, nport()), (:a, n2port())]
     # mode in tree but in no term
     bad = Node([inner, :c => c, :d => c])
     err = try route(bad, [T1, T2]); nothing catch e e end
@@ -87,7 +86,7 @@ end
     la = Node([:a => c]); lb = Node([:b => c])
     root = Node([la, lb]; ports=[(:a, nport())], keep=connected([1], (:b, nport()), 0.1))
     r = route(root, [mk((:a, n2port())), mk((:b, n2port()))])
-    rp = required_ports(root, r)
+    rp, _ = required_ports(root, r)
     @test rp[la] == [(:a, nport())] && rp[lb] == [(:b, nport())]
     @test rp[root] == [(:b, nport()), (:a, nport())]
     # order: inferred from ancestor terms, then ancestor requests (outermost first), then own
@@ -95,7 +94,7 @@ end
     inner = Node([la2, lb]; ports=[(:a, phi2port())])
     root2 = Node([inner, :c => c]; ports=[(:a, phiport()), (:c, nport())])
     r2 = route(root2, [mk((:a, nport()), (:b, nport())), mk((:c, n2port()))])
-    rp2 = required_ports(root2, r2)
+    rp2, _ = required_ports(root2, r2)
     @test rp2[la2] == [(:a, nport()), (:a, phiport()), (:a, phi2port()), (:a, n2port())]
     @test rp2[lb] == [(:b, nport())]
     @test rp2[inner] == [(:a, phiport()), (:a, phi2port())]

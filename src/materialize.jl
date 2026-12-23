@@ -213,15 +213,13 @@ function _plan(root::Node, terms::Vector{Term}, θ::NamedTuple, constant::Coeffi
     routed = route(root, terms)
     _check_duplicate_modes(routed)
     realnodes = complex ? IdDict{Node,Bool}(n => false for n in _all_nodes(root)) : classify(root, routed, constant, θ)
-    needed = required_ports(root, routed)
-    needed_joint = required_joint_ports(root, routed)
+    needed, needed_joint = required_ports(root, routed)
     _add_keys!(needed, needed_joint, root, keys)
     return routed, realnodes, needed, needed_joint
 end
 
 # Add to the ports and joint ports of the tree under `root` those that the factor keys `keys` (inside `root`) need, as a
-# term of a strict ancestor of `root` with those factors would (`required_ports`, `required_joint_ports`): at each node,
-# a key's factors inside it make a port when there is one, a joint port when there are two or more.
+# term of a strict ancestor of `root` with those factors would (`required_ports`).
 function _add_keys!(needed::IdDict, needed_joint::IdDict, root::Node, keys::Vector{_FactorKey})
     inside = Set(modes(root))
     for K in keys
@@ -230,8 +228,7 @@ function _add_keys!(needed::IdDict, needed_joint::IdDict, root::Node, keys::Vect
             throw(ArgumentError("a requested key must have one or more factors on distinct modes of the node on modes " *
                                 "$(modes(root)); got $(_key_string(K))"))
         for node in _all_nodes(root)
-            here = Set(modes(node))
-            Kn = _sortkey!(filter(((m, _),) -> m in here, K))
+            Kn = _sortkey!(_key_in(K, Set(modes(node))))
             length(Kn) == 1 && only(Kn) ∉ needed[node] && push!(needed[node], only(Kn))
             length(Kn) >= 2 && Kn ∉ needed_joint[node] && push!(needed_joint[node], Kn)
         end
@@ -302,6 +299,7 @@ end
 
 _childdim(b::Basis) = dimension(b)
 _childdim(mn::MaterializedNode) = length(mn.kept)
+_subnodes(mn::MaterializedNode) = (c for c in mn.children if c isa MaterializedNode)
 
 _childmask(b::Basis) = Vector{Bool}(positive_mask(b))
 _childmask(mn::MaterializedNode) = fill(true, length(mn.kept))
@@ -936,11 +934,8 @@ end
 The materialization of `node` (a node or a [`GivenSystem`](@ref) of the tree `sys` was built from).
 """
 function materialized(sys::System, node::Union{Node,GivenSystem})
-    stack = MaterializedNode[sys.root]
-    while !isempty(stack)
-        mn = pop!(stack)
+    for mn in _all_nodes(sys.root)
         mn.node === node && return mn
-        append!(stack, (c for c in mn.children if c isa MaterializedNode))
     end
     throw(ArgumentError("node is not part of this system's tree"))
 end
@@ -1035,18 +1030,9 @@ mode of a leaf in real arithmetic), complex for a grid's imaginary `n` or on a c
 It equals `port(sys, mode, nport(), leaf)` when that port was formed.
 """
 function charge_port(sys::System, mode::Symbol)
-    leaf = _leaf_holding(sys.root, mode)
-    leaf === nothing && throw(ArgumentError("mode :$mode is not a basis child of any node of this system"))
-    return _joint_port(leaf.node, _mode_leaves(leaf.node), leaf.children, leaf.dims, leaf.vectors, [(mode, nport())])
-end
-
-# The materialized node with a `mode => basis` child, or `nothing`.
-function _leaf_holding(root::MaterializedNode, mode::Symbol)
-    stack = MaterializedNode[root]
-    while !isempty(stack)
-        mn = pop!(stack)
-        mn.node isa Node && any(ch -> ch isa Pair && ch.first === mode, mn.node.children) && return mn
-        append!(stack, (c for c in mn.children if c isa MaterializedNode))
+    holds_mode(mn) = mn.node isa Node && any(ch -> ch isa Pair && ch.first === mode, mn.node.children)
+    for mn in _all_nodes(sys.root)
+        holds_mode(mn) && return _joint_port(mn.node, _mode_leaves(mn.node), mn.children, mn.dims, mn.vectors, [(mode, nport())])
     end
-    return nothing
+    throw(ArgumentError("mode :$mode is not a basis child of any node of this system"))
 end

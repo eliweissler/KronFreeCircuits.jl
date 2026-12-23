@@ -522,9 +522,7 @@ end
 # The tree may hold no node the pass cannot differentiate: a node whose phases followed a previous solution, or a
 # `GivenSystem` child unless `given_independent` declares it independent of the parameters.
 function _check_differentiable(sys::System; given_independent::Bool)
-    stack = MaterializedNode[sys.root]
-    while !isempty(stack)
-        mn = pop!(stack)
+    for mn in _all_nodes(sys.root)
         if mn.node isa GivenSystem
             given_independent && continue
             throw(ArgumentError("the tree has the child GivenSystem :$(mn.node.mode), whose energies and operators are " *
@@ -534,7 +532,6 @@ function _check_differentiable(sys::System; given_independent::Bool)
         mn.retained.followed &&
             throw(ArgumentError("the phases of the node on modes $(modes(mn.node)) followed a previous solution, " *
                                 "which cannot be differentiated; re-materialize at this point without `previous`"))
-        append!(stack, reverse!([c for c in mn.children if c isa MaterializedNode]))       # axis order
     end
     return nothing
 end

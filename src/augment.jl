@@ -39,9 +39,6 @@ function _reduced_terms(parent::Node, terms::Vector{Term})
     return Term[t for t in terms if t in straddling || reaches(t)]
 end
 
-# The sorted key of the factors of `t` on the modes in `inside`.
-_key_in(t::Term, inside) = filter(((m, p),) -> m in inside, _factor_key(t))
-
 """
     child_keys(parent, terms, child) -> Vector{_FactorKey}
 

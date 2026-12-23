@@ -132,16 +132,8 @@ end
 
 _subnodes(node::Node) = (ch for ch in node.children if ch isa Node)
 
-function _all_nodes(root::Node)
-    out = Node[]
-    stack = Node[root]
-    while !isempty(stack)
-        n = pop!(stack)
-        push!(out, n)
-        append!(stack, reverse!(collect(_subnodes(n))))
-    end
-    return out
-end
+# Every node of a tree (of `Node`s or of `MaterializedNode`s), each before its children, children in axis order.
+_all_nodes(root) = reduce(vcat, (_all_nodes(ch) for ch in _subnodes(root)); init=[root])
 
 """
     route(root, terms) -> IdDict{Node,Vector{Term}}
@@ -158,18 +150,11 @@ function route(root::Node, terms::Vector{Term})
                 throw(ArgumentError("mode :$m appears in a term but is not in the tree"))
             push!(seen, m)
         end
-        node = root
-        while true
-            ms = modes(t)
-            next = nothing
-            for ch in _subnodes(node)
-                if all(in(modes(ch)), ms)
-                    next = ch
-                    break
-                end
-            end
-            (next === nothing || isempty(ms)) && break
-            node = next
+        ms, node = modes(t), root
+        while !isempty(ms)
+            i = findfirst(ch -> ch isa Node && all(in(modes(ch)), ms), node.children)
+            i === nothing && break
+            node = node.children[i]
         end
         push!(routed[node], t)
     end
@@ -189,70 +174,42 @@ function _axis_groups(node::Node, K::_FactorKey)
 end
 _axis_groups(node::Node, t::Term) = _axis_groups(node, _factor_key(t))
 
-# The sorted key of `t`'s factors that lie inside `node`.
-# For an ancestor's term these all fall in one child of that ancestor, so they are one group:
-# a single port if there is one factor, a joint port if there are two or more.
-_inside_key(node::Node, t::Term, inside=Set(modes(node))) = filter(((m, p),) -> m in inside, _factor_key(t))
+# The entries of a factor key, or of the sorted key of the term `t`, on the modes in `inside`.
+# For an ancestor's term and the modes of one of its nodes these all fall in one child of that ancestor. They make a
+# single port when there is one factor, and a joint port when there are two or more.
+_key_in(K::_FactorKey, inside) = filter(((m, _),) -> m in inside, K)
+_key_in(t::Term, inside) = _key_in(_factor_key(t), inside)
 
 """
-    required_ports(root, routed) -> IdDict{Node,Vector{Tuple{Symbol,Port}}}
+    required_ports(root, routed) -> (ports, joint_ports)
 
-The `(mode, port)` operators each node must expose to its ancestors.
-They are deduplicated and come in this order.
-First, a factor of a term routed to a strict ancestor, when it is the term's only factor inside the node
-(two or more factors inside the node make a joint port, see [`required_joint_ports`](@ref)).
-Next, each strict ancestor's `ports_needed(keep)` and `ports` on modes inside the node, outermost ancestor
-first (an ancestor forms those ports from its children's, so every node on the path down to the
-mode's leaf exposes them). Last, the node's own `ports_needed(keep)` and `ports`.
+The operators each node must expose to its ancestors, as two dictionaries by node.
+`ports[node]` lists `(mode, port)` pairs and `joint_ports[node]` sorted factor keys. Both have no duplicates.
+
+A term routed to a strict ancestor needs a port when it has one factor inside the node, and a joint port when it has two
+or more. These come first, in order of first appearance.
+Next in `ports` are each strict ancestor's `ports_needed(keep)` and `ports` on modes inside the node, outermost ancestor
+first. An ancestor forms those ports from its children's, so every node on the path down to the mode's leaf exposes
+them. Last are the node's own `ports_needed(keep)` and `ports`.
 """
 function required_ports(root::Node, routed::IdDict)
-    out = IdDict{Node,Vector{Tuple{Symbol,Port}}}()
+    ports = IdDict{Node,Vector{Tuple{Symbol,Port}}}()
+    joint_ports = IdDict{Node,Vector{_FactorKey}}()
     function visit(node::Node, ancestors::Vector{Node})
-        req = Tuple{Symbol,Port}[]
-        if !isempty(ancestors)
-            inside = Set(modes(node))
-            for a in ancestors, t in get(routed, a, Term[])
-                K = _inside_key(node, t, inside)
-                length(K) == 1 && push!(req, only(K))
-            end
-            for a in ancestors, (m, p) in Iterators.flatten((ports_needed(a.keep), a.ports))
-                m in inside && push!(req, (m, p))
-            end
+        inside = Set(modes(node))
+        single, joint = Tuple{Symbol,Port}[], _FactorKey[]
+        for a in ancestors, t in get(routed, a, Term[])
+            K = _key_in(t, inside)
+            length(K) == 1 && push!(single, only(K))
+            length(K) >= 2 && push!(joint, K)
         end
-        append!(req, ports_needed(node.keep))
-        append!(req, node.ports)
-        out[node] = unique!(req)
-        for ch in _subnodes(node)
-            visit(ch, vcat(ancestors, node))
+        for a in ancestors, (m, p) in Iterators.flatten((ports_needed(a.keep), a.ports))
+            m in inside && push!(single, (m, p))
         end
+        append!(single, ports_needed(node.keep), node.ports)
+        ports[node], joint_ports[node] = unique!(single), unique!(joint)
+        foreach(ch -> visit(ch, vcat(ancestors, node)), _subnodes(node))
     end
     visit(root, Node[])
-    return out
-end
-
-"""
-    required_joint_ports(root, routed) -> IdDict{Node,Vector{_FactorKey}}
-
-The joint ports each node must expose to its ancestors. These are the sorted keys of the factors inside the node
-of terms routed to strict ancestors, when a term has two or more such factors.
-They are deduplicated and in order of first appearance. A node with no joint request maps to an empty vector.
-"""
-function required_joint_ports(root::Node, routed::IdDict)
-    out = IdDict{Node,Vector{_FactorKey}}()
-    function visit(node::Node, ancestors::Vector{Node})
-        req = _FactorKey[]
-        if !isempty(ancestors)
-            inside = Set(modes(node))
-            for a in ancestors, t in get(routed, a, Term[])
-                K = _inside_key(node, t, inside)
-                length(K) >= 2 && push!(req, K)
-            end
-        end
-        out[node] = unique!(req)
-        for ch in _subnodes(node)
-            visit(ch, vcat(ancestors, node))
-        end
-    end
-    visit(root, Node[])
-    return out
+    return ports, joint_ports
 end
