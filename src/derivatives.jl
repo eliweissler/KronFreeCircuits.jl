@@ -317,6 +317,7 @@ end
 # The pass through the whole tree, and the API.
 
 _pairkey(x::Symbol, λ::Symbol) = x <= λ ? (x, λ) : (λ, x)
+_name_list(names) = join(":" .* string.(names), ", ")                              # for messages
 
 """
     Derivatives
@@ -415,7 +416,7 @@ function derivatives(sys::System; wrt, order::Int=1, mixed=(), scale::NamedTuple
     isempty(mixed_pairs) || order == 2 ||
         throw(ArgumentError("`mixed` pairs are second derivatives and need order = 2, got order = $order"))
     for (k, v) in pairs(scale)
-        k in params || throw(ArgumentError("`scale` has an entry for :$k, which is not in `wrt` ($(join(":" .* string.(params), ", ")))"))
+        k in params || throw(ArgumentError("`scale` has an entry for :$k, which is not in `wrt` ($(_name_list(params)))"))
         v isa Real && isfinite(v) && v > 0 ||
             throw(ArgumentError("`scale` for :$k must be a positive finite number, got $v"))
     end
@@ -461,7 +462,7 @@ function _check_mixed(mixed, params::Vector{Symbol})
                                        "along one parameter alone is computed for every parameter of `wrt`"))
         for s in (x, λ)
             s in params || throw(ArgumentError("the mixed pair $(repr(p)) names :$s, which is not in `wrt` " *
-                                               "($(join(":" .* string.(params), ", ")))"))
+                                               "($(_name_list(params)))"))
         end
         key = _pairkey(x, λ)
         key in out || push!(out, key)
@@ -477,7 +478,7 @@ function _check_wrt(wrt, θ::NamedTuple)
     for x in names
         x isa Symbol || throw(ArgumentError("`wrt` must hold parameter names (Symbols), got $(repr(x))"))
         x in keys(θ) || throw(ArgumentError("`wrt` names :$x, which is not a parameter of the system; its parameters " *
-                                            "are $(join(":" .* string.(keys(θ)), ", "))"))
+                                            "are $(_name_list(keys(θ)))"))
     end
     return unique(Symbol[x for x in names])
 end
@@ -492,7 +493,7 @@ function _check_used(sys::System, routed, params::Vector{Symbol})
         used && continue
         sys.spec !== nothing && !(x in sys.spec.parameters) &&
             throw(ArgumentError("`wrt` names :$x, which nothing in this system depends on and which its spec does not " *
-                                "declare; the spec's parameters are $(join(":" .* string.(sys.spec.parameters), ", "))"))
+                                "declare; the spec's parameters are $(_name_list(sys.spec.parameters))"))
         @warn "nothing in this system depends on :$x; its derivatives are zero"
     end
     return nothing
@@ -634,7 +635,7 @@ end
 # The root's derivative data along `x`, or along the pair `(x, λ)`.
 function _root_data(d::Derivatives, x::Symbol)
     haskey(d.first, x) ||
-        throw(ArgumentError("no first derivative along :$x was computed; available: $(join(":" .* string.(d.wrt), ", "))"))
+        throw(ArgumentError("no first derivative along :$x was computed; available: $(_name_list(d.wrt))"))
     return d.first[x]
 end
 function _root_data(d::Derivatives, x::Symbol, λ::Symbol)
