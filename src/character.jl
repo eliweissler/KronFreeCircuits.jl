@@ -1,5 +1,5 @@
-# How complex conjugation acts on each port's operator (spec Section 20f):
-# `conj(O_p) = σ_p O_{π(p)}` with a sign σ_p and an involution π on ports.
+# How complex conjugation acts on each port's operator, `conj(O_p) = σ_p O_{π(p)}` with a sign σ_p and an involution π on
+# ports, and how that decides whether a node runs in real arithmetic (the manual's "Real arithmetic" page).
 
 """
     PortCharacter(kind, partner)
@@ -65,7 +65,7 @@ function character(g::GivenSystem, p::Port)
     return PortCharacter(:general, p)
 end
 
-# ---- Node classification: the node test of spec Section 20f ----
+# ---- Node classification ----
 
 const _TEST_SEED = 0x6b66      # the fixed seed of the three test points
 const _TEST_RTOL = 1e-12       # agreement relative to the larger modulus
@@ -220,7 +220,7 @@ function _term_reason(ts::Vector{Term}, constant::Union{Nothing,Coefficient}, le
     return nothing
 end
 
-# All system parameters are real (spec Section 20f, "Real inputs"): a complex amplitude is passed as two real parameters.
+# All system parameters are real. A complex amplitude is passed as two real parameters.
 function _check_real_parameters(@nospecialize(θ::NamedTuple))
     for (k, v) in pairs(θ)
         v isa Real || throw(ArgumentError("parameter :$k = $(repr(v)) is of type $(typeof(v)); all system parameters must be " *
@@ -265,7 +265,7 @@ function classify(root::Node, routed::IdDict, constant::Coefficient, @nospeciali
     return out
 end
 
-# ---- The real operator of a real node (spec Section 20f, "The real operator") ----
+# ---- The real operator of a real node ----
 
 # The canonical port of a factor's conjugation orbit and the sign `s` with `imagpart(O_p) = s · imagpart(O_canonical)`.
 # A paired port's orbit is `{Port(kind, k), Port(kind, -k)}` and its canonical port the one with `k > 0`, since

@@ -72,8 +72,8 @@ function _complex_construct(ex)
     return nothing
 end
 
-# Every spec expression is real-valued (spec Section 20f, "Real inputs"): complex structure enters only through the
-# package's own phase factors and the bases' operators.
+# Every spec expression is real-valued. Complex structure enters only through the package's own phase factors and the
+# bases' operators.
 function _coefficient(x, params::Vector{Symbol}, where_::AbstractString)
     x isa Real && !(x isa Bool) && return Coefficient(x)
     x isa AbstractString || _spec_error("$where_ must be an expression string, got $(repr(x))")

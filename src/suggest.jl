@@ -1,15 +1,5 @@
 # Grids per frame: a basis for each mode of a spec, sized from the mode's own scales, and a check of a solved grid leaf.
 
-# suggest_bases, the grid of a mode i that is not compact. With E_C = E_C[i,i] and E_L = E_L[i,i] the zero-point width
-# is zpf = (2 E_C / E_L)^(1/4) and the oscillator frequency ω = sqrt(8 E_C E_L). ΣE_J is the sum of |energy| over the
-# cosines whose omega[i] is nonzero, and k_max the largest |omega[i]| among them. The grid spans
-# c[i] ± extent with extent = extent_scale * max(12 zpf, sqrt(2 (2 ΣE_J + 12 ω + 4 E_C) / E_L)). Its centre
-# c = -E_L⁺ flux_linear is the minimum of the inductive part ½ φᵀ E_L φ + φᵀ flux_linear of the potential, over the
-# modes that are not compact with the compact ones at 0, E_L⁺ the pseudo-inverse of E_L on those modes. Its step is
-# min(zpf / 6, π / (6 k_max)), or zpf / 6 when no cosine touches the mode, and it has
-# min(ceil(2 extent / step) + 1, max_points) points. The 12 zpf floor is set by the tails of the kept states, which
-# decay on the scale of zpf beyond the well. When the floor sets the extent and zpf / 6 the step, the grid has 145
-# points, inside the default cap.
 """
     suggest_bases(spec, θ = (;); charge_cutoff = 16, max_points = 160, extent_scale = 1.0, order = 8,
                   when_capped = :warn) -> Vector{Pair{Symbol,Basis}}
@@ -59,6 +49,8 @@ function suggest_bases(spec::Spec, θ::NamedTuple = (;); charge_cutoff::Int = 16
         ω = sqrt(8 * E_C * E_L)
         touching = [c for c in spec.cosines if c.omega[i] != 0]
         ΣE_J = sum((abs(real(c.energy(θ))) for c in touching); init = 0.0)
+        # The floor of 12 zpf holds the tails of the kept states, which decay on the scale of zpf beyond the well. With that
+        # half-width and a step of zpf / 6 the grid has 145 points, inside the default cap.
         extent = extent_scale * max(12 * zpf, sqrt(2 * (2 * ΣE_J + 12 * ω + 4 * E_C) / E_L))
         step = isempty(touching) ? zpf / 6 : min(zpf / 6, π / (6 * maximum(abs(c.omega[i]) for c in touching)))
         asked = ceil(Int, 2 * extent / step) + 1

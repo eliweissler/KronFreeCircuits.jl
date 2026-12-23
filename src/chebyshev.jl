@@ -291,57 +291,32 @@ function _log_gain(t::Real, λcut::Real, λmax::Real)
 end
 
 """
-    ChebyshevFilterEigen(; seed=:product, tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20,
-                         ortho=:cholqr, bound=:gershgorin, on=Array, callback=nothing, krylov=2)
+    ChebyshevFilterEigen(; seed=:product, options...)
     ChebyshevFilterEigen(solver::ChebyshevFilter, seed=solver.seed)
 
-Chebyshev-filtered subspace iteration as a LinearSolve eigenvalue algorithm, a subtype of
-`LinearSolve.AbstractEigenvalueAlgorithm`. It holds a [`ChebyshevFilter`](@ref), which documents the method, the
-options, the Krylov cycles, the stop rule and the references, and a start block `seed`. The options read as
-properties of the algorithm, as in `alg.tol`.
+[`ChebyshevFilter`](@ref) as a LinearSolve eigenvalue algorithm, with the same options (readable as `alg.tol` and so
+on) and a start block `seed`.
 
 ```julia
 using LinearSolve
-prob = EigenvalueProblem(H, num_eigenpairs=m, eigentarget=EigenvalueTarget.SmallestRealPart)
+prob = EigenvalueProblem(H; num_eigenpairs=m, eigentarget=EigenvalueTarget.SmallestRealPart)
 sol = solve(prob, KronFreeCircuits.ChebyshevFilterEigen(on=Array))
 sol.u, sol.vectors, sol.resid, sol.stats
 ```
 
-The problem's operator must be Hermitian. An operator that defines `ishermitian` is checked with it, and any other
-operator is taken to be Hermitian. Only `EigenvalueTarget.SmallestRealPart` (the lowest `num_eigenpairs`) is
-supported. A generalized problem, a shift or another target raises an `ArgumentError`.
+The operator is a `KronFreeOperator` or any object with `size`, `eltype` and `mul!` on blocks stored as `on`. It must be
+Hermitian, which is checked only when it defines `ishermitian`. Only the lowest `num_eigenpairs` can be asked for. An
+operator that is neither a `KronFreeOperator` nor an `AbstractMatrix` needs a number as `bound`.
 
-The operator is a `KronFreeOperator` or any object with `size`, `eltype` and `mul!` on blocks stored as `on`. A
-`KronFreeOperator` is copied to `on` for the solve when it is stored elsewhere, and any other operator is passed
-through `Adapt.adapt(on, A)`. With `bound=:gershgorin` the upper end of the filter interval is `gershgorin_bound`
-for a `KronFreeOperator` and the largest absolute row sum for an `AbstractMatrix`. Other operator types need a number.
+`seed` is `:product` (product states, or a random block for an operator without them), `:random`, a matrix, or a
+function `A -> block` called at every solve. The keyword `X0` of the problem or of `solve`, or a matrix in the problem's
+`u0`, is a warm start and takes precedence. A given block is used as it stands, with no random admixture, so one that
+spans an invariant subspace can miss a low state. A block of fewer than `num_eigenpairs + extra` columns is filled up
+from the `:product` start, whose columns can find that state.
 
-# The start block
-
-- `seed=:product` (the default) starts a `KronFreeOperator` from its product states, as `ChebyshevFilter` does.
-  An operator with no product structure starts from a random block. Only this seed runs Krylov cycles.
-- `seed=:random` starts from a random block.
-- `seed` may be a matrix, or a function `A -> block` called with the problem's operator at every solve. A
-  function keeps one algorithm object reusable across a parameter sweep.
-- A warm start for one solve is the problem keyword `X0`, as in `EigenvalueProblem(H, num_eigenpairs=m,
-  eigentarget=EigenvalueTarget.SmallestRealPart, X0=V)`. `X0` may also be a keyword of `solve`, and a matrix in the
-  problem's `u0` is read the same way. A warm start takes precedence over `seed`.
-
-A block given as a matrix, by a function or as a warm start is used as it stands, with no random admixture. It may
-live on the host or on `on`. A block of `k` columns, fewer than the `num_eigenpairs + extra` the iteration holds, is
-filled up with columns `k + 1` onward of the `:product` start, which carry its random admixture, or with random
-columns for an operator without product states. Extra columns are dropped. Give fewer columns than the block holds
-when the given ones could span an invariant subspace that misses a low state, so that the filling columns can find it.
-
-# The solution
-
-`sol.u` holds the energies in ascending order and `sol.vectors` the eigenvectors as columns, both on the host.
-`sol.resid` holds the true residual norm of every returned pair, from a fresh application of the operator.
-`sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
-polish_rounds, krylov)`. `krylov` is `nothing` when no cycle ran, and otherwise `(; block, cycles, rejected, matvecs,
-fallback, checked)` with the start block's width, the cycles accepted and rejected, their column applies, whether
-the solve started again with filter iterations alone and whether a wide level was tested for completeness. A solve
-that does not converge raises an error, so a returned solution always has the return code `Success`.
+`sol.u` holds the ascending energies, `sol.vectors` the eigenvectors and `sol.resid` the true residual norms, all on the
+host. `sol.stats` is a named tuple `(; converged, iterations, matvecs, locked, guards, degree, λ_cut, λ_max, floor,
+polish_rounds, krylov)`, with `matvecs` counted in columns. A solve that does not converge raises an error.
 """
 struct ChebyshevFilterEigen <: LinearSolve.AbstractEigenvalueAlgorithm
     solver::ChebyshevFilter
@@ -697,6 +672,8 @@ function _chebyshev_solve(s::ChebyshevFilter, op, m::Int, start)
     E, V, resid, floor, polish_rounds, mv = _chebyshev_accept(s, H, view(θ, 1:nlock), X, m, hbound, λcut, λmax, deg, rng)
     Vh = adapt(Array, V)                                         # the only host copy of the vectors
     foreach(_release!, (Q, HQ, bufs..., X, HX, V))
+    # `fallback` says whether the solve started again with filter steps alone, `checked` whether a wide level was tested
+    # for completeness
     krylov = cycles + rejected == 0 ? nothing : (; block=kb, cycles, rejected, matvecs=kmatvecs, fallback, checked)
     stats = (; converged=m, iterations=it, matvecs=matvecs + mv, locked=nlock, guards=need - m, degree=deg, λ_cut=λcut,
              λ_max=λmax, floor, polish_rounds, krylov)

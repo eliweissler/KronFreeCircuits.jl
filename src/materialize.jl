@@ -104,12 +104,6 @@ System(root::MaterializedNode, spec, terms::Vector{Term}, θ::NamedTuple, consta
 const _EDGE_TOL = 1e-6
 const _HYBRID_RATIO = 0.5
 
-# materialize, notes for developers. The `follow` rule and the `:follow` phase compare physical overlaps. The previous
-# kept vectors are first transported into the current product basis through the overlaps of the previous and current
-# child kept states, computed recursively (the identity on basis axes). Overlaps across different primitive bases are
-# not implemented, and equal dimensions alone do not establish the same basis, hence the error. A retaining Dense node
-# computes its full decomposition and stores the whole spectrum. An augmented node's ports and joint ports that the
-# tree needs and it lacks are formed from its kept vectors, and its ancestors' operators are built as on a solved child.
 """
     materialize(root, spec, θ; previous=nothing, extra_terms=Term[], augmented=AugmentedChild[]) -> System
     materialize(root, terms, θ; constant=Coefficient(0), previous=nothing, modetypes=Dict(), augmented=AugmentedChild[]) -> System
@@ -320,7 +314,7 @@ _same_basis(a::GivenSystem, b::GivenSystem) = a.mode == b.mode && length(a.energ
 
 # Check that `prev` and the current `children` (with product dims `dims`) can be compared through
 # physical overlaps: the same dims, a node on the same axes, and the same basis (`_same_basis`) on the
-# basis axes.
+# basis axes. Equal dimensions alone do not establish the same basis.
 function _check_transportable(prev::MaterializedNode, children, dims)
     prev.dims == dims ||
         throw(ArgumentError("physical overlap with the previous solution: its product dims $(prev.dims) differ " *
@@ -460,7 +454,7 @@ function _resolve_node_solver(node::Node, children)
     return s
 end
 
-# (2)-(3) The node's operator at θ: its routed `terms` on the children's local operators, one per axis (`_axis_ops`: a
+# The node's operator at θ: its routed `terms` on the children's local operators, one per axis (`_axis_ops`: a
 # basis child's, a node child's port, or a node child's joint port for two or more factors inside it), each node child's
 # kept energies on its axis, and `constant`.
 # With `real` (a node classified real) it is built from real data only: `Float64` terms from
@@ -545,7 +539,7 @@ end
 # is a real operator on its own.
 # A summed term keeps the components of the first term on its key, its coefficient mapped onto them by that term's sign.
 # A factor's character is its port's in the leaf of its mode, and a joint port's its key's (`_key_kind`), which a
-# real node child's ports carry (spec Section 20f).
+# real node child's ports carry.
 function _real_node_terms(node::Node, children, terms::Vector{Term}, θ::NamedTuple)
     leaves = _mode_leaves(node)
     index = Dict{Vector{Tuple{Int,_FactorKey,Bool}},Int}()
@@ -583,7 +577,7 @@ end
 # else a copy of its kept vectors (raw coefficients, in kept order) truncated to `m` columns or
 # padded on the right with `randn` columns (never zeros, which the solver rejects) of element type `T`.
 # Real previous vectors are converted for a complex operator; complex ones are dropped (a cold start) for a real
-# operator (spec Section 20f; only when `arithmetic` or the term list changed between the calls).
+# operator (only when `arithmetic` or the term list changed between the calls).
 # Truncation follows the kept order, not energy order (a previous kept with a reordered `indices`
 # rule contributes its first columns); the solver's guard columns recover any lower states.
 function _initial_block(prev, dims, m::Int, ::Type{T}) where {T}
@@ -684,15 +678,15 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
     # The LOBPCG initial block stays raw; the selection and the phase compare transported vectors.
     reference = _previous_reference(node, prev, children, dims)
 
-    # (2)-(3) The node's operator, built for the resolved solver (Auto() picks one by the node's shape).
-    # A node classified real (whose child nodes are then all real) runs in real arithmetic; its operator takes the
-    # children's ports by their components (spec Section 20f, "The real operator").
+    # The node's operator, built for the resolved solver (Auto() picks one by the node's shape).
+    # A node classified real (whose child nodes are then all real) runs in real arithmetic, and its operator takes the
+    # children's ports by their real and imaginary parts (`_real_node_terms`).
     t0 = time_ns()
     solver = _resolve_node_solver(node, children)
     H = _node_operator(node, solver, children, terms, θ, constant; real)
     t1 = time_ns()
 
-    # (4) Diagonalize.
+    # Diagonalize.
     _dense_too_large(solver, prod(dims)) &&
         @warn("Dense node on modes $(modes(node)) has product dimension $(prod(dims)) > $_DENSE_WARN_DIM; " *
               (all(c -> c isa Basis, children) ?
@@ -710,7 +704,7 @@ function _solve_node(node::Node, children::Vector{Any}, terms::Vector{Term}, θ:
                             "$(min(size(Vall, 2), length(Eall))) eigenpairs, fewer than the $m it was asked to compute"))
     E, V = size(Vall, 2) == m ? (Eall, Vall) : (Eall[1:m], Vall[:, 1:m])
 
-    # (5)-(7) Ports the selection rule inspects, on all computed vectors; select; slice.
+    # Ports the selection rule inspects, on all computed vectors; select; slice.
     # Selection rules see only moduli (port elements, overlaps), so phases are fixed on the kept
     # vectors only (fixing them on every computed vector would cost a pass over all of them and
     # warn for high states with no weight on the mask), and `_assemble_node` rotates the selection ports to match.
@@ -761,9 +755,9 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
     # :follow makes each physical overlap with the previous kept vector real and positive; with no previous
     # solution, :positive_sector is used instead.  :positive_sector makes, at a leaf, the largest
     # entry on the positive sector real and positive; at a branch, the exact full-space amplitude at
-    # the joint peak of the dominant product component (`branch_peak_phase`), the argmax restricted
+    # the joint peak of the dominant product component (`_joint_peak_amplitude` in phase.jl), the argmax restricted
     # to the positive sector on basis-child axes only (node-child masks are all true).
-    # Peaks are taken on the unphased vectors, as fix_phases! and branch_peak_phase do.
+    # Peaks are taken on the unphased vectors, as `fix_phases!` takes them.
     # On real vectors every phase is a sign (`_unphase`), so a real node never acquires complex vectors: at a real
     # branch the joint-peak amplitude is real (its children's peak amplitudes are), and its sign is used.
     mask = _kronaxes(_childmask(c) for c in children)
@@ -784,7 +778,7 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
             C = reshape(view(V0, :, j), dims...)
             last(peaks[j]) && @warn "Branch node on modes $(modes(node)): kept state $j has no weight on the " *
                                     "phase mask; using its largest entry" maxlog=10
-            α = _joint_peak_amplitude(C, amps, peak[j])          # = branch_peak_phase(C, amps; mask=mask)
+            α = _joint_peak_amplitude(C, amps, peak[j])
             d = _peak_denominator(C, amps, peak[j])
             if !isfinite(d) || d < 1e-12 * norm(C)
                 @warn "Branch node on modes $(modes(node)): kept state $j: its dominant product component's own " *
@@ -804,7 +798,7 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
     # Exact full-space amplitudes of the kept states at each kept state's peak point.
     peak_amps = isleaf ? V[peak, :] : _peak_map(dims, peak, V, amps)
 
-    # (8) The remaining required ports, then the joint ports, on the phase-fixed kept vectors.
+    # The remaining required ports, then the joint ports, on the phase-fixed kept vectors.
     for (mode, p) in ports
         haskey(nodeports, (mode, p)) && continue
         nodeports[(mode, p)] = _joint_port(node, leaves, children, dims, V, [(mode, p)])
@@ -814,7 +808,7 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
         nodejoint[K] = _joint_port(node, leaves, children, dims, V, K)
     end
 
-    # (9) Grid edge support of the kept states.
+    # Grid edge support of the kept states.
     for (a, c) in enumerate(children)
         c isa PhaseGrid || continue
         s = _edge_support(V, dims, a, c.order ÷ 2)
