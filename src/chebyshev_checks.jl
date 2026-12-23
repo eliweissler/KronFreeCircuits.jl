@@ -51,9 +51,7 @@ end
 # `m` outside `1:N`, or `bound = :gershgorin` on an operator type with no spectral bound (`ub` is `nothing`, the
 # plain-matrix lines of that testset).
 function _check_solve(s, op, m::Int, ub)
-    N = size(op, 1)
-    m >= 1 || throw(ArgumentError("ChebyshevFilter requires m >= 1, got $m"))
-    m <= N || throw(ArgumentError("ChebyshevFilter: m = $m exceeds the operator dimension $N"))
+    _check_count("ChebyshevFilter", m, size(op, 1))
     s.bound === :gershgorin && ub === nothing &&
         throw(ArgumentError("ChebyshevFilter: no spectral bound is known for an operator of type $(typeof(op)), pass " *
                             "bound = an upper bound on its largest eigenvalue"))
@@ -68,12 +66,6 @@ function _check_start_block(start, N::Int)
         throw(ArgumentError("ChebyshevFilter: the start block has $(size(start, 1)) rows, the operator dimension is $N"))
     return nothing
 end
-
-# Device storage without the CUDA extension, where the solve would run on allocating fallback methods. No test
-# reaches it, since the device tests load the extension.
-_check_storage(on) = on === Array || Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt) !== nothing ||
-    throw(ArgumentError("ChebyshevFilter(on=$on) needs `using CUDA, cuTENSOR` so the KronFreeCircuits CUDA extension " *
-                        "loads; without it the device path falls back to allocating methods"))
 
 # The spectral bound
 
@@ -235,24 +227,6 @@ _check_maxiter(s, it::Int, θ, res, nlock::Int, m::Int, need::Int, floor::Real, 
           (0 < deg < s.degree ? "; the last filter ran at degree $deg of $(s.degree), lowered by the amplification " *
                                 "cap 1/√eps (a narrow spectrum), so more iterations may be needed" : "") *
           _weak_filter_hint(s, θ, m, λcut, λmax, deg))
-
-# Acceptance
-
-# The residual a returned pair may have, the rule shared with `ShiftInvert`.
-_accept_limit(s, floor::Real) = max(s.tol, floor)
-
-# The last line of defence, on true residuals from a fresh application of the operator, so no returned pair depends
-# on the Rayleigh–Ritz residuals the locks used. Reached by "ChebyshevFilter accepts by ShiftInvert's rule" and the
-# stiff survey.
-function _check_accepted(s, resid::AbstractVector, floor::Real)
-    worst, jw = findmax(resid)
-    worst <= _accept_limit(s, floor) ||
-        error("ChebyshevFilter: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds " *
-              (floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)") * " on return")
-    worst > s.tol && @debug "ChebyshevFilter: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
-                            "at the roundoff floor 10 eps‖H‖ = $floor"
-    return nothing
-end
 
 # Krylov cycles
 

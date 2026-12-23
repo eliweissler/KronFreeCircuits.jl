@@ -257,15 +257,6 @@ function _rayleigh_ritz!(Xa, HXa, W, HW)
     return F.values
 end
 
-# Residual norms ‖HX_j − θ_j X_j‖ (host vector), with S scratch of X's size (it may be HX itself).
-function _residual_norms!(S, X, HX, θ::AbstractVector)
-    S .= HX .- X .* _to_storage(X, reshape(θ, 1, :))
-    return vec(Array(_colnorms(S)))
-end
-
-# True residual norms of the pairs (E, V), with a fresh application of `H`.
-_true_residuals(H, E::AbstractVector, V::AbstractMatrix) = (HV = mul!(similar(V), H, V); _residual_norms!(HV, V, HV, E))
-
 # The lower end of the damped interval is the largest Ritz value θ_nb of the block (Zhou–Saad's choice), so every
 # block direction is amplified. A cut at θ_{m+1} took 2 to 3 times the iterations on the zero-pi leaf. A block that
 # reaches the top of the spectrum can hold Ritz values at λ_max up to round-off, so the cut is the largest Ritz
@@ -376,30 +367,18 @@ _chebyshev_upper_bound(A::AbstractMatrix) = maximum(sum(abs, A; dims=2))
 _chebyshev_upper_bound(A) = nothing
 
 # The operator stored as `on`, ready to apply blocks of `nb` columns.
-function _chebyshev_operator(H::KronFreeOperator, on, nb::Int)
-    _check_storage(on)
-    H = _on_storage(H, on; capacity=max(nb, _block_capacity(H)))
-    return _block_capacity(H) < nb ? with_block_capacity(H, nb) : H
-end
+_chebyshev_operator(H::KronFreeOperator, on, nb::Int) = (_check_storage("ChebyshevFilter", on); _solver_operator(H, on, nb))
 _chebyshev_operator(A, on, nb::Int) = adapt(on, A)
 
 # The lowest `nb` orthonormal product states on the storage `on`, or `nothing` when the operator has none.
 _product_block(H::KronFreeOperator, on, nb::Int) = maximum(H.dims) <= _SEED_AXIS_MAX ? product_seed(H, nb, on) : nothing
 _product_block(A, on, nb::Int) = nothing
 
-# The start block of `seed = :product` on the host, or `nothing`. It is the product states plus, column by column, a
-# random vector of norm `_SEED_ADMIXTURE` times the column's, from a fixed generator, so the seed is reproducible.
+# The start block of `seed = :product` on the host, or `nothing`. It is the product states plus the random admixture
+# `_SEED_ADMIXTURE`, which is the same in every solve.
 function _product_start(A, ::Type{T}, nb::Int) where {T}
     P = _product_block(A, Array, nb)
-    P === nothing && return nothing
-    X = convert(Matrix{T}, P)
-    rng = Random.MersenneTwister(0x4346)
-    for j in axes(X, 2)
-        c = view(X, :, j)
-        r = randn(rng, T, length(c))
-        c .+= (_SEED_ADMIXTURE * norm(c) / norm(r)) .* r
-    end
-    return X
+    return P === nothing ? nothing : _perturb_columns!(convert(Matrix{T}, P), _SEED_ADMIXTURE, 0x4346)
 end
 
 # The host start block of `nb` columns from `start`, which is `:product`, `:random` or a matrix. A matrix of k columns
@@ -558,7 +537,7 @@ function _chebyshev_accept(s, H, θ::AbstractVector, X::AbstractMatrix, m::Int, 
         _release!(V)
         E, V, resid = Ep, Vp, rp
     end
-    _check_accepted(s, resid, floor)
+    _check_accepted(s, resid, floor, " on return")
     return E, V, resid, floor, rounds, applies
 end
 

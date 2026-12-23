@@ -213,21 +213,20 @@ _lobpcg_preconditioner(s::LOBPCG, D, width::Int) =
     s.preconditioner === :ritz ? RitzJacobi(D, width; eta=s.eta) :
     s.preconditioner === :jacobi ? FixedJacobi(D) : I
 
-# A warm-start block with each column perturbed by a vector of norm sqrt(eps) times the
-# column's norm, along a fixed pseudo-random unit direction (its own MersenneTwister, never the
-# global RNG). An exactly zero residual column would otherwise become NaN in the eigensolver's
-# orthogonalization.
-function _perturbed_seed(T, X0)
-    X = Matrix{T}(Array(X0))
-    rng = Random.MersenneTwister(0x4b46)
-    δ = sqrt(eps(real(T)))
-    for j in axes(X, 2)
-        c = view(X, :, j)
+# Add to each column of `X` a random vector of norm `δ` times the column's own, from a generator seeded by `seed` and never
+# the global one.
+function _perturb_columns!(X::Matrix{T}, δ::Real, seed) where {T}
+    rng = Random.MersenneTwister(seed)
+    for c in eachcol(X)
         r = randn(rng, T, length(c))
         c .+= (δ * norm(c) / norm(r)) .* r
     end
     return X
 end
+
+# A start block perturbed by √eps relative. An exactly zero residual column would otherwise become NaN in the
+# eigensolver's orthogonalization.
+_perturbed_seed(T, X0) = _perturb_columns!(Matrix{T}(Array(X0)), sqrt(eps(real(T))), 0x4b46)
 
 # The first m columns and the guard columns (`nothing`: random) of the initial block. `P` is the
 # unperturbed `product_seed(H, m + g)` or `nothing` (`seed=:random`). A warm start (`X0`) perturbs X0 and
@@ -262,10 +261,7 @@ a warning for a warm start and a debug message for the product seed. Unconverged
 retried.
 """
 function lobpcg_solve(s::LOBPCG, H::KronFreeOperator, m::Int; X0=nothing)
-    if s.on !== Array && Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt) === nothing
-        throw(ArgumentError("LOBPCG(on=$(s.on)) needs `using CUDA, cuTENSOR` so the KronFreeCircuits CUDA extension loads; " *
-                            "without it the device path falls back to allocating methods"))
-    end
+    _check_storage("LOBPCG", s.on)
     N = size(H, 1)
     m >= 1 || throw(ArgumentError("LOBPCG requires m >= 1, got $m"))
     N >= 3m + 5 || throw(ArgumentError("LOBPCG needs N ≥ 3m + 5, got N = $N for m = $m; " *
@@ -292,8 +288,7 @@ function lobpcg_solve(s::LOBPCG, H::KronFreeOperator, m::Int; X0=nothing)
     # The product seed is built on the host from the operator as given, before it moves to `s.on`.
     # It supplies the whole cold block, or the guard columns of a warm start (the next product states by energy).
     pseed = s.seed === :product ? product_seed(H, w) : nothing
-    H = _on_storage(H, s.on; capacity=max(w, _block_capacity(H)))   # the operator lives with the block
-    _block_capacity(H) < w && (H = with_block_capacity(H, w))
+    H = _solver_operator(H, s.on, w)
     D = adapt(s.on, _full_diagonal(H))
     # An exception from the user's callback propagates unchanged, without the recovery retry.
     user_threw = Ref(false)

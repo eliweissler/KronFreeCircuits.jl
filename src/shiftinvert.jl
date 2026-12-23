@@ -227,25 +227,11 @@ function _polish(A::SparseMatrixCSC, F, V::AbstractMatrix)
     return G.values, Q * G.vectors
 end
 
-# Acceptance: the true residual of every returned pair, with the package operator, at most max(tol, `floor`), the
-# rule shared with ChebyshevFilter (`_residual_floor`).
-function _check_residuals(s::ShiftInvert, H::KronFreeOperator, E::AbstractVector, V::AbstractMatrix, floor::Real)
-    worst, jw = _worst_true_residual(H, E, V)
-    bound = floor > s.tol ? "the roundoff floor 10 eps‖H‖ = $floor (above tol = $(s.tol))" : "tol = $(s.tol)"
-    worst <= max(s.tol, floor) ||
-        error("ShiftInvert: the true residual ‖H v − E v‖ = $worst of pair $jw exceeds $bound " *
-              "(inner_tol = $(s.inner_tol) on the inverted operator); tighten inner_tol")
-    worst > s.tol && @debug "ShiftInvert: the true residual $worst of pair $jw exceeds tol = $(s.tol) and is accepted " *
-                            "at the roundoff floor 10 eps‖H‖ = $floor"
-    return nothing
-end
-
 function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     H.on === Array || throw(ArgumentError("ShiftInvert is a CPU solver, but the operator is stored on $(H.on); " *
                                           "use LOBPCG for device storage"))
     n = size(H, 1)
-    m >= 1 || throw(ArgumentError("ShiftInvert requires m >= 1, got $m"))
-    m <= n || throw(ArgumentError("ShiftInvert: m = $m exceeds the operator dimension $n"))
+    _check_count("ShiftInvert", m, n)
 
     A = sparse(H; maxnnz=s.maxnnz)
     # One exactly Hermitian matrix for the estimate and every factorization: the assembled matrix is
@@ -293,7 +279,8 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     E = Vector{real(eltype(H))}(Eall[1:m])
     V = Matrix{eltype(H)}(Vall[:, 1:m])
     try
-        _check_residuals(s, H, E, V, _residual_floor(gershgorin_bound(H), E[1]))
+        _check_accepted(s, _true_residuals(H, E, V), _residual_floor(gershgorin_bound(H), E[1]),
+                        " (inner_tol = $(s.inner_tol) on the inverted operator); tighten inner_tol")
     catch err
         # An explicit shift within √eps of an eigenvalue factors (LU succeeds) but the inverse's huge
         # eigenvalue there swamps the others: name the shift rather than inner_tol.
