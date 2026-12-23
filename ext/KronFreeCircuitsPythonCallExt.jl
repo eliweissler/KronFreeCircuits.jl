@@ -482,53 +482,6 @@ function _record_mismatch(a::Spec, b::Spec)::Union{Nothing,String}
     return nothing
 end
 
-"""
-    record_json(spec::Spec; circuit::Py, frame=nothing, values=nothing, metadata::NamedTuple=(;), zero_rtol=1e-12,
-                zero_atol=0.0, check::Bool=true) -> String
-
-The record of a run that solved `spec`, as JSON text.
-It is a kronfree-spec version 1 document whose spec fields are those of `spec` as [`spec_json`](@ref) writes them, so `parse_spec` of the text gives `spec` back coefficient for coefficient.
-It is also a circuit-quantization record that `circuit_quantization.load_record` rebuilds.
-Nothing in the spec fields is recomputed from `circuit`, `frame` or `values`.
-
-`circuit` is the circuit-quantization `Result` the run started from, and `frame` a square real matrix `S` (or `nothing`) taking it to the coordinates `φ = S φ′` of the spec, checked exactly as `Spec(res; frame)` checks it.
-The blocks `_circuit`, `_frame`, `_values` and `_generator` are those of `circuit_quantization.to_record` of `circuit` in the frame `frame`.
-The spec fields that `to_record` also writes are not kept.
-`values` gives the parameter values in the frame of `circuit`, exactly as `QuantizedCircuit(circuit; values)` takes them and checked by the same rules.
-It is a `NamedTuple`, or an `AbstractDict` keyed by `Symbol`s or strings, with a finite real number for every parameter of `Spec(circuit)`.
-In the new frame a compact mode's sector label `n_g{j}` is a fresh parameter (see `Spec(res; frame)`), so `_values` gives it `S_ccᵀ n_g`, the base sector offsets transformed as circuit-quantization's numeric frame change transforms them, and every other parameter its value in `values`.
-`zero_rtol` and `zero_atol` are the round-off zeroing tolerances `spec` was built with, recorded so that the run can be rebuilt.
-They are checked as `Spec(res)` checks them and need circuit-quantization 0.1.0 or later.
-`_generator.kronfree` holds this package's version and git commit (`null` when not available), and `metadata` is written under `_metadata` and must be JSON-serializable.
-The Julia-only key `_kronfree` records the frame of `circuit` itself, `frame`, the base-frame `values` in the circuit's parameter order, and `zero_rtol` and `zero_atol`, so that [`load_record`](@ref) gives back `circuit`, `frame`, `values` and the tolerances separately.
-
-With `check = true` (the default), the spec is rebuilt from the provenance before anything is returned and compared with `spec`.
-With `values` it is rebuilt by the loop route, `Spec(QuantizedCircuit(circuit; values, mode_names), frame; zero_rtol, zero_atol)` (without `frame` when `frame === nothing`).
-Without `values` it is `Spec(circuit; frame, mode_names, zero_rtol, zero_atol)`, read from the spec fields of `to_record`'s output, which are that spec's JSON.
-In both, `mode_names` are the names of `spec`'s modes.
-The two specs must have the same parameters, mode names and mode types, the same number of cosines, and the same cosine vectors and coefficients, the coefficients evaluated at a fixed sample point of the parameters when there are any.
-Numbers are compared with relative tolerance `1e-9` of a scale.
-The scale is the largest magnitude of the numbers compared together, in either spec, but at least a floor.
-The largest energy below means the largest magnitude among `E_C`, `E_L` and the cosine energies of both specs.
-
-- An entry of `E_C` or `E_L` is compared against the largest magnitude in its matrix, with no floor.
-- An entry of `flux_linear` is compared against that vector, with the largest energy as floor.
-- An entry of `n_g`, an omega or a kappa entry is compared against its vector, with floor 1, since they are dimensionless.
-- A cosine's energy is compared against the larger of the two energies, with no floor.
-- A cosine's offset, a phase, is compared against the larger offset, with floor 1.
-- The constant is compared with the largest energy as floor.
-
-So a spec zeroed with a different tolerance than the one recorded still passes when every entry zeroed by one and not the other is below `1e-9` of its scale, and a vector of round-off passes against exact zeros.
-A mismatch is an `ArgumentError` that names the first field that differs, with both values.
-The rebuilt spec takes the mode names of `spec`, so a spec built with `mode_names` passes, and the record's circuit-quantization fields carry the same names.
-The parameters of a spec built with `subs` that replaces some of them are a mismatch, and such specs need `check = false`.
-A coefficient that cannot be evaluated at the sample point (a square root of a negative number, say) is an `ArgumentError` that names it and says that `check = false` skips the check.
-`check = false` skips the comparison, for a spec edited by hand or a loop that writes many records.
-The provenance blocks are still written from `circuit`, `frame` and `values`.
-
-Whatever `check` is, the assembled document is validated by circuit-quantization's `load_spec` before it is returned, because `circuit_quantization.load_record`, and so [`load_record`](@ref), reads the spec fields with it.
-A spec that circuit-quantization cannot read (one with `charge_cosines`, for example) is an `ArgumentError` carrying circuit-quantization's message, and no record is returned or, by `save_record`, written.
-"""
 function KronFreeCircuits.record_json(spec::Spec; circuit::Py, frame::Union{Nothing,AbstractMatrix{<:Real}}=nothing,
                                       values=nothing, metadata::NamedTuple=(;), zero_rtol::Real=_ZERO_RTOL,
                                       zero_atol::Real=_ZERO_ATOL, check::Bool=true)
@@ -598,13 +551,6 @@ function _check_record(spec::Spec, rebuilt::Spec)
     return nothing
 end
 
-"""
-    save_record(path::AbstractString, spec::Spec; circuit::Py, frame=nothing, values=nothing,
-                metadata::NamedTuple=(;), zero_rtol=1e-12, zero_atol=0.0, check::Bool=true) -> path
-
-Write [`record_json`](@ref) of `spec`, with the same keywords, to `path`, followed by a newline, and return `path`, as [`save_spec`](@ref) does for a spec.
-[`load_record`](@ref) reads the file back.
-"""
 function KronFreeCircuits.save_record(path::AbstractString, spec::Spec; circuit::Py, kwargs...)
     write(path, KronFreeCircuits.record_json(spec; circuit, kwargs...), "\n")
     return path
@@ -619,20 +565,6 @@ end
 
 _record_error(what) = throw(ArgumentError("load_record: malformed _kronfree block: $what"))
 
-"""
-    load_record(source::AbstractString) -> (; result::Py, spec::Spec, frame, values, zero_rtol, zero_atol)
-
-Read a record written by [`save_record`](@ref) or [`record_json`](@ref), from JSON text or from a file.
-`source` is JSON text when its first non-blank character is `{`, and otherwise the path of a file (write a path that begins with `{` as `./{...`).
-A missing file is an `ArgumentError`.
-`spec` is `parse_spec` of the document, the spec the run solved, as it was given to `record_json`.
-`result` is the symbolic circuit-quantization `Result` that was passed as `circuit`, rebuilt in its own frame (with its own residual frame change, if it had one) by `circuit_quantization.load_record`.
-`frame` is the `frame` that was passed (a `Matrix{Float64}`, or `nothing`), so `Spec(result; frame, zero_rtol, zero_atol)` is the symbolic spec of the run.
-`values` is the `NamedTuple` of `Float64` parameter values that was passed, in the frame of `result` and in the circuit's parameter order, or `nothing`.
-So `Spec(QuantizedCircuit(result; values), frame; zero_rtol, zero_atol)` rebuilds the spec of the run, which the check of `record_json` compared with `spec` unless the record was written with `check = false`.
-`zero_rtol` and `zero_atol` are the round-off zeroing tolerances of the run, as `Float64`.
-Nothing in the document is evaluated. Numbers are read as JSON numbers and expressions by circuit-quantization's parser.
-"""
 function KronFreeCircuits.load_record(source::AbstractString)
     text = _record_text(source)
     spec = parse_spec(text)
