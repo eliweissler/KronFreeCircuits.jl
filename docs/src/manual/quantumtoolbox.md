@@ -85,6 +85,7 @@ An empty vector gives the undriven problem.
 
 To evolve several initial states in one solve, give `qt_ket` a vector of labels.
 In the bare basis, build the Hamiltonian with `batch=true` for this.
+[Many initial states](@ref) shows a function that also spreads them over threads.
 
 This drives the charge of transmon 1 at the lowest transition frequency of the circuit, starting from a superposition of the two lowest states of transmon 1.
 It reads the charge of transmon 1 from `e_ops` in the interaction frame, from the converted states, and from a lab-frame solve.
@@ -231,6 +232,42 @@ A channel on `d` logical states needs `d²` start matrices, 16 for a two-qubit g
 They evolve through [`evolve_states`](@ref), and `idle` can then be called as often as you like.
 With a Hamiltonian in place of `Li`, `logical_channel` returns the matrix of the gate.
 
+## Many initial states
+
+[`evolve_states`](@ref) evolves many initial states under one drive and returns the final state of each.
+It takes the `L` of `drive_liouvillian` with kets or densities, or the `H` of `drive_hamiltonian` with kets.
+The noise is part of `L`, so collapse operators and rate tables both work.
+
+The keywords `threads` and `stack` choose how the work is divided.
+
+```julia
+evolve_states(L, states, T)                  # the default for the device of L
+evolve_states(L, states, T; threads=4)       # one solve per state, four at a time
+evolve_states(L, states, T; stack=true)      # one solve for all states
+```
+
+- With `threads=n` every state gets a solve of its own, and `n` of them run at a time.
+  This is the default on the CPU, where it is usually the faster choice.
+  It uses as many threads as Julia was started with, so start Julia with `julia -t auto`.
+- With `stack=true` all states evolve together as the columns of one matrix, which must fit in memory.
+  This is the default on a GPU, where many small states take little longer than one.
+  A bare `H` must be built with `batch=true` for it.
+
+A stack is a single solve, so `stack=true` with more than one thread throws an error.
+Both ways give the same states within the solver's tolerance.
+[`logical_channel`](@ref) takes the same two keywords and passes them on.
+
+The results are in the frame of the solve, so convert them with `to_lab`.
+This evolves the two logical states from above, two at a time.
+
+```@example qt
+starts = [Qobj(eigenvectors(sys)[:, dressed_index(sys, l)]; dims=36) for l in labels]   # the two logical states
+finals = to_lab.(Ref(fi), evolve_states(Li, starts, 1.0; threads=2), 1.0)
+[round(real(expect(ket2dm(ψ), ρ)); digits=3) for (ψ, ρ) in zip(starts, finals)]   # what is left of each start state
+```
+
+The second state has lost about 5% in 1 ns to the decay of transmon 2.
+
 ## Running on a GPU
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts bare Hamiltonians and all Liouvillians on the GPU.
@@ -243,15 +280,4 @@ Dressed Hamiltonians stay on the CPU.
 Each object keeps its own work buffers, so give each task its own with `copy(L)` (see [Limitations and pitfalls](@ref "Time evolution")).
 `sesolve_map` and `mesolve_map` already do this.
 `mcsolve` takes these objects too, and [Limitations and pitfalls](@ref "Time evolution") says how to run it on threads.
-
-[`evolve_states`](@ref) evolves many initial states under one drive and makes the copies for you.
-On the CPU it runs one state per Julia thread, and on a GPU it evolves all of them in one solve.
-The keywords `threads` and `stack` change that.
-
-```@example qt
-starts = [Qobj(eigenvectors(sys)[:, dressed_index(sys, l)]; dims=36) for l in labels]   # the two logical states
-finals = to_lab.(Ref(fi), evolve_states(Li, starts, 1.0; threads=2), 1.0)
-[round(real(expect(ket2dm(ψ), ρ)); digits=3) for (ψ, ρ) in zip(starts, finals)]   # what is left of each start state
-```
-
-The second state has lost about 5% in 1 ns to the decay of transmon 2.
+[`evolve_states`](@ref) makes the copies for you.
