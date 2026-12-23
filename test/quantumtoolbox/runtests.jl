@@ -19,4 +19,5 @@ include("../helpers.jl")
     include("test_cross_basis.jl")
     include("test_bare_by_hand.jl")
     include("test_one_task.jl")
+    include("test_logical_channel.jl")
 end

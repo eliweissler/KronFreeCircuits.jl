@@ -3,6 +3,7 @@
 A circuit reaches this package as a `Spec`, which holds its modes, its parameters and the coefficient matrices of
 `H = 4 (n - n_g)ᵀ E_C (n - n_g) + ½ φᵀ E_L φ + flux_linear ⋅ φ - Σ E_k cos(ω_k ⋅ φ + offset_k) + constant`.
 Each entry is a function of the parameters.
+A spec can also hold cosines of the charge (see [`Spec`](@ref)).
 [circuit-quantization](https://github.com/eliweissler/circuit-quantization) derives it from a lumped-element circuit.
 You hand it over either as a spec file or, through PythonCall, directly in a Julia session.
 
@@ -31,7 +32,7 @@ The parameters are the names `θ` must supply to [`materialize`](@ref).
 spec.parameters
 ```
 
-`substitute` replaces parameters by numbers or expressions, and `save_spec` / `spec_json` write a spec back out.
+`substitute` replaces parameters by numbers or expressions, and `save_spec` and `spec_json` write a spec back out.
 `numeric_spec` builds a `Spec` of constants from plain arrays, without Python.
 
 ## Defining circuits from Julia
@@ -100,7 +101,7 @@ On the symbolic route the tolerance goes to circuit-quantization, which zeroes o
 That is the solved spec, circuit-quantization's record of the circuit, the frame, values and tolerances, the package version and commit, and your metadata.
 By default it first rebuilds the spec from those inputs and refuses a mismatch.
 `load_record` reads it back.
-See the docstrings for the exact contents.
+The [`record_json`](@ref) docstring says what goes into the record and how the check compares.
 
 ```julia
 save_record("fluxonium_record.json", spec; circuit=res, metadata=(note="fluxonium from Julia",))

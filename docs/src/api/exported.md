@@ -115,6 +115,13 @@ load_node
 load_metadata
 ```
 
+### Gate fidelity
+
+```@docs
+average_gate_fidelity
+logical_channel
+```
+
 ### QuantumToolbox
 
 ```@docs
@@ -124,6 +131,7 @@ qt_ket
 to_dressed
 drive_hamiltonian
 drive_liouvillian
+evolve_states
 Frame
 to_lab
 ```

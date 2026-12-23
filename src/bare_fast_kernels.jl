@@ -3,7 +3,7 @@
 # and the output is formed from Z + Z† in conjugate pairs.
 #
 # A mode product treats an N×N array X as a (P, n, Q) array and multiplies its middle index from the right,
-# Y[p, :, q] = α X[p, :, q] G + β Y[p, :, q]. A factor F on row axis a of the node's product basis (axis 1 fastest) is
+# Y[p, :, q] = α X[p, :, q] G + β Y[p, :, q]. For a stack of densities Q counts the slabs of all of them. A factor F on row axis a of the node's product basis (axis 1 fastest) is
 # G = transpose(F) with P = prod(dims[1:a-1]) and Q = prod(dims[a+1:end]) N. The right product X (I ⊗ G ⊗ I) on column
 # axis a has P = N prod(dims[1:a-1]) and Q = prod(dims[a+1:end]).
 
@@ -79,12 +79,13 @@ _bare_left!(Y::AbstractMatrix, X::AbstractMatrix, Gt::AbstractMatrix, n::Int, Q:
 
 # Y = X† on N×N arrays (X and Y must not alias).
 @kernel function _bare_dagger_kernel!(Y, @Const(X))
-    i, j = @index(Global, NTuple)
-    @inbounds Y[i, j] = conj(X[j, i])
+    i, j, b = @index(Global, NTuple)
+    o = size(X, 1) * (b - 1)
+    @inbounds Y[i, o+j] = conj(X[j, o+i])
 end
 
 function _bare_dagger!(Y, X)
-    _bare_dagger_kernel!(get_backend(Y))(Y, X; ndrange=size(Y))
+    _bare_dagger_kernel!(get_backend(Y))(Y, X; ndrange=_stack(Y))
     return Y
 end
 
@@ -97,32 +98,33 @@ end
 @kernel function _bare_fast_out_kernel!(W, @Const(Z), @Const(ρr), @Const(ph), @Const(r), @Const(idx), @Const(dims),
                                         @Const(doff), @Const(dtab), na::Int, hasz::Bool, hasr::Bool, interaction::Bool,
                                         α, β)
-    i, j = @index(Global, NTuple)
+    i, j, b = @index(Global, NTuple)
+    o = size(ρr, 1) * (b - 1)
     @inbounds if i <= j
-        y = hasz ? Z[i, j] + conj(Z[j, i]) : zero(ComplexF64)
+        y = hasz ? Z[i, o+j] + conj(Z[j, o+i]) : zero(ComplexF64)
         if na > 0
             dm = zero(eltype(dtab))
             for a in 1:na
-                o = doff[a]
-                o > 0 && (dm += dtab[o + Int(idx[i, a]) + dims[a] * Int(idx[j, a])])
+                u = doff[a]
+                u > 0 && (dm += dtab[u + Int(idx[i, a]) + dims[a] * Int(idx[j, a])])
             end
-            y += dm * ρr[i, j]
+            y += dm * ρr[i, o+j]
         end
-        hasr && i != j && (y -= im * (r[i] - r[j]) * ρr[i, j])
+        hasr && i != j && (y -= im * (r[i] - r[j]) * ρr[i, o+j])
         if i == j
             y = complex(real(y))
         elseif interaction
             y = ph[i] * y * conj(ph[j])
         end
         wij = α * y
-        iszero(β) || (wij += β * W[i, j])
+        iszero(β) || (wij += β * W[i, o+j])
         if i == j
-            W[i, j] = wij
+            W[i, o+j] = wij
         else
             wji = α * conj(y)
-            iszero(β) || (wji += β * W[j, i])
-            W[i, j] = wij
-            W[j, i] = wji
+            iszero(β) || (wji += β * W[j, o+i])
+            W[i, o+j] = wij
+            W[j, o+i] = wji
         end
     end
 end
@@ -133,7 +135,8 @@ end
 # N²/n entries with i_a = j_a are visited, and neighbouring items read neighbouring rows.
 @kernel function _bare_fast_rates_kernel!(W, @Const(ρr), @Const(ph), @Const(rtab), ro::Int, n::Int, sa::Int,
                                           interaction::Bool, α)
-    i, jr = @index(Global, NTuple)
+    i, jr, b = @index(Global, NTuple)
+    o = size(ρr, 1) * (b - 1)
     @inbounds begin
         l = ((i - 1) ÷ sa) % n
         jr0 = jr - 1
@@ -142,14 +145,14 @@ end
             g = zero(ComplexF64)
             for s in 0:n-1
                 k = (s - l) * sa
-                g += rtab[ro + l + n * s] * ρr[i + k, j + k]
+                g += rtab[ro + l + n * s] * ρr[i + k, o + j + k]
             end
             if i == j
-                W[i, i] += α * real(g)
+                W[i, o+i] += α * real(g)
             else
                 interaction && (g = ph[i] * g * conj(ph[j]))
-                W[i, j] += α * g
-                W[j, i] += α * conj(g)
+                W[i, o+j] += α * g
+                W[j, o+i] += α * conj(g)
             end
         end
     end
@@ -160,9 +163,9 @@ function _bare_fast_out!(W, Z, ρr, ph, r, tab, hasz::Bool, hasr::Bool, interact
     backend = get_backend(W)
     (; idx, dims, doff, dtab, rtab, na, rates) = tab
     _bare_fast_out_kernel!(backend)(W, Z, ρr, ph, r, idx, dims, doff, dtab, na, hasz, hasr, interaction,
-                                    ComplexF64(α), ComplexF64(β); ndrange=(N, N))
+                                    ComplexF64(α), ComplexF64(β); ndrange=_stack(W))
     for (ro, n, sa) in rates
-        _bare_fast_rates_kernel!(backend)(W, ρr, ph, rtab, ro, n, sa, interaction, ComplexF64(α); ndrange=(N, N ÷ n))
+        _bare_fast_rates_kernel!(backend)(W, ρr, ph, rtab, ro, n, sa, interaction, ComplexF64(α); ndrange=(N, N ÷ n, size(W, 2) ÷ N))
     end
     return W
 end

@@ -191,7 +191,7 @@ The spec of the circuit-quantization `Result` `res`, built in memory.
 It is `parse_spec` of the JSON text of `circuit_quantization.to_spec(res; subs, simplify, mode_names, zero_rtol, zero_atol)`, so it is the spec that `load_spec` reads from the file `save_spec` writes.
 
 `frame`, a square real matrix `S` over the retained modes, first takes `res` to the coordinates `φ = S φ′` with `res.transform`, keeping the parameters symbolic.
-`to_sympy_frame` makes `S` exact before it reaches SymPy.
+The entries of `S` are made exact before they reach SymPy.
 `S` must be invertible, mix no noncompact mode into a compact one (zeros below the compact block), and have an integer, unimodular compact block.
 An inadmissible `S` is an `ArgumentError`.
 In the new frame each compact mode `j` carries a fresh static offset-charge label `n_g{j}`, and the noncompact modes carry none.

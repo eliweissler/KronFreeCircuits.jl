@@ -138,3 +138,24 @@ end
         end
     end
 end
+
+@testset "average_gate_fidelity of a decaying, dephasing qubit ($basis)" for basis in (:bare, :dressed)
+    t1, t2 = (Node([m => ChargeBasis(8)]; keep=lowest(3)) for m in (:phi_1, :phi_2))
+    root = Node([t1, t2]; solver=Dense(), keep=lowest(9))
+    sys = materialize(root, load_spec(fixture("two_transmons.json")),
+                      (E_J1=30.0, E_C1=1.2, n_g1=0.25, E_J2=25.0, E_C2=1.0, n_g2=0.0, g=0.0))       # no coupling
+    T1, Tφ, T = 40.0, 25.0, 10.0                                    # noise on transmon 1, transmon 2 stays in its state 1
+    W = hcat((vec(qt_ket(sys, (k, 1); basis).data) for k in 1:2)...)
+    if basis === :bare
+        jumps, dephasing = [t1 => [0 1/T1 0; 0 0 0; 0 0 0]], [t1 => [0, 1/Tφ, 0]]
+    else
+        a, b = (findfirst(!iszero, W[:, k]) for k in 1:2)
+        jumps, dephasing = zeros(9, 9), zeros(9)
+        jumps[a, b] = 1 / T1; dephasing[b] = 1 / Tφ
+    end
+    L, _ = drive_liouvillian(sys, []; basis, jumps, dephasing)       # in the interaction frame only the noise is left
+    F = average_gate_fidelity(Matrix(1.0I, 2, 2)) do ρ
+        W' * mesolve(L, Qobj(W * ρ * W'; dims=9), [0.0, T]; reltol=1e-10, abstol=1e-12, progress_bar=Val(false)).states[end].data * W
+    end
+    @test F ≈ 1 / 2 + exp(-T / T1) / 6 + exp(-T / 2T1 - T / Tφ) / 3 atol = 1e-8
+end

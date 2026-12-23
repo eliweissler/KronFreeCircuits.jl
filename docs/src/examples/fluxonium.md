@@ -7,7 +7,7 @@ The parameters are those of the [Wavefunctions](../manual/wavefunctions.md) page
 
 ## Spectrum and matrix elements
 
-In this spec the flux enters as `E_L φ_ext φ`, so the inductive well is centred at `φ = −φ_ext`.
+In this spec the flux enters as `E_L φ_ext φ`, so the inductive well is centered at `φ = −φ_ext`.
 A grid over `±10π` holds the kept states at every flux in the period.
 
 ```@example fluxonium
@@ -73,7 +73,7 @@ s = sensitivity(π)                                  # the sweet spot, with zero
 ```@example fluxonium
 xs = range(0.6π, 1.4π; length=97)                  # odd, so the sweet spot π is a sample
 sens = sensitivity.(xs)
-xf = xs[1:6:end]                                   # 17 points, also centred on π
+xf = xs[1:6:end]                                   # 17 points, also centered on π
 fd = map(xf) do x
     f₋, f₀, f₊ = freq01(x - δ), freq01(x), freq01(x + δ)
     (d1=(f₊ - f₋) / 2δ, d2=(f₊ - 2f₀ + f₋) / δ^2)
@@ -164,4 +164,4 @@ end
 save(joinpath(figdir, "fluxonium_half_flux.png"), fig); nothing # hide
 ```
 
-![A fluxonium at half flux, with the double-well potential with its two lowest states in phase, the same states in charge, and the two levels against flux with a sweet spot at half flux](fluxonium_half_flux.png)
+![A fluxonium at half flux. The left panel shows the double-well potential and its two lowest states in phase, the middle panel the same states in charge, and the right panel the two levels against flux.](fluxonium_half_flux.png)

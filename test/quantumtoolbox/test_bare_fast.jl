@@ -356,7 +356,9 @@ end
     @test right(mul!(w, L2, v), ρ, Hd(-2.1, q), -2.1)
     SMO.update_coefficients!(L2, v, p, 0.0)                                         # the sine drive is zero
     @test right(mul!(w, L2, v), ρ, Hd(0.0, p), 0.0) && right(mul!(similar(v), Lf.data, v), ρ, Hd(-2.1, q), -2.1)
-    @test_throws DimensionMismatch Lf.data(on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), p, 0.7)
+    ρ2 = _herm(N; seed=8); S = Array(Lf.data * on(hcat(vec(ρ), vec(ρ2))))           # a stack of two densities
+    @test right(S[:, 1], ρ, Hd(-2.1, q), -2.1) && right(S[:, 2], ρ2, Hd(-2.1, q), -2.1)
+    @test_throws DimensionMismatch Lf.data(on(zeros(ComplexF64, N^2, 3)), on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2)), p, 0.7)
 end
 
 # The forms of a ride on the host and the device. A three-factor term with the factor on axis 1 (the host's left
@@ -637,8 +639,8 @@ end
 end
 
 # views, other element types and wrong shapes. A view, a reshaped or a strided vector, a real or a
-# single-precision input give the bits of the plain call on the same values. A matrix, a block of two columns and a
-# wrong length are refused with the message of :reference, and the object still gives the bits it gave before.
+# single-precision input give the bits of the plain call on the same values. An N×N matrix, blocks of unequal width
+# and a wrong length are refused with the message of :reference, and the object still gives the bits it gave before.
 @testset "bare kernels=:fast: views, element types and wrong shapes" begin
     ns = [3, 34]; sys, nm, ch = _gnode_terms(ns, _adv_terms(ns)); N = prod(ns); ρ = _herm(N; seed=7); dr = _drv(nm, Any[(1, :x) => F0, (2, :y) => _F2])
     kw = (; c_ops=Any[2 => _seeded_cop(34, 3; s=0.3)], jumps=[1 => _randR(3, 1)])
@@ -655,7 +657,7 @@ end
         @test call(Lf, on(real(vec(ρ))), similar(v)) == plain(real(vec(ρ)))
         @test call(Lf, on(ComplexF32.(vec(ρ))), similar(v)) == plain(ComplexF32.(vec(ρ)))
         @test norm(call(Lf, v, on(zeros(ComplexF32, N^2))) - wf) <= 1e-6 * norm(wf)
-        bad = Any[(() -> on(Matrix(ρ)), () -> on(zeros(ComplexF64, N, N))), (() -> on(hcat(vec(ρ), vec(ρ))), () -> on(zeros(ComplexF64, N^2, 2))),
+        bad = Any[(() -> on(Matrix(ρ)), () -> on(zeros(ComplexF64, N, N))), (() -> on(hcat(vec(ρ), vec(ρ))), () -> on(zeros(ComplexF64, N^2, 3))),
                   (() -> on(vec(ρ)[1:end-1]), () -> similar(v)), (() -> v, () -> on(zeros(ComplexF64, N^2 - 1)))]
         for (mkv, mkw) in bad
             mf = msg(() -> call(Lf, mkv(), mkw())); mr = msg(() -> call(Lr, mkv(), mkw()))

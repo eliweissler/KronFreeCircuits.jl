@@ -386,16 +386,16 @@ end
         -> (; children, solutions, used, energy, unconverged)
 
 The augmented children of every child of `parent`, built from its mean-field solutions, a convenience over the pieces
-that adds no behaviour of its own. See [Experimental](../experimental.md).
+that adds no behavior of its own. See [Experimental](../experimental.md).
 
 It forms the `bare_child` of every child of `parent` once and runs
 `mean_field_solutions(parent, spec, θ; starts, bare, kwargs...)` with them, so that the solutions' states, the union
 basis and `augment` share one product basis per child. Every keyword not named here goes to `mean_field_solutions`.
 It uses the solutions whose energy is within `window` of the lowest (inclusive), in order, at most `max_solutions` of
 them. `window` is an energy in the spec's unit, and its default assumes GHz.
-For each child, in order, it forms one `BasisSource` per used solution, labelled `"solution <index>"`, holding at most
+For each child, in order, it forms one `BasisSource` per used solution, labeled `"solution <index>"`, holding at most
 the first `m` of the child's kept mean-field states with their energies, limited by `cap`. With `bare = true` a last
-source, labelled `"bare"`, holds the bare child's kept states with no limit. It merges the sources with
+source, labeled `"bare"`, holds the bare child's kept states with no limit. It merges the sources with
 `union_basis(sources; m, allow_fewer)` and presents the child through the result with `augment`.
 
 `children` holds the `AugmentedChild` of each child of `parent`, in order, `solutions` every solution found, `used` the

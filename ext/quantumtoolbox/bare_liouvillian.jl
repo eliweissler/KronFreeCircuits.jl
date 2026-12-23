@@ -87,9 +87,22 @@ end
 
 _op_storage(L::BareLiouvillian) = L.ρr
 
+# The buffers for a stack of m densities, kept until another m comes.
+_width(L::BareLiouvillian) = size(L.ρr, 2) ÷ length(L.Ω)
+_widened(X, m0::Int, m::Int) = similar(X, size(X, 1), size(X, 2) ÷ m0 * m)
+function _fit!(L::BareLiouvillian, m::Int)
+    m0 = _width(L)
+    m == m0 && return L
+    for f in (:ρr, :Z, :yc, :xr, :yr, :cx, :cxr)
+        setfield!(L, f, _widened(getfield(L, f), m0, m))
+    end
+    return L
+end
+
 function _apply!(L::BareLiouvillian, w, v, α, β)
     N = length(L.Ω)
-    ρ = reshape(v, N, N); W = reshape(w, N, N)
+    ρ = reshape(v, N, :); W = reshape(w, N, :)
+    _fit!(L, size(ρ, 2) ÷ N)
     KronFreeCircuits._bare_density_in!(L.ph, L.ρr, L.xr, ρ, L.Ω, L.t, L.interaction, L.pack)
     _bare_commutator!(L)
     _bare_collapse!(L, L.cops)
@@ -410,7 +423,7 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     Ω = _bare_frequencies(_axis_frequencies(sys, node, H0))
     parts = (adapt(on, Ω), frame === :interaction, H, ops, _real_drives(drives), cops)
     L = kernels === :fast ? _bare_fast(parts..., D, R, dims, on) : BareLiouvillian(parts...)
-    F = KronFreeSciMLOperator(L, N^2, false; hermitian=false, constant=false)
+    F = KronFreeSciMLOperator(L, N^2, true; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(N)), Frame(frame === :interaction ? Ω : nothing, true, :bare)
 end
 

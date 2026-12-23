@@ -24,7 +24,7 @@ _axis_layout(X::AbstractArray, k::Int) = (prod(size(X)[1:k-1]), size(X, k))
 Overwrite `Y` with `op` applied along axis `k` of `X`, that is
 `Y[…, i, …] = Σ_j A[i, j] X[…, j, …]` with `A = dense(op)` acting on axis `k`.
 `X` and `Y` have identical size, `size(X, k) == dimension(op)`, and may carry any number of
-further axes (e.g. a trailing block axis).  `Y` must not alias `X`.
+further axes, such as a trailing block axis. `Y` must not alias `X`.
 """
 function apply_axis! end
 
@@ -718,7 +718,7 @@ end
     diagonal(H::KronFreeOperator) -> Vector
 
 `H.diag + Σ_t c_t ⊗_k diag(A_{t,k})` over the terms not fused into `H.diag` (ones on axes a
-term does not touch), axis 1 fastest, returned on the host. Its real part is `_full_diagonal(H)`.
+term does not touch), axis 1 fastest, returned on the host.
 """
 diagonal(H::KronFreeOperator) = Array(_device_diagonal(H))
 
@@ -940,8 +940,7 @@ columns `⊗_a U_a[:, i_a]` (axis 1 fastest) of `separable_eigenbases(H)` with t
 smaller than the result). The block is built on `on` from the chosen per-axis eigenvectors with one broadcast per
 axis, so on a device its entries are never held or moved on the host.
 When every `U_a` is the identity (a branch, whose axes are already eigenbases) the columns are the
-unit vectors of the `k` smallest entries of the full diagonal `_full_diagonal(H)` (the fused diagonal plus the
-diagonals of the kept terms, which include diagonal matrices that are not `DiagonalOp`s and the port couplings).
+unit vectors of the `k` smallest entries of the real part of `diagonal(H)`.
 """
 function product_seed(H::KronFreeOperator, k::Integer, on=Array)
     n = prod(H.dims)

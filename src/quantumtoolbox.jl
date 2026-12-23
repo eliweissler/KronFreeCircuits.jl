@@ -83,7 +83,7 @@ rounding on the device. A lab frame (`frame.ω === nothing`) returns `ψ` itself
 starts at `t0 ≠ 0` needs its start state rotated the other way, `to_lab(frame, ψ, -t0)`.
 
 Keywords
-- `density` says what `ψ` is. Unset, it follows the frame, and a ket frame throws an `ArgumentError` for a square
+- `density` says what `ψ` is. When it is not given it follows the frame, and a ket frame throws an `ArgumentError` for a square
   N×N matrix, which may be a density or N kets. In an interaction frame `density = true` rotates both sides and
   `density = false` the rows only, whatever the frame. A lab frame returns `ψ` whatever the keyword. Rotating both
   sides of a state that is not N×N throws a `DimensionMismatch`.
@@ -235,7 +235,7 @@ an `n × m` `Operator` on the host, wherever `ψ` lives. Other types throw.
 
 Keywords
 - `n` takes the first `n` kept states, as everywhere.
-- `density` says what `ψ` is. Unset, the shape decides, and a square N×N `Operator` throws an `ArgumentError`, since
+- `density` says what `ψ` is. When it is not given the shape decides, and a square N×N `Operator` throws an `ArgumentError`, since
   it may be a density or N kets. `density = true` reads a density `ρ` on the product basis, such as a bare `mesolve`
   state, and returns `V† ρ V`, Hermitian to rounding. A `Ket` or a block that is not square then throws.
   `density = false` reads every `Operator` as a block of kets, so a full propagator gives `V† X`.
@@ -325,6 +325,9 @@ with time in ns and rates in 1/ns. `H(t)` is the Hamiltonian of [`drive_hamilton
 given in the same forms. `L` is a `SuperOperator` on `vec(ρ)`, applied without forming the Liouvillian. The collapse
 operators of `c_ops`, `jumps` and `dephasing` may be given together, and their dissipators add.
 
+`L` also acts on a matrix whose columns are the `vec(ρ)` of several densities. `mesolve` evolves such a stack in one
+solve when it is given as a `SuperOperator` initial state, and [`evolve_states`](@ref) does this for you.
+
 $_QT_NODE
 
 Keywords
@@ -380,3 +383,46 @@ own, as `mesolve_map` does per trajectory.
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function drive_liouvillian end
+
+"""
+    evolve_states(L, states, T; threads, stack, reltol=1e-8, abstol=1e-10, kwargs...) -> Vector{Qobj}
+    evolve_states(H, states, T; threads, stack, reltol=1e-8, abstol=1e-10, kwargs...) -> Vector{Qobj}
+
+Evolve many initial states under the same drive from time 0 to `T` (in ns), and return the state at `T` of each, in the
+same order.
+
+`L` from [`drive_liouvillian`](@ref) takes kets and densities and returns densities. `H` from
+[`drive_hamiltonian`](@ref) takes kets. The states are `Qobj`s in the basis of the solve, and the results are in its
+frame, so [`to_lab`](@ref) takes them to the lab frame. States on the host are moved to the device of `L` or `H`, and
+the results stay there.
+
+The noise is part of `L`, so every form that `drive_liouvillian` takes works here, in either basis. These are
+`jumps`, `dephasing` and `c_ops`. A `liouvillian(H, c_ops)` of QuantumToolbox itself, from a lab-frame dressed `H`, works too.
+
+There are two ways to divide the work.
+- `stack = false` gives every state a solve of its own and runs `threads` of them at a time, each thread with its own
+  copy of `L` or `H`. This is the default on the CPU, with `threads = Threads.nthreads()`.
+- `stack = true` evolves all states in one solve, as the columns of one matrix. This is the default on a GPU, where a
+  stack of small states takes little longer than one of them. The stack must fit in memory at once.
+
+Giving `threads` alone chooses `stack = false` on a GPU too. A stack is a single solve, so `stack = true` with more than
+one thread throws an `ArgumentError`. More `threads` than Julia was started with do not make it faster.
+
+The states of a stack share the time steps, so the two ways agree within the tolerances and not to the last digit.
+
+```julia
+L, frame = drive_liouvillian(sys, drives; basis=:bare, jumps=[t1 => R])
+ρs = evolve_states(L, states, T)                    # the default for the device of L
+ρs = evolve_states(L, states, T; threads=4)         # four solves at a time
+ρs = evolve_states(L, states, T; stack=true)        # one solve
+```
+
+Other keywords go to QuantumToolbox's `mesolve` or `sesolve`. A coefficient that changes data of its own gets a copy of
+that data per thread, but `params` is shared between the threads.
+
+A bare `H` must be built with `batch=true` for a stack. A density that is not Hermitian throws an `ArgumentError`, since
+an `L` of this package would evolve it wrongly.
+
+Defined by the QuantumToolbox extension, so $_QT_HINT.
+"""
+function evolve_states end

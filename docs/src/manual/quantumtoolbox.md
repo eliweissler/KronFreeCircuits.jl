@@ -195,12 +195,41 @@ nothing # hide
 
 `kernels=:fast` applies the same equation with fused kernels that make fewer passes over the density, and it agrees with the default to rounding.
 It gains most with local `c_ops`, which it applies with fewer products along their own axes.
-The default stays as the reference path, and the dressed basis does not take `:fast`.
+The default is the simpler code that `:fast` is tested against, and the dressed basis does not take `:fast`.
 
 ### Per-subsystem tables
 
 Per-child tables are local noise, a different model from dressed tables even without coupling (see [Limitations and pitfalls](@ref "Time evolution")).
 Their dressed equivalent is one dressed `c_op` `V' * kron(…) * V` per entry of the table, with axis 1 last in `kron`.
+
+## Gate fidelity
+
+[`average_gate_fidelity`](@ref) compares a gate with a target unitary, averaged over all pure input states, and counts leakage as an error.
+The gate is a matrix, a list of Kraus operators, or a function that takes an input matrix to the output.
+
+[`logical_channel`](@ref) makes that function from a master equation.
+It evolves the logical states you name by their bare labels, and it returns only their block of the result.
+
+Here two logical states sit for 1 ns while transmon 2 decays, and the target is to leave them alone.
+
+```@example qt
+Li, fi = drive_liouvillian(sys, []; basis=:bare, jumps=[t2 => R])    # no drive, transmon 2 decays as above
+labels = [(1, 1), (1, 2)]                                            # transmon 2 in its state 1 or 2
+idle = logical_channel(sys, Li, fi, labels, 1.0)
+
+Ei = [E[dressed_index(sys, l)] for l in labels]
+undo = Diagonal(cis.(2π * (Ei .- Ei[1]) * 1.0))                      # takes out the phase from the energy difference
+target = Matrix(I, 2, 2)
+(plain=average_gate_fidelity(idle, target), corrected=average_gate_fidelity(idle, target; correction=undo))
+```
+
+The `correction` is any unitary you choose, applied after the gate.
+Without it, the phase between the two states counts as an error.
+With it, only the decay is left.
+
+A channel on `d` logical states needs `d²` start matrices, 16 for a two-qubit gate.
+They evolve through [`evolve_states`](@ref), and `idle` can then be called as often as you like.
+With a Hamiltonian in place of `Li`, `logical_channel` returns the matrix of the gate.
 
 ## Running on a GPU
 
@@ -214,3 +243,15 @@ Dressed Hamiltonians stay on the CPU.
 Each object keeps its own work buffers, so give each task its own with `copy(L)` (see [Limitations and pitfalls](@ref "Time evolution")).
 `sesolve_map` and `mesolve_map` already do this.
 `mcsolve` takes these objects too, and [Limitations and pitfalls](@ref "Time evolution") says how to run it on threads.
+
+[`evolve_states`](@ref) evolves many initial states under one drive and makes the copies for you.
+On the CPU it runs one state per Julia thread, and on a GPU it evolves all of them in one solve.
+The keywords `threads` and `stack` change that.
+
+```@example qt
+starts = [Qobj(eigenvectors(sys)[:, dressed_index(sys, l)]; dims=36) for l in labels]   # the two logical states
+finals = to_lab.(Ref(fi), evolve_states(Li, starts, 1.0; threads=2), 1.0)
+[round(real(expect(ket2dm(ψ), ρ)); digits=3) for (ψ, ρ) in zip(starts, finals)]   # what is left of each start state
+```
+
+The second state has lost about 5% in 1 ns to the decay of transmon 2.

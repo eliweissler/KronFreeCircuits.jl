@@ -6,17 +6,19 @@
 
 # ρr = D† ρ D (interaction) or ρ (lab).
 @kernel function _collapse_in_kernel!(ρr, @Const(ρ), @Const(Ω), t, interaction::Bool)
-    i, j = @index(Global, NTuple)
-    @inbounds ρr[i, j] = interaction ? cis((Ω[j] - Ω[i]) * t) * ρ[i, j] : ρ[i, j]
+    i, j, b = @index(Global, NTuple)
+    o = length(Ω) * (b - 1)
+    @inbounds ρr[i, o+j] = interaction ? cis((Ω[j] - Ω[i]) * t) * ρ[i, o+j] : ρ[i, o+j]
 end
 
 # W += α D (M + M†) D† (interaction) or α (M + M†) (lab).
 @kernel function _collapse_out_kernel!(W, @Const(M), @Const(Ω), t, interaction::Bool, α)
-    i, j = @index(Global, NTuple)
+    i, j, b = @index(Global, NTuple)
+    o = length(Ω) * (b - 1)
     @inbounds begin
-        d = M[i, j] + conj(M[j, i])
+        d = M[i, o+j] + conj(M[j, o+i])
         interaction && (d *= cis((Ω[i] - Ω[j]) * t))
-        W[i, j] += α * d
+        W[i, o+j] += α * d
     end
 end
 
@@ -39,16 +41,26 @@ _op_storage(C::DressedCollapse) = C.ρr
 function _apply!(C::DressedCollapse, w, v, α, β)
     n = length(C.Ω)
     t = C.tables.t
-    ρ = reshape(v, n, n); W = reshape(w, n, n)
+    ρ = reshape(v, n, :); W = reshape(w, n, :)
+    m = size(ρ, 2) ÷ n
+    m0 = size(C.ρr, 2) ÷ n
+    m == m0 || (C.ρr = _widened(C.ρr, m0, m); C.A = _widened(C.A, m0, m); C.Mb = _widened(C.Mb, m0, m))
     backend = get_backend(C.ρr)
-    _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n))
+    _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n, m))
     _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, so w may be v
     mul!(C.Mb, C.K, C.ρr, -0.5, false)
     for L in C.Ls
         mul!(C.A, L, C.ρr)
-        mul!(C.Mb, C.A, L', 0.5, true)
+        if m == 1
+            mul!(C.Mb, C.A, L', 0.5, true)
+        else
+            for b in 1:m
+                c = n*(b-1)+1:n*b
+                mul!(view(C.Mb, :, c), view(C.A, :, c), L', 0.5, true)
+            end
+        end
     end
-    _collapse_out_kernel!(backend)(W, C.Mb, C.Ω, Float64(t), C.interaction, ComplexF64(α); ndrange=(n, n))
+    _collapse_out_kernel!(backend)(W, C.Mb, C.Ω, Float64(t), C.interaction, ComplexF64(α); ndrange=(n, n, m))
     return w
 end
 

@@ -86,6 +86,7 @@ end
 
 # Run a program, f the runtime multiplier of the steps into Z. Returns whether Z still has to be written first.
 function _fast_run!(F::BareFast, prog, f, fresh::Bool)
+    m = _width(F.ref)
     for s in prog
         X = _fast_buffer(F, s.src); Y = _fast_buffer(F, s.dst)
         toz = s.dst == _Z
@@ -96,12 +97,12 @@ function _fast_run!(F::BareFast, prog, f, fresh::Bool)
         if s.kind == _ADJOINT
             KronFreeCircuits._bare_dagger!(Y, X)
         elseif KronFreeCircuits._bare_fibers(Y)
-            KronFreeCircuits._bare_mode!(Y, X, isempty(s.Gr) ? s.G : s.Gr, s.P, s.n, s.Q, α, β, τ)
+            KronFreeCircuits._bare_mode!(Y, X, isempty(s.Gr) ? s.G : s.Gr, s.P, s.n, s.Q * m, α, β, τ)
         elseif iszero(τ)
-            s.left ? KronFreeCircuits._bare_left!(Y, X, s.G, s.n, s.Q, α, β) : KronFreeCircuits._bare_mode!(Y, X, s.G, s.P, s.n, s.Q, α, β)
+            s.left ? KronFreeCircuits._bare_left!(Y, X, s.G, s.n, s.Q * m, α, β) : KronFreeCircuits._bare_mode!(Y, X, s.G, s.P, s.n, s.Q * m, α, β)
         else
             G = _shifted(s, α, τ)
-            s.left ? KronFreeCircuits._bare_left!(Y, X, G, s.n, s.Q, 1.0, β) : KronFreeCircuits._bare_mode!(Y, X, G, s.P, s.n, s.Q, 1.0, β)
+            s.left ? KronFreeCircuits._bare_left!(Y, X, G, s.n, s.Q * m, 1.0, β) : KronFreeCircuits._bare_mode!(Y, X, G, s.P, s.n, s.Q * m, 1.0, β)
         end
         toz && (fresh = false)
     end
@@ -109,11 +110,18 @@ function _fast_run!(F::BareFast, prog, f, fresh::Bool)
 end
 
 _op_storage(F::BareFast) = F.ref.ρr
+function _fit!(F::BareFast, m::Int)
+    m == _width(F.ref) && return F
+    F.S1 = _widened(F.S1, _width(F.ref), m); F.S2 = _widened(F.S2, _width(F.ref), m)
+    _fit!(F.ref, m)
+    return F
+end
 
 function _apply!(F::BareFast, w, v, α, β)
     L = F.ref
     N = length(L.Ω)
-    ρ = reshape(v, N, N); W = reshape(w, N, N)
+    ρ = reshape(v, N, :); W = reshape(w, N, :)
+    _fit!(F, size(ρ, 2) ÷ N)
     KronFreeCircuits._bare_density_in!(L.ph, L.ρr, L.xr, ρ, L.Ω, L.t, L.interaction, L.pack)
     # H0 writes Z first, through the reference or through its program, which has a step into Z (checked at build).
     # Every later term adds to Z.

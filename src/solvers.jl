@@ -31,17 +31,22 @@ must set `compute` explicitly.
 """
 abstract type Solver end
 
-"Full dense diagonalization."
+"""
+    Dense()
+
+Full diagonalization of the dense product-space matrix. It resolves degenerate levels, can return every eigenpair
+(`compute = 0`), and warns above 10 000 states.
+"""
 struct Dense <: Solver end
 
 """
     Lanczos(; tol=1e-10, krylovdim=0, maxiter=1000, verbosity=0, on=Array)
 
-Iterative solver. `krylovdim == 0` lets the solver choose.
+KrylovKit's single-vector Krylov solver. `krylovdim == 0` lets the solver choose.
 `maxiter` bounds the restarts (grid Hamiltonians are stiff and can need several hundred) and `verbosity` is passed to KrylovKit (0 is silent).
 `on` is the array storage the operator and the Krylov vectors live on (`Array`, or a device array type such as
 `CuArray` with `using CUDA, cuTENSOR`). The eigenpairs are returned as host arrays either way.
-A single-vector Krylov space does not resolve repeated eigenvalues (KrylovKit documents this). Use `LOBPCG` or `Dense` where exact degeneracies are expected.
+A single-vector Krylov space can miss copies of a repeated eigenvalue. Use `LOBPCG` or `Dense` where exact degeneracies are expected.
 """
 Base.@kwdef struct Lanczos <: Solver
     tol::Float64 = 1e-10

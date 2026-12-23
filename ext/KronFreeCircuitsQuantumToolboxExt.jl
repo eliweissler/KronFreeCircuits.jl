@@ -10,7 +10,8 @@ using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backe
 using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
                         _on_storage, adapt
-import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab
+import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
+                         logical_channel, evolve_states
 
 const SMO = QuantumToolbox.SciMLOperators
 
@@ -783,7 +784,7 @@ function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
     return x === ψ.data ? ψ : Qobj(x; type=ψ.type, dims=ψ.dimensions)
 end
 
-# ---- master equation in the dressed basis (secular model), on vec(ρ):
+# ---- master equation in the dressed basis (secular model), on vec(ρ), or on a stack of them side by side:
 #      dρ/dt = −i [H, ρ] + Σ_ij R_ij (|i⟩⟨j| ρ |j⟩⟨i| − ½{|j⟩⟨j|, ρ}) + Σ_l 2g_l (|l⟩⟨l| ρ |l⟩⟨l| − ½{|l⟩⟨l|, ρ}),
 #      which in the dressed basis is dρ_ij = −i[H, ρ]_ij + damp_ij ρ_ij + δ_ij (R diag ρ)_i, with q_j = Σ_i R_ij,
 #      damp_ii = −q_i and damp_ij = −(q_i + q_j)/2 − g_i − g_j.
@@ -836,11 +837,17 @@ _op_storage(L::DressedLiouvillian) = L.ph
 function _apply!(L::DressedLiouvillian, w, v, α, β)
     n = length(L.Ω)
     t = L.t
-    ρ = reshape(v, n, n); W = reshape(w, n, n)
+    ρ = reshape(v, n, :); W = reshape(w, n, :)
+    m = size(ρ, 2) ÷ n
+    if length(L.pop) != n * m                              # the buffers for a stack of m densities
+        m0 = length(L.pop) ÷ n
+        L.pop = similar(L.pop, n * m); L.gain = similar(L.gain, n * m)
+        L.ρr = _widened(L.ρr, m0, m); L.Yc = _widened(L.Yc, m0, m); L.xr = _widened(L.xr, m0, m); L.yr = _widened(L.yr, m0, m)
+    end
     KronFreeCircuits._density_prep!(L.ph, L.pop, ρ, L.Ω, t, L.interaction)
     KronFreeCircuits._density_pack!(L.xr, L.ρr, ρ, L.ph, L.interaction, L.hasc)
     _liouvillian_drives!(L, L.ops, 1, false, false) || fill!(L.yr, 0)
-    mul!(L.gain, L.rates, L.pop)
+    m == 1 ? mul!(L.gain, L.rates, L.pop) : mul!(reshape(L.gain, n, m), L.rates, reshape(L.pop, n, m))
     KronFreeCircuits._density_rhs!(W, ρ, L.yr, L.Yc, L.damp, L.ph, L.Ω, L.gain, L.interaction, L.hasc, α, β)
     return w
 end
@@ -944,16 +951,18 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
                            similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
                            similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)
-    F = KronFreeSciMLOperator(B, n^2, false; hermitian=false, constant=false)
+    F = KronFreeSciMLOperator(B, n^2, true; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
 end
 
 include("quantumtoolbox/bare_liouvillian.jl")
 
 # The dims of a superoperator on n-state densities, as QuantumToolbox's own `liouvillian` gives them.
-function _liouville_dims(n::Int)
-    S = QuantumToolbox.LiouvilleSpace(QuantumToolbox.Dimensions(QuantumToolbox.Space(n), QuantumToolbox.Space(n)))
-    return QuantumToolbox.Dimensions(S, S)
-end
+_liouville_space(n::Int) =
+    QuantumToolbox.LiouvilleSpace(QuantumToolbox.Dimensions(QuantumToolbox.Space(n), QuantumToolbox.Space(n)))
+_liouville_dims(n::Int) = QuantumToolbox.Dimensions(_liouville_space(n), _liouville_space(n))
+
+include("quantumtoolbox/evolve_states.jl")
+include("quantumtoolbox/logical_channel.jl")
 
 end # module

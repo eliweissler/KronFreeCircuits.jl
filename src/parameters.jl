@@ -29,7 +29,7 @@ end
 
 A compiled scalar expression of named circuit parameters.
 `ex` is the expression, `deps` the parameters it uses, and `f(θ::NamedTuple)` its `ComplexF64` evaluation.
-A constant has a number as `ex`, no `deps`, and a `_Constant` as `f`.
+A constant has a number as `ex` and no `deps`.
 """
 struct Coefficient
     ex::Union{Expr,Symbol,Number}

@@ -49,7 +49,7 @@ end
 
 `spec` with each parameter in `keys(values)` replaced by its value in every coefficient (see the `Coefficient` method).
 The substituted names are removed from `parameters`, and cosines and charge cosines whose `energy` vanishes
-(structurally, by `_iszero`, meaning a zero literal, a product with a zero factor or a sum of zeros) are removed.
+(structurally, meaning a zero literal, a product with a zero factor or a sum of zeros) are removed.
 Values must be finite `Real`s and every name must be a parameter of `spec`, otherwise an `ArgumentError` is thrown.
 """
 function substitute(spec::Spec, values::NamedTuple)

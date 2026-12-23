@@ -89,7 +89,7 @@ print(replace(json, r"\[[^\[\]{}]*\]" => row -> replace(row, r"\s+" => " ")))
 
 The coupling is the off-diagonal θ entry of `E_C`, and the coupler also renormalizes the diagonal.
 The junctions give `E_Jq cos(±θ_q + φ_q)`.
-The flux is in the same gauge as in the [soft zero-pi tutorial](@ref "A soft zero-pi qubit"), and we work at zero flux.
+The flux is in the same gauge as in [A soft zero-pi qubit](@ref), and we work at zero flux.
 
 ```@example tzp
 spec = load_spec("two_soft_zero_pi.json")
@@ -200,7 +200,6 @@ Because the logical states have disjoint support, it is much smaller than for tr
 
 The coupling capacitance sets g and also renormalizes each qubit's charging energies, so qubit 1's levels move as `C_c` grows.
 Inverting `g = 8 E_C[θ1, θ2]` for `E_Cc` gives a sweep in g.
-`previous=` starts each point from the last solution.
 
 ```@example tzp
 a = 1 / θ.E_Ctheta
@@ -209,13 +208,10 @@ E_Cc(g) = (4 - g * a) / (g * a^2)                  # inverts g = 4 C_c/((a + C_c
 small, small_qubits = tree(12; root_keep=4)                # only qubit 1's levels are read
 # Denser near the two crossings, so the sorted levels meet there instead of looking avoided.
 gs = sort([range(0.002, 0.04; length=40); range(0.0089, 0.0109; length=11); range(0.0192, 0.0212; length=11)])
-levels = let prev = nothing
-    map(gs) do g
-        s = materialize(small, spec, merge(θ, (E_Cc=E_Cc(g),)); previous=prev)
-        prev = s
-        E = energies(s, small_qubits[1])
-        E[1:11] .- E[1]
-    end
+levels = map(gs) do g
+    s = materialize(small, spec, merge(θ, (E_Cc=E_Cc(g),)))
+    E = energies(s, small_qubits[1])
+    E[1:11] .- E[1]
 end
 
 fig = Figure(size=(700, 450))

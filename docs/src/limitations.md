@@ -34,6 +34,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
   With coupling the populations differ too.
 - **No error.** `drive_liouvillian` objects assume a Hermitian density and do not check.
   To build a channel or a process matrix, evolve Hermitian inputs and combine them, rather than evolving `|i⟩⟨j|`.
+  [`average_gate_fidelity`](@ref) does this for you.
 - **No error.** QuantumToolbox's two-time correlation functions and spectra evolve `A ρ`, which is not Hermitian, and return wrong numbers with these objects.
   Use a lab-frame dressed `H` from `drive_hamiltonian` with dense collapse operators, which works up to a few tens of levels.
 - **No error.** On a child node that keeps fewer states than its children's product, the dressed solve is the truncated model and the bare solve is not, so they drift apart as the drive reaches the dropped states.
