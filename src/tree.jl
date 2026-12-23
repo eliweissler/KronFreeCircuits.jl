@@ -1,3 +1,5 @@
+# The tree: selection rules, nodes, the routing of terms to nodes, and the ports each node must form for its ancestors.
+
 """
     SelectionRule
 

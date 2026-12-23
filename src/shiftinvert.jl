@@ -4,24 +4,7 @@
 # by one step of block inverse iteration, checks the true residuals against the package operator, and certifies the
 # count of the lowest states by Sylvester inertia.
 
-# ShiftInvert, notes for developers.
-# - Shift. On a leaf built by `materialize`, E_min is the leaf's Gershgorin lower bound (the minimum of the charge
-#   polynomial plus the classical minimum of the potential), about one zero-point energy below the ground state. On an
-#   operator built directly it is the Ritz value of one unrestarted 30-step Lanczos run, which never lies below the
-#   lowest eigenvalue but can lie far above it on a stiff leaf. A failed Cholesky is retried at E_min − shift_margin·4^r
-#   for r = 1, 2, … down to the Gershgorin lower bound of H minus shift_margin, where it always succeeds (a debug
-#   message names the shift that worked). Only a numerical breakdown of every Cholesky falls back to LU. With the
-#   automatic shift that LU fallback is still certified. The default shift_margin was taken from the zero-pi fixtures.
-# - Polishing. A Lanczos pair stops with Krylov residual r just under inner_tol, and H v − E v = −(E − σ)(H − σ) r, so
-#   components of r on high-lying states reach the true residual magnified by up to |E − σ|·‖H‖. One step of block
-#   inverse iteration with the same factorization, then Rayleigh–Ritz with H, damps them to the roundoff floor.
-# - Acceptance. A backward-stable solve, Dense included, leaves residuals of a few eps·‖H‖, hence the floor
-#   10 eps·‖H‖, which ChebyshevFilter shares. A debug message reports a pair accepted at the floor.
-# - Certificate. The cut τ lies in the first gap above the m-th energy wider than 2 tol, so a degenerate level is never
-#   cut, and the inertia of an LDLᵀ factorization of H − τI must count as many eigenvalues below τ as were computed.
-#   It costs one more Lanczos pair and one LDLᵀ factorization, two if the first breaks down. Single-vector Lanczos
-#   resolves one copy of an exactly degenerate level per Krylov space, so it can return a 4-fold level as two copies
-#   with passing residuals, which the certificate catches.
+# The default `shift_margin` was measured on the zero-pi circuits of the tests (GHz).
 """
     ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
                 certify=:auto, maxnnz=10^8)
@@ -213,8 +196,8 @@ end
 # The completeness certificate on the sorted computed energies `E` (at least m + 1 of them): the cut τ lies in the
 # first gap above E_m wider than 2·tol (computed energies closer than that may be one level), after the j-th
 # computed energy, and the inertia of H − τI must count exactly j eigenvalues below τ. A larger count means Lanczos
-# missed states, usually copies of an exactly degenerate level (single-vector Lanczos resolves one copy per level),
-# and raises.
+# missed states, usually copies of an exactly degenerate level (single-vector Lanczos resolves one copy per level and
+# returns it with a small residual), and raises. The certificate costs one more Lanczos pair and one factorization.
 function _certify(s::ShiftInvert, A::SparseMatrixCSC, σ::Real, E::AbstractVector, m::Int)
     n, k = size(A, 1), length(E)
     k == n && return nothing                                 # every eigenpair computed: complete
@@ -272,9 +255,9 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
                                "ShiftInvert: complex arithmetic (the operator is complex)")
 
     if s.shift === :auto
-        # A leaf built by `materialize` carries a lower bound (`_leaf_lower_bound`, its classical potential minimum
-        # plus the charge polynomial's), so σ = bound − margin factors at the first try. Otherwise one Lanczos run
-        # gives an upper estimate and `_auto_factor` descends from it.
+        # A leaf built by `materialize` carries a lower bound (`_leaf_lower_bound`), about one zero-point energy
+        # below the ground state, so σ = bound − margin factors at the first try. Otherwise one Lanczos run gives an
+        # upper estimate and `_auto_factor` descends from it.
         Emin = _spectral_lower_bound(H)
         Emin === nothing && (Emin = _lowest_estimate(A))
         F, σ, ischol = _auto_factor(A, Emin, s.shift_margin)

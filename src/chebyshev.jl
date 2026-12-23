@@ -10,60 +10,11 @@ const _MAX_DEGREE = 10_000
 # first filter poorly (three-mode Fock leaf, 4 filter steps after one cycle against none after two).
 const _KRYLOV_CYCLES = 2
 
-# ChebyshevFilter, notes for developers. The algorithm is src/chebyshev.jl and its checks src/chebyshev_checks.jl,
-# whose comments give the degree cap, the cut and the seed admixture in full.
-# - Iteration. The unlocked columns of a block of nb = m + extra columns (capped at the dimension) are filtered by the
-#   degree-d Chebyshev polynomial of the first kind on [λ_cut, λ_max] mapped to [−1, 1], then orthonormalized, then
-#   Rayleigh–Ritz. λ_cut is the largest Ritz value θ_nb of the block (initially of the seed), so every block direction
-#   is amplified, the lowest m the most, and the extra columns set the rate. Residuals fall by about cosh(d acosh|x|)
-#   per iteration, x the image of the m-th lowest Ritz value on the interval mapped to [−1, 1].
-# - Locking and stopping. Columns lock in order from the bottom once their Rayleigh–Ritz residual is below tol/2, below
-#   twice the floor 10 eps·‖H‖, or stalled below 100 times the floor (less than halved by a filter that promised a
-#   factor of about 10). Block vectors carry rounding of a few eps along the top of the spectrum, which grows with the
-#   grid, hence the last two rules. The solve stops when the lowest m + g are locked, g = min(extra − 1, 4) guards, and
-#   no unlocked Ritz value lies below the m-th locked energy. Nothing locks before the first filter (unless nb = N),
-#   since a seed spanning an invariant subspace has zero residuals however far it lies from the lowest states. The
-#   lowest m locked pairs are accepted at tol with a fresh residual.
-# - Polishing. Pairs above the threshold get up to three rounds of a short filter with its cut far above the block,
-#   which removes that rounding, then Rayleigh–Ritz. The second and third rounds first repeat the last filter of the
-#   solve on the wanted columns, for what a column locked on a stalled residual still lacks.
-# - Degree. The applied degree is lowered so the filter amplifies the lowest Ritz value at most 1/√eps over λ_cut,
-#   past which the upper columns fall below the resolution of the Gram-based orthogonalization. A weak filter (λ_max
-#   far above λ_cut, as in a large charge basis) allows a high degree. The maxiter error says when the last filter's
-#   d acosh|x| was below 2.
-# - Guards. The top column sets λ_cut and sits at the cut, where the filter does not converge it, so it is no guard,
-#   hence extra ≥ 2. A guard is waived only while the last filter's log-gain at its Ritz value is below 0.1 times the
-#   log-gain at the m-th lowest Ritz value, so a deep ground state cannot waive the guards of the states above it. A
-#   guard near-degenerate with the top column gains about nothing and would never lock, and under a filter weak
-#   everywhere every guard is waited for. When guards are what remains unconverged at maxiter, the error advises
-#   raising extra or maxiter.
-# - Rescaling. Every rescale_every steps the pair (T_{k−1}, T_k) is divided column-wise by the norm of T_k. The
-#   recurrence is linear, so only column scales change.
-# - ortho. SVQB (Stathopoulos and Wu 2002) uses the eigendecomposition of the unit-diagonal Gram matrix, drops
-#   directions below 1e-12 times the largest eigenvalue and refills them with random vectors. CholeskyQR2 (Fukaya et
-#   al. 2014) is cheaper and orthonormal to working precision while the block's condition number stays below about
-#   1/√eps. A pass whose factorization fails, or whose factor has a diagonal ratio above 0.1/√eps, goes to SVQB.
-# - Completeness. A lower state outside the seed span is found only if the filter lifts its admixture of about
-#   1e-2/√N to O(1) before the m wanted and the guard columns lock, so it is missed below an overlap of about
-#   1e-2 G^(−k), G ≈ 1/√eps the capped gain and k the iterations to lock. The defaults were tested against
-#   invariant-seed traps, weak filters, crossing sweeps, degenerate blocks and deep references without a wrong
-#   result, which is evidence, not proof.
-# - Krylov cycles. With `seed=:product`, nb ≥ 32 and an operator at least 4 times the Krylov dimension, up to `krylov`
-#   cycles run before the filter iterations. A cycle takes a start block of 16 to 32 random combinations of the
-#   current Ritz vectors, builds an orthonormal basis of the block Krylov space of p(H) about 1.5 times the unlocked
-#   columns wide, and replaces the unlocked columns by Rayleigh–Ritz with H. It counts as one iteration and locks by
-#   the same rule. Its Krylov space holds at most as many copies of a degenerate level as its start block has
-#   columns, which three checks cover. A cycle with a wanted Ritz value above the one it would replace is rejected,
-#   and filter iterations take over. A converged energy above the product seed's Ritz value of the same index, an
-#   upper bound, restarts with filter iterations alone. A level with as many copies as the start block, or more,
-#   within 10 max(tol, floor) among the lowest m is tested by projecting the start block of a solve without cycles
-#   against the converged columns and filtering it once, and the solve restarts if one of its Ritz values lies below
-#   the m-th energy. A restart continues the iteration count against maxiter. Product states that span an invariant
-#   subspace start with filter iterations and run cycles only after three have not finished. The start blocks come
-#   from a fixed generator. The cycles hold two more blocks of about 1.5 nb columns, released when they end.
-# - Performance. A leaf stored as fused global bands (no dense factor, at most 64 flat-index offsets) applies each
-#   recurrence step C = (2/e)(H B − c B) − A in one pass, one kernel on a device and a host loop of at most 4 threads,
-#   since the step is memory-bound. Other operators apply H and update the recurrence in two passes.
+# Completeness is not certified. A state outside the span of the seed is found only if the filter lifts its admixture of
+# about 1e-2/√N to O(1) before the wanted and the guard columns lock. It is missed when its overlap with the seed is
+# below about 1e-2 G^(−k), with G ≈ 1/√eps the capped gain of one filter step and k the iterations until the columns
+# lock. The tests on invariant seeds, weak filters, level crossings and degenerate blocks found no wrong result, which is
+# evidence and not a proof.
 """
     ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr,
                     bound=:gershgorin, seed=:product, on=Array, callback=nothing, krylov=2)
@@ -185,7 +136,7 @@ _chebyshev_step!(C::AbstractMatrix, H::KronFreeOperator, B::AbstractMatrix, A::A
 
 `Z = T_degree((H − c) / e) X` with `c = (λmax + λcut) / 2`, `e = (λmax − λcut) / 2`, up to a positive
 scale per column. Every `rescale_every` steps the live pair is divided column-wise by the norm of the
-newer member. `A`, `B` and `C` are scratch of `X`'s size, and the result is one of them.
+newer member. The recurrence is linear, so this changes only the column scales. `A`, `B` and `C` are scratch of `X`'s size, and the result is one of them.
 """
 function _chebyshev_filter!(A, B, C, H, X, λcut::Real, λmax::Real, degree::Int, rescale_every::Int)
     c, e = (λmax + λcut) / 2, (λmax - λcut) / 2
@@ -493,7 +444,8 @@ const _KRYLOV_RNG_SEED = 0x4b52594c
 const _KRYLOV_PASSES = 1
 
 # The Krylov dimension of a cycle over the number of unlocked columns (1.3 and 1.8 measured within noise of 1.5),
-# and the number of blocks of width `b` that gives for `n` columns.
+# and the number of blocks of width `b` that gives for `n` columns. The two blocks of that size are released when the
+# cycles end.
 const _KRYLOV_NCV = 1.5
 _krylov_blocks(n::Int, b::Int) = max(cld(ceil(Int, _KRYLOV_NCV * n), b), 2)
 

@@ -138,9 +138,10 @@ _stalled(r::Real, rprev::Real, floor::Real, gain::Real) = gain >= _STALL_GAIN &&
 _lockable(s, r::Real, rprev::Real, floor::Real, gain::Real) =
     r <= _lock_threshold(s.tol, floor) || (_floor_bound(s.tol, floor) && _stalled(r, rprev, floor, gain))
 
-# The locked count after an iteration, a prefix of the block. The seed's Rayleigh–Ritz (`deg = 0`) locks nothing, so
-# every column is filtered once first and a small component along a state outside the seed's span is amplified. A
-# block spanning the whole space (`exact`) is exact as it stands. No test of test_solvers.jl or
+# The locked count after an iteration, a prefix of the block. The seed's Rayleigh–Ritz (`deg = 0`) locks nothing. A seed
+# that spans an invariant subspace has zero residuals however far it lies from the lowest states, so every column is
+# filtered once first, which amplifies a small component along a state outside the seed's span. A block spanning the
+# whole space (`exact`) is exact as it stands. No test of test_solvers.jl or
 # test_chebyshev_eigen.jl fails without the first rule, which matters for a start block of exact eigenvectors.
 function _lock_count(s, θ::AbstractVector, res::AbstractVector, prev::AbstractVector, nlock::Int, floor::Real,
                      λcut::Real, λmax::Real, deg::Int, exact::Bool)

@@ -7,21 +7,10 @@
 # prefix of the active ones, in order), then `callback(info)` with `info.λs` the Ritz values of
 # the columns that were active during the iteration, before the active views shrink.
 
-# LOBPCG, notes for developers.
-# - The wrapper uses only the public interface of LOBPCGEigensolver.jl. Unconverged pairs are never returned
-#   silently and never retried. The default eta was taken from the audit fixture (GHz).
-# - `:ritz` divides column j of the residual by hypot(D − θ_j, eta), θ_j the column's latest Ritz value.
-# - Guards are extra states that converge with the block and are then discarded, and the lowest m pairs of the sorted
-#   block are returned. They make exact excited-state seeds and sector-confined seeds recoverable in practice. On a
-#   stiff grid leaf they can set the iteration count and warn even on a warm start, which guard = 0 avoids for warm
-#   leaf sweeps. A guard stopping rule is an open item.
-# - With `seed = :product` a warm start's guard columns are the next `guard` product states by energy (random with
-#   `:random`), and the product seed is perturbed like X0. Warm-start columns are perturbed by a fixed pseudo-random
-#   vector of norm sqrt(eps) times the column's norm, so exact eigenvector seeds do not present a zero residual.
-# - With guards a warm start saves applies of H (n_matvec) more than iterations, since once the seeded columns lock
-#   each remaining iteration applies H to a few active columns.
-# - A failed warm start is retried once from a random block with a warning, and a failure on the perturbed product
-#   seed the same way, logged at debug level only.
+# The default `eta` was measured on a circuit with energies in GHz. The guard columns (see `lobpcg_solve`) can set the
+# iteration count on a stiff grid leaf and warn there even on a warm start. `guard = 0` avoids both in a sweep of
+# warm-started leaves. With guards a warm start saves applications of H more than it saves iterations, since each
+# iteration applies H only to the columns that are not locked yet.
 """
     LOBPCG(; tol=1e-8, maxiter=1000, preconditioner=:ritz, eta=0.01, guard=4, seed=:product, on=Array, callback=nothing)
 
@@ -264,20 +253,13 @@ _lobpcg_failed(err) =
 
 The lowest `m` eigenpairs of `H` (`E` ascending, host arrays) and `lobpcg`'s result for the
 full block (`λ, X, residual_norms, residual_history, n_matvec, …`).
-An operator not stored as `s.on` is copied there (data and scratch) for the solve.
-`X0` is an `N × m` initial block (finite, no zero column) or `nothing` (a cold start from the
-solver's `seed`). A complex `X0` on a real `H` is converted when it is exactly real and is an
-`ArgumentError` otherwise. `s.guard` guard columns are appended (shrunk to fit `N ≥ 3(m + g) + 5`). They are the next
-product states by energy with `seed=:product` and random vectors with `seed=:random`. The eigensolver is asked to
-converge every column of the block, guards included (`n_conv_check = m + g`), and the lowest `m`
-of the sorted block are returned. If `maxiter` runs out with the lowest `m` converged but some
-guard columns not, the pairs are returned with a warning that a lower state may have been missed.
-Warm starts follow a bounded policy. First, each column of `X0` is perturbed by a vector of norm
-`sqrt(eps)` times the column's norm, along a fixed pseudo-random unit direction (a seeded
-`MersenneTwister`, not the global RNG), so an exact eigenvector seed no longer has the exactly zero residual that breaks the
-eigensolver's orthogonalization. Second, if the eigensolver still throws on the warm-start
-block, it is retried once from a random block with a warning. A failure on a (perturbed) product-state block is retried the same way with a debug-level log only. A failure on a random block raises
-an error. Unconverged pairs raise an error and are never retried.
+`X0` is an `N × m` initial block (finite, no zero column) or `nothing` (a cold start from the solver's `seed`). A
+complex `X0` on a real `H` is converted when it is exactly real and is an `ArgumentError` otherwise.
+Every column must converge, the guards included, and the lowest `m` of the sorted block are returned. A lower state
+that a guard column finds is then among them.
+When the eigensolver fails on a warm start or on the product seed, the solve is repeated once from a random block, with
+a warning for a warm start and a debug message for the product seed. Unconverged pairs raise an error and are never
+retried.
 """
 function lobpcg_solve(s::LOBPCG, H::KronFreeOperator, m::Int; X0=nothing)
     if s.on !== Array && Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt) === nothing

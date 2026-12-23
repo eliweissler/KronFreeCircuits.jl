@@ -53,9 +53,8 @@ end
 Lanczos(tol, krylovdim, maxiter, verbosity) = Lanczos(tol, krylovdim, maxiter, verbosity, Array)
 Lanczos(; tol=1e-10, krylovdim=0, maxiter=1000, verbosity=0, on=Array) = Lanczos(tol, krylovdim, maxiter, verbosity, on)
 
-# Auto, notes for developers. `dense_cutoff = 1000` is the most conservative crossover between Dense and the
-# iterative solvers measured on a transmon leaf and on the other leaf shapes. A single-mode leaf takes ShiftInvert
-# because its matrix is banded, so the shifted factorization is cheap, and it comes with an inertia certificate.
+# `dense_cutoff = 1000` is the most conservative crossover between Dense and the iterative solvers measured on a
+# transmon leaf and on the other leaf shapes.
 """
     Auto(; dense_cutoff=1000, on=Array)
 
@@ -109,7 +108,7 @@ function resolve(a::Auto, info)
     # (all pairs, m == N) keeps its own error below, so that a large node asking for everything stays explicit.
     get(info, :compute, info.m) != 0 && N < 3 * info.m + 5 && return Dense()
     # A single-mode leaf is banded, so its shifted factorization costs milliseconds, and ShiftInvert on the host beats
-    # every device solver measured there. It runs on the host whatever `on` is, and the parent copies its result over.
+    # every device solver measured there, with a certificate of completeness. It runs on the host whatever `on` is, and the parent copies its result over.
     info.isleaf && length(info.dims) == 1 && return ShiftInvert()
     info.isleaf && return ChebyshevFilter(on=a.on)
     return LOBPCG(preconditioner=:ritz, seed=:product, on=a.on)
