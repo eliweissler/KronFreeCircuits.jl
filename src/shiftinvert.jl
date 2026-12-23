@@ -38,15 +38,15 @@ Lanczos can return too few copies of an exactly degenerate level. The certificat
 degenerate level straddles the `m`-th energy and leaves no gap to cut in. `Dense()` or `ChebyshevFilter()` is the
 solver for such a leaf.
 """
-struct ShiftInvert <: Solver
-    tol::Float64
-    shift::Union{Symbol,Float64}
-    shift_margin::Float64
-    inner_tol::Float64
-    krylovdim::Int
-    maxiter::Int
-    certify::Union{Bool,Symbol}
-    maxnnz::Int
+Base.@kwdef struct ShiftInvert <: Solver
+    tol::Float64 = 1e-8
+    shift::Union{Symbol,Float64} = :auto
+    shift_margin::Float64 = 5.0
+    inner_tol::Float64 = 1e-13
+    krylovdim::Int = 0
+    maxiter::Int = 100
+    certify::Union{Bool,Symbol} = :auto
+    maxnnz::Int = 10^8
     function ShiftInvert(tol::Real, shift::Union{Symbol,Real}, shift_margin::Real, inner_tol::Real, krylovdim::Integer,
                          maxiter::Integer, certify::Union{Bool,Symbol}, maxnnz::Integer)
         tol > 0 && isfinite(tol) || throw(ArgumentError("ShiftInvert: tol must be positive and finite, got $tol"))
@@ -65,9 +65,6 @@ struct ShiftInvert <: Solver
                    certify, maxnnz)
     end
 end
-ShiftInvert(; tol=1e-8, shift=:auto, shift_margin=5.0, inner_tol=1e-13, krylovdim=0, maxiter=100,
-            certify=:auto, maxnnz=10^8) =
-    ShiftInvert(tol, shift, shift_margin, inner_tol, krylovdim, maxiter, certify, maxnnz)
 
 # The Krylov dimension of the one Lanczos run that estimates the lowest eigenvalue for the automatic shift.
 const _EMIN_KRYLOVDIM = 30
@@ -114,25 +111,17 @@ function _lowest_estimate(A::AbstractMatrix)
     return real(first(vals))
 end
 
-# Cholesky of A − σI, falling back to LU when it is not positive definite (`nothing` instead with
-# `fallback=false`); LU directly with `interior`. Returns the factorization
-# and whether it is a Cholesky.
-function _factor_shifted(A::SparseMatrixCSC, σ::Real, interior::Bool; fallback::Bool=true)
-    if !interior
-        try
-            return cholesky(Hermitian(A); shift=-σ), true
-        catch err
-            err isa PosDefException || rethrow()
-        end
-        fallback || return nothing, false
-    end
-    try
-        return lu(A - σ * I), false
-    catch err
-        err isa SingularException || rethrow()
+# Cholesky of A − σI. Where it is not positive definite, LU, or `nothing` with `fallback=false`. Returns the
+# factorization and whether it is a Cholesky.
+function _factor_shifted(A::SparseMatrixCSC, σ::Real; fallback::Bool=true)
+    F = cholesky(Hermitian(A); shift=-σ, check=false)
+    issuccess(F) && return F, true
+    fallback || return nothing, false
+    F = lu(A - σ * I; check=false)
+    issuccess(F) ||
         throw(ArgumentError("ShiftInvert: H − σI is singular at the shift σ = $σ (σ is an eigenvalue of H, to working " *
                             "precision); move the shift off the eigenvalue, or use shift = :auto"))
-    end
+    return F, false
 end
 
 # The Gershgorin lower bound min_i (Re A_ii − Σ_{j≠i} |A_ij|) of a Hermitian sparse matrix: at most its
@@ -161,14 +150,14 @@ function _auto_factor(A::SparseMatrixCSC, Emin::Real, margin::Real)
     # A step can land just below λ₁, where H − σI is ill-conditioned yet still Cholesky-factorable; the
     # true-residual check catches a Lanczos failure there.
     for (i, σ) in enumerate(σs)
-        F, ischol = _factor_shifted(A, σ, false; fallback=false)
+        F, ischol = _factor_shifted(A, σ; fallback=false)
         if ischol
             i > 1 && @debug "ShiftInvert: H − σI was not positive definite at σ = $(σs[1]) (E_min = $Emin); " *
                             "retried Cholesky down to σ = $σ ($(i - 1) failed)"
             return F, σ, true
         end
     end
-    F, _ = _factor_shifted(A, σs[1], false)
+    F, _ = _factor_shifted(A, σs[1])
     return F, σs[1], false
 end
 
@@ -250,7 +239,7 @@ function solve(s::ShiftInvert, H::KronFreeOperator, m::Int)
     else
         # Cholesky first (σ below the spectrum), LU when H − σI is indefinite (an interior shift).
         σ = s.shift
-        F, ischol = _factor_shifted(A, σ, false)
+        F, ischol = _factor_shifted(A, σ)
     end
     if s.shift === :auto && !ischol
         @warn "ShiftInvert: H − σI is not positive definite at the automatic shift σ = $σ (E_min = $Emin " *

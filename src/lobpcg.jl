@@ -36,15 +36,15 @@ dimension must satisfy `N ≥ 3m + 5`, and smaller problems call for `Dense()`. 
 
 A warm-start block on which the eigensolver fails is replaced once by a random block, with a warning.
 """
-struct LOBPCG <: Solver
-    tol::Float64
-    maxiter::Int
-    preconditioner::Symbol
-    eta::Float64
-    guard::Int
-    seed::Symbol
-    on::Any
-    callback::Any
+Base.@kwdef struct LOBPCG <: Solver
+    tol::Float64 = 1e-8
+    maxiter::Int = 1000
+    preconditioner::Symbol = :ritz
+    eta::Float64 = 0.01
+    guard::Int = 4
+    seed::Symbol = :product
+    on::Any = Array
+    callback::Any = nothing
     function LOBPCG(tol::Real, maxiter::Integer, preconditioner::Symbol, eta::Real, guard::Integer, seed::Symbol, on, callback)
         tol > 0 && isfinite(tol) || throw(ArgumentError("LOBPCG: tol must be positive and finite, got $tol"))
         maxiter >= 1 || throw(ArgumentError("LOBPCG: maxiter must be at least 1, got $maxiter"))
@@ -56,8 +56,6 @@ struct LOBPCG <: Solver
         return new(tol, maxiter, preconditioner, eta, guard, seed, on, callback)
     end
 end
-LOBPCG(; tol=1e-8, maxiter=1000, preconditioner=:ritz, eta=0.01, guard=4, seed=:product, on=Array, callback=nothing) =
-    LOBPCG(tol, maxiter, preconditioner, eta, guard, seed, on, callback)
 storage(s::LOBPCG) = s.on
 
 """

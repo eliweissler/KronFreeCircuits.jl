@@ -79,27 +79,24 @@ The random parts come from a fixed generator, so a default solve is repeatable a
   for sequences of Hermitian eigenvalue problems", ACM Trans. Math. Softw. 45(2), 21 (2019),
   [doi:10.1145/3313828](https://doi.org/10.1145/3313828). A related ChFSI implementation with locking.
 """
-struct ChebyshevFilter <: Solver
-    tol::Float64
-    degree::Int
-    extra::Int
-    maxiter::Int
-    rescale_every::Int
-    ortho::Symbol
-    bound::Union{Symbol,Float64}
-    seed::Symbol
-    on::Any
-    callback::Any
-    krylov::Int
+Base.@kwdef struct ChebyshevFilter <: Solver
+    tol::Float64 = 1e-8
+    degree::Int = 2000
+    extra::Int = 40
+    maxiter::Int = 50
+    rescale_every::Int = 20
+    ortho::Symbol = :cholqr
+    bound::Union{Symbol,Float64} = :gershgorin
+    seed::Symbol = :product
+    on::Any = Array
+    callback::Any = nothing
+    krylov::Int = _KRYLOV_CYCLES
     function ChebyshevFilter(tol::Real, degree::Integer, extra::Integer, maxiter::Integer, rescale_every::Integer,
                              ortho::Symbol, bound::Union{Symbol,Real}, seed::Symbol, on, callback, krylov::Integer=_KRYLOV_CYCLES)
         _check_chebyshev_options(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, krylov)   # chebyshev_checks.jl
         return new(tol, degree, extra, maxiter, rescale_every, ortho, bound isa Real ? Float64(bound) : bound, seed, on, callback, krylov)
     end
 end
-ChebyshevFilter(; tol=1e-8, degree=2000, extra=40, maxiter=50, rescale_every=20, ortho=:cholqr, bound=:gershgorin,
-                seed=:product, on=Array, callback=nothing, krylov=_KRYLOV_CYCLES) =
-    ChebyshevFilter(tol, degree, extra, maxiter, rescale_every, ortho, bound, seed, on, callback, krylov)
 storage(s::ChebyshevFilter) = s.on
 
 # Relative eigenvalue cutoff of the unit-diagonal Gram matrix in SVQB.

@@ -43,15 +43,14 @@ Iterative solver. `krylovdim == 0` lets the solver choose.
 `CuArray` with `using CUDA, cuTENSOR`). The eigenpairs are returned as host arrays either way.
 A single-vector Krylov space does not resolve repeated eigenvalues (KrylovKit documents this). Use `LOBPCG` or `Dense` where exact degeneracies are expected.
 """
-struct Lanczos <: Solver
-    tol::Float64
-    krylovdim::Int
-    maxiter::Int
-    verbosity::Int
-    on::Any
+Base.@kwdef struct Lanczos <: Solver
+    tol::Float64 = 1e-10
+    krylovdim::Int = 0
+    maxiter::Int = 1000
+    verbosity::Int = 0
+    on::Any = Array
 end
 Lanczos(tol, krylovdim, maxiter, verbosity) = Lanczos(tol, krylovdim, maxiter, verbosity, Array)
-Lanczos(; tol=1e-10, krylovdim=0, maxiter=1000, verbosity=0, on=Array) = Lanczos(tol, krylovdim, maxiter, verbosity, on)
 
 # `dense_cutoff = 1000` is the most conservative crossover between Dense and the iterative solvers measured on a
 # transmon leaf and on the other leaf shapes.
@@ -76,15 +75,14 @@ eigenpairs) is valid only for a node that resolves to `Dense`, and otherwise `ma
 naming the resolved solver. Any `Dense` that runs above 10 000 states warns, explicit or resolved (e.g.
 `Auto(dense_cutoff=20000)` on a 15 000-state node). See [Solvers](../manual/solvers.md).
 """
-struct Auto <: Solver
-    dense_cutoff::Int
-    on::Any
+Base.@kwdef struct Auto <: Solver
+    dense_cutoff::Int = 1000
+    on::Any = Array
     function Auto(dense_cutoff::Integer, on)
         dense_cutoff >= 0 || throw(ArgumentError("Auto: dense_cutoff must be nonnegative, got $dense_cutoff"))
         return new(dense_cutoff, on)
     end
 end
-Auto(; dense_cutoff=1000, on=Array) = Auto(dense_cutoff, on)
 
 # The array storage a solver's block lives on.
 storage(::Solver) = Array
