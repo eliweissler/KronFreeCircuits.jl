@@ -196,6 +196,8 @@ nothing # hide
 
 `kernels=:fast` applies the same equation with fused kernels that make fewer passes over the density, and it agrees with the default to rounding.
 It gains most with local `c_ops`, which it applies with fewer products along their own axes.
+The lowering operator of a resonator, or a loss shared by two of them, has nonzero entries on one or two diagonals only and costs a small part of a call.
+Entries of rounding size off those diagonals count as nonzero and keep the slower products, so clear them first when you know the operator is a ladder.
 The default is the simpler code that `:fast` is tested against, and the dressed basis does not take `:fast`.
 
 ### Per-subsystem tables

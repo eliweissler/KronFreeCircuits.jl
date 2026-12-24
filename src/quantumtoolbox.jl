@@ -352,11 +352,13 @@ Keywords
   anything runs, and a real output vector is refused.
 - `kernels = :reference` (the default) or `:fast` chooses how a bare `L` is applied. Both give the same equation to
   rounding. `:fast` fuses the drives, the rate tables and the local collapse operators into fewer passes over `ρ`, and
-  drops imaginary parts below `eps(Float64)^2` of an operator's largest entry. It refuses at build, with an
-  `ArgumentError`, a term of `H₀` whose coefficient times 2π is not finite and a child's local operators whose damping,
-  rates or sum of `M†M` is not finite, which `:reference` can still apply. The dressed basis refuses `:fast`. On the
-  device, with either kernels, a part of the answer far smaller than the rest that passes through a complex factor of
-  about 48 levels or more is right only to the rounding of the whole.
+  drops imaginary parts below `eps(Float64)^2` of an operator's largest entry. Collapse operators with nonzero entries
+  on a few diagonals only, such as the lowering operator of a resonator or a loss shared by two of them, take one pass
+  together. An entry of rounding size counts as nonzero. `:fast` refuses at build, with an `ArgumentError`, a term of
+  `H₀` whose coefficient times 2π is not finite and a child's local operators whose damping, rates or sum of `M†M` is
+  not finite, which `:reference` can still apply. The dressed basis refuses `:fast`. On the device, with either kernels,
+  a part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
+  right only to the rounding of the whole.
 
 Each coefficient `f_k(p, t)` must return a real value, and a complex value with a nonzero imaginary part throws an
 `ArgumentError` during the solve, naming the drive. Each drive port must be Hermitian on the basis of the solve.
