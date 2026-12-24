@@ -1,19 +1,23 @@
 # ---- kernels=:fast of the bare drive_liouvillian. The fast object takes a local operator `child => M` by the exact
 #      zeros of M in double precision. A diagonal one goes into the damping table (complex with phases), one with a single
-#      entry off the diagonal into the rate table, every other one is two products with K_a = Σ M†M summed per axis.
+#      entry off the diagonal into the rate table, one with few bands into the one-pass dissipator, every other one is
+#      two products with K_a = Σ M†M summed per axis.
 #      Every check compares :fast with the dense Lindblad equation first and with :reference second. Uses the helpers of
 #      test_bare_liouvillian.jl. The cases marked slow run with KRONFREE_SLOW_TESTS=1.
 
 const _SLOW_FAST = get(ENV, "KRONFREE_SLOW_TESTS", "0") == "1"
 const _FAST_WORST = Ref(0.0)          # the largest ‖fast − dense‖ / (size of the terms) seen, printed at the end
 
-# What the fast object holds, (dense local operators, axes with a K product, the table's damping type or nothing). A
-# diagonal K_a is table data. No local operator and no table is left to the reference.
+# What the fast object holds, (dense local operators, axes with a K product, the table's damping type or nothing), and
+# the number of operators in the one-pass dissipator as a fourth entry when there are any. A diagonal K_a is table data.
+# No local operator and no table is left to the reference.
 function _fast_parts(L)
     F = L.data.op
     @test F isa QTExt.BareFast && !any(C -> C isa Union{QTExt.LocalCollapse,QTExt.TableCollapse}, F.ref.cops)
-    return (F.ndense, F.nK, F.tab[8] == 0 ? nothing : eltype(F.tab[6]))
+    parts = (F.ndense, F.nK, F.tab[8] == 0 ? nothing : eltype(F.tab[6]))
+    return F.nbanded == 0 ? parts : (parts..., F.nbanded)
 end
+_anti(d) = reverse(Matrix(Diagonal(d)); dims=1)                       # dense (n bands), its M†M exactly diagonal
 _E(n, l, s, c=1.0) = (M = zeros(ComplexF64, n, n); M[l, s] = c; M)
 _fast_msg(f) = try f(); "ACCEPTED" catch e; sprint(showerror, e) end
 _dense_H(sys, drives, node, t, p) = Matrix(dense_bare_hamiltonian(sys, drives, node)(p, t).data)
@@ -71,6 +75,7 @@ end
     sys, nm, ch = _gnode([3, 4, 2]); node = sys.root.node; dr = [_gx(nm[1]) => F0, _gy(nm[2]) => _F2]
     rng = MersenneTwister(11); E(l, s, c) = _E(4, l, s, c); dg = [0.3, 0.2, 0.5, 0.1]
     tab(T) = (0, 0, T); dense = (1, 1, nothing); dtab = (1, 0, Float64); none = (0, 0, nothing)   # dtab, its M†M diagonal
+    band = (0, 0, nothing, 1)
     cases = Any[
         ("diagonal with phases", Matrix(Diagonal(randn(rng, ComplexF64, 4))), tab(ComplexF64)),
         ("diagonal, real, with zeros and a negative entry", Matrix(Diagonal([0.0, 0.4, 0.0, -0.7])), tab(Float64)),
@@ -83,11 +88,11 @@ end
         ("one entry off the diagonal, real", E(1, 3, 0.6), tab(Float64)),
         ("one entry off the diagonal, complex", E(3, 1, 0.4 - 0.2im), tab(Float64)),
         ("one entry off the diagonal, imaginary", E(4, 1, 0.5im), tab(Float64)),
-        ("two entries off the diagonal", E(1, 3, 0.6) + E(2, 4, 0.3), dtab),
-        ("an entry and its transpose", E(1, 3, 0.6) + E(3, 1, 0.3im), dtab),
-        ("an entry off the diagonal and one on it", E(1, 3, 0.6) + E(3, 3, 0.3im), dtab),
+        ("two entries off the diagonal", E(1, 3, 0.6) + E(2, 4, 0.3), band),
+        ("an entry and its transpose", E(1, 3, 0.6) + E(3, 1, 0.3im), band),
+        ("an entry off the diagonal and one on it", E(1, 3, 0.6) + E(3, 3, 0.3im), band),
         ("full, not Hermitian", 0.3 * randn(rng, ComplexF64, 4, 4), dense),
-        ("the lowering operator, M†M diagonal", 0.3 * _lower(4), dtab),
+        ("the lowering operator", 0.3 * _lower(4), band), ("antidiagonal, M†M diagonal", _anti([0.3, 0.2im, 0.5, 0.1]), dtab),
         ("a diagonal with -0.0 off it", (M = Matrix(Diagonal(dg)); M[1, 2] = -0.0; M[3, 1] = -0.0; M), tab(Float64)),
         ("a diagonal with complex(-0.0, -0.0) off it", (M = ComplexF64.(Diagonal(dg)); M[1, 2] = complex(-0.0, -0.0); M), tab(Float64)),
         ("a diagonal with a subnormal off it", (M = Matrix(Diagonal(dg)); M[1, 2] = 5e-324; M), dtab),
@@ -221,7 +226,8 @@ end
                 _check_fast(sys, dr, node, kw; ts=(0.7, 1e5))
                 F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, kw...)).data.op
                 @test (F.H0 !== nothing) == h0 && (F.drives[1] !== nothing) == d1 && F.drives[2] === nothing
-                @test F.tab[8] == (h0 && !isempty(kw) ? 2 : 0) && length(F.ref.cops) == (isempty(kw) ? 0 : h0 ? 1 : 2)
+                @test F.tab[8] == (h0 && !isempty(kw) ? 2 : 0) && length(F.ref.cops) == (h0 && !isempty(kw) ? 1 : 0)
+                @test F.nbanded == (h0 || isempty(kw) ? 0 : 2)          # the charges on raw charge axes are diagonal
                 Fl = first(drive_liouvillian(sys, dr; basis=:bare, frame=:lab, kernels=:fast, kw...)).data.op
                 @test length(F.r) == prod(materialized(sys, node).dims) && length(Fl.r) == (h0 ? length(F.r) : 0)   # the frame, H0
             end
@@ -742,26 +748,28 @@ end
     Dph4 = Matrix(Diagonal(randn(rng, ComplexF64, 4))); Dr4 = Matrix(Diagonal([0.0, 0.3, 0.5, -0.2]))
     J13 = _E(4, 1, 3, 0.4 - 0.2im); J31 = _E(4, 3, 1, -0.3); J24 = _E(4, 2, 4, 0.25im)
     Md4 = 0.3 * randn(rng, ComplexF64, 4, 4); Md4b = 0.2 * randn(rng, ComplexF64, 4, 4); low4 = 0.3 * _lower(4)
-    Md3 = 0.3 * randn(rng, ComplexF64, 3, 3); D3 = Matrix(Diagonal([0.1, 0.2im, -0.3])); J3 = _E(3, 2, 3, 0.5); low3 = 0.2 * _lower(3)
+    Md3 = 0.3 * randn(rng, ComplexF64, 3, 3); D3 = Matrix(Diagonal([0.1, 0.2im, -0.3])); J3 = _E(3, 2, 3, 0.5); dg4 = [0.3, 0.2im, 0.5, 0.1]
+    low3 = 0.2 * _lower(3); anti3 = _anti([0.2, -0.3im, 0.1])
     Md2 = 0.3 * randn(rng, ComplexF64, 2, 2); D2 = Matrix(Diagonal([0.4, -0.1im])); J2 = _E(2, 1, 2, 0.35im); sm2 = [0 0.3; 0 0]
     Op = port_operator(sys, _gx(nm[2])); Oy = port_operator(sys, _gy(nm[3]))
     Og = _hand(dims, (0.2 + 0.1im, (1, randn(rng, ComplexF64, 3, 3)))); Og2 = _hand(dims, (0.3, (1, low3), (3, Matrix(sm2'))), (0.1im, (2, Md4)))
     R1 = _randR(3, 5); R2 = _randR(4, 2); R3 = _randR(2, 7); g1 = _randg(3, 1); g2 = _randg(4, 2); g3 = _randg(2, 3)
-    every4 = Any[2 => Dph4, 2 => Dr4, 2 => J13, 2 => J31, 2 => J24, 2 => Md4, 2 => Md4b, 2 => low4, 2 => zeros(4, 4), 2 => Matrix(0.7I, 4, 4),
+    every4 = Any[2 => Dph4, 2 => Dr4, 2 => J13, 2 => J31, 2 => J24, 2 => Md4, 2 => Md4b, 2 => _anti(dg4), 2 => low4, 2 => zeros(4, 4), 2 => Matrix(0.7I, 4, 4),
                  2 => _E(4, 3, 3, 0.2)]
     everything = Any[Op, 1 => Md3, (Og, 0.5), 2 => J13, 3 => D2, (Oy, -0.3im), 2 => Md4, Og2, 1 => D3]
     mixes = Any[
-        ("every kind on the middle child", (; c_ops=every4), (3, 1, ComplexF64)),
-        ("the same, reversed", (; c_ops=reverse(every4)), (3, 1, ComplexF64)),
+        ("every kind on the middle child", (; c_ops=every4), (3, 1, ComplexF64, 1)),
+        ("the same, reversed", (; c_ops=reverse(every4)), (3, 1, ComplexF64, 1)),
         ("the same dense operator twice", (; c_ops=Any[2 => Md4, 2 => Md4]), (2, 1, nothing)),
         ("the same jump three times, by axis and by child", (; c_ops=Any[2 => J13, 2 => J13, ch[2] => J13]), (0, 0, Float64)),
         ("a diagonal twice and its negative", (; c_ops=Any[2 => Dph4, 2 => Dph4, 2 => -Dph4]), (0, 0, ComplexF64)),
         ("a jump, its adjoint and its conjugate", (; c_ops=Any[2 => J13, 2 => Matrix(J13'), 2 => conj(J13)]), (0, 0, Float64)),
         ("every kind on every child, permuted",
          (; c_ops=Any[3 => J2, 2 => Dph4, 1 => Md3, 3 => Md2, 1 => J3, 2 => J13, 1 => D3, 3 => D2, 2 => Md4]), (3, 3, ComplexF64)),
-        ("M†M diagonal on one axis and dense on another", (; c_ops=Any[1 => low3, 2 => Md4]), (2, 1, Float64)),
-        ("M†M diagonal on every axis", (; c_ops=Any[1 => low3, 2 => low4, 3 => [0 0.3; 0.2 0]]), (3, 0, Float64)),
-        ("KronFreeOperators alone", (; c_ops=Any[Op, (Og, 0.5), (Oy, -0.3im)]), (0, 0, nothing)),
+        ("M†M diagonal on one axis and dense on another", (; c_ops=Any[1 => anti3, 2 => Md4]), (2, 1, Float64)),
+        ("M†M diagonal on every axis", (; c_ops=Any[1 => anti3, 2 => _anti(dg4)]), (2, 0, Float64)),
+        ("few bands on every axis", (; c_ops=Any[1 => low3, 2 => low4, 3 => [0 0.3; 0.2 0]]), (0, 0, nothing, 3)),
+        ("KronFreeOperators alone", (; c_ops=Any[Op, (Og, 0.5), (Oy, -0.3im)]), (0, 0, nothing, 1)),
         ("a table as local operators on three axes", (; c_ops=_table_cops([2 => R2, 3 => R3], [1 => g1])), (0, 0, Float64)),
         ("tables on the child of the local operators", (; c_ops=Any[2 => Dph4, 2 => J13, 2 => Md4], jumps=[2 => R2], dephasing=[2 => g2]),
          (1, 1, ComplexF64)),
@@ -770,7 +778,7 @@ end
         ("a jumps table and a real diagonal on the same child", (; c_ops=Any[2 => Dr4], jumps=[2 => R2]), (0, 0, Float64)),
         ("everything, the tables in Dicts",
          (; c_ops=reverse(everything), jumps=Dict(3 => R3, 2 => R2, 1 => R1), dephasing=Dict(ch[2] => g2, ch[3] => g3, ch[1] => g1)),
-         (2, 2, ComplexF64)),
+         (2, 2, ComplexF64, 1)),
         ("a tuple of c_ops", (; c_ops=(2 => Md4, 1 => D3, 3 => J2)), (1, 1, ComplexF64)),
         ("an empty vector of c_ops", (; c_ops=Any[]), (0, 0, nothing)),
         ("sixteen operators, one per entry of a matrix", (; c_ops=Any[2 => _E(4, l, s, Md4[l, s]) for l in 1:4, s in 1:4][:]), (0, 0, Float64)),
@@ -782,7 +790,7 @@ end
     end
     _check_fast(sys, Pair[], node, (; c_ops=Any[1 => Md3, 2 => J13, 3 => D2], jumps=[2 => R2]); ts=(0.7,))      # no drives
     # K with a diagonal term (fused into its diagonal pass) and a dense one
-    F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, c_ops=Any[1 => low3, 2 => Md4])).data.op
+    F = first(drive_liouvillian(sys, dr; basis=:bare, kernels=:fast, c_ops=Any[1 => anti3, 2 => Md4])).data.op
     @test F.ndense == 2 && F.nK == 1 && F.tab[8] == 3 && Array(F.tab[4])[1] > 0
 end
 
@@ -863,7 +871,7 @@ end
         @test norm(sr - ρ) > 1e-3 && norm(sf - sr) <= 1e-10
     end
     if _SLOW_FAST
-        # general inputs, blocks refused, two fast objects and a reference applied in turn, the user's arrays copied at
+        # general inputs, shapes refused, two fast objects and a reference applied in turn, the user's arrays copied at
         # the build
         for X in (randn(rng, ComplexF64, N, N), triu(ρ))
             Xh = (X + X') / 2; a = Array(_apply_once(Lf, on(vec(X)), t; p))
@@ -871,7 +879,7 @@ end
             xa = on(vec(X)); Lf.data(xa, xa, xa, p, t)
             @test Array(xa) == a
         end
-        for (vv, ww) in ((on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2))), (on(ComplexF64.(ρ)), on(zeros(ComplexF64, N, N))))
+        for (vv, ww) in ((on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 3))), (on(ComplexF64.(ρ)), on(zeros(ComplexF64, N, N))))
             @test_throws DimensionMismatch Lf.data(ww, vv, vv, p, t)
         end
         Lr = first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kw...))
@@ -916,19 +924,19 @@ if _SLOW_FAST
 # precision, so a BigFloat 1e-400 off a diagonal is a zero there.
 @testset "bare kernels=:fast: the matrix types of a local operator" begin
     sys, nm, ch = _gnode([3, 4, 2]); node = sys.root.node; dr = [_gx(nm[1]) => F0]; rng = MersenneTwister(12)
-    Md = 0.3 * randn(rng, ComplexF64, 4, 4); dg = [0.3, 0.2im, 0.5, 0.1]; tab(T) = (0, 0, T); dense = (1, 1, nothing); dtab = (1, 0, Float64)
+    Md = 0.3 * randn(rng, ComplexF64, 4, 4); dg = [0.3, 0.2im, 0.5, 0.1]; tab(T) = (0, 0, T); dense = (1, 1, nothing); band = (0, 0, nothing, 1)
     types = Any[
         (sparse(Md), dense), (sparse(Diagonal(dg)), tab(ComplexF64)), (sparse([1], [3], [0.6 - 0.1im], 4, 4), tab(Float64)),
         (sparse([1, 2], [3, 4], [0.6 - 0.1im, 0.0im], 4, 4), tab(Float64)), (Diagonal(real(dg)), tab(Float64)), (Diagonal(dg), tab(ComplexF64)),
         (Hermitian(Md + Md'), dense), (Symmetric(real(Md)), dense), (Md', dense), (transpose(Md), dense), (_E(4, 1, 3, 0.6 - 0.2im)', tab(Float64)),
-        ([0 1 0 0; 0 0 2 0; 0 0 0 3; 0 0 0 0], dtab), ([1 0 0 0; 0 2 0 0; 0 0 0 0; 0 0 0 -1], tab(Float64)),
+        ([0 1 0 0; 0 0 2 0; 0 0 0 3; 0 0 0 0], band), ([1 0 0 0; 0 2 0 0; 0 0 0 0; 0 0 0 -1], tab(Float64)),
         (Bool[0 1 0 0; 0 0 0 0; 0 0 0 0; 0 0 0 0], tab(Float64)), ([0 1//3 0 0; 0 0 0 0; 0 0 0 0; 0 0 0 0], tab(Float64)),
         (Float32.(real(Md)), dense), (ComplexF32.(Md), dense), (ComplexF32.(Diagonal(dg)), tab(ComplexF64)),
         (BigFloat.(real(Md)), dense), (Matrix(Diagonal(BigFloat.(real(dg)))), tab(Float64)), (Complex{BigFloat}.(_E(4, 2, 4, 0.7 - 0.1im)), tab(Float64)),
         ((B = Matrix(Diagonal(BigFloat.([0.3, 0.2, 0.5, 0.1]))); B[1, 2] = BigFloat("1e-400"); B), tab(Float64)),
-        (UpperTriangular(Md), dense), (Bidiagonal([0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7], :U), dense),
+        (UpperTriangular(Md), dense), (Bidiagonal([0.1, 0.2, 0.3, 0.4], [0.5, 0.6, 0.7], :U), band),
         (SymTridiagonal([0.1, 0.2, 0.3, 0.4], zeros(3)), tab(Float64)), (view(randn(rng, ComplexF64, 6, 6), 2:5, 1:4), dense),
-        (Qobj(Md; dims=4), dense), (destroy(4), dtab), (num(4), tab(Float64)), (projection(4, 0, 2), tab(Float64)),
+        (Qobj(Md; dims=4), dense), (destroy(4), band), (num(4), tab(Float64)), (projection(4, 0, 2), tab(Float64)),
     ]
     CUDA.functional() && push!(types, (CuArray(Md), dense))
     for (M, want) in types
@@ -951,7 +959,7 @@ end
     sb, nb, cb = _gnode([30, 3])
     _check_fast(sb, [_gx(nb[1]) => F0], sb.root.node,
                 (; c_ops=Any[1 => _seeded_cop(30, 4; s=0.4), 1 => _E(30, 3, 29, 0.3im), 1 => 0.1 * _lower(30),
-                             1 => Matrix(Diagonal(randn(rng, ComplexF64, 30))), 2 => _seeded_cop(3, 5; s=0.3)]); ts=(0.7, 1e5), want=(3, 2, ComplexF64))
+                             1 => Matrix(Diagonal(randn(rng, ComplexF64, 30))), 2 => _seeded_cop(3, 5; s=0.3)]); ts=(0.7, 1e5), want=(2, 2, ComplexF64, 1))
     _check_fast(sb, [_gx(nb[1]) => F0], sb.root.node, (; c_ops=Any[1 => _E(30, l, k, 0.01 * (1 + l / 30) * cis(l * k)) for l in 1:30, k in 1:30 if l != k]);
                 ts=(0.7,), want=(0, 0, Float64), ref=false)
 end

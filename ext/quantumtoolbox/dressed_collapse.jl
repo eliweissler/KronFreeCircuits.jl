@@ -2,22 +2,22 @@
 #      Σ_k (L_k ρ L_k† − ½{K, ρ}), K = Σ_k L_k† L_k formed once.
 # Each L_k is constant in the lab frame, so in the interaction picture the dissipator acts on ρr = D† ρ_I D and is
 # rotated back, D = diag e^{iΩt}. With ρ Hermitian the dissipator is M + M†, M = ½ Σ_k (L_k ρr) L_k† − ½ K ρr, which costs
-# one product for K and two per operator. The phases are formed inside the two elementwise kernels.
+# one product for K and two per operator. Both elementwise kernels read the phases ph = e^{iΩt} of the tables.
 
 # ρr = D† ρ D (interaction) or ρ (lab).
-@kernel function _collapse_in_kernel!(ρr, @Const(ρ), @Const(Ω), t, interaction::Bool)
+@kernel function _collapse_in_kernel!(ρr, @Const(ρ), @Const(ph), interaction::Bool)
     i, j, b = @index(Global, NTuple)
-    o = length(Ω) * (b - 1)
-    @inbounds ρr[i, o+j] = interaction ? cis((Ω[j] - Ω[i]) * t) * ρ[i, o+j] : ρ[i, o+j]
+    o = length(ph) * (b - 1)
+    @inbounds ρr[i, o+j] = interaction ? (conj(ph[i]) * ph[j]) * ρ[i, o+j] : ρ[i, o+j]
 end
 
 # W += α D (M + M†) D† (interaction) or α (M + M†) (lab).
-@kernel function _collapse_out_kernel!(W, @Const(M), @Const(Ω), t, interaction::Bool, α)
+@kernel function _collapse_out_kernel!(W, @Const(M), @Const(ph), interaction::Bool, α)
     i, j, b = @index(Global, NTuple)
-    o = length(Ω) * (b - 1)
+    o = length(ph) * (b - 1)
     @inbounds begin
         d = M[i, o+j] + conj(M[j, o+i])
-        interaction && (d *= cis((Ω[i] - Ω[j]) * t))
+        interaction && (d *= ph[i] * conj(ph[j]))
         W[i, o+j] += α * d
     end
 end
@@ -40,13 +40,14 @@ _op_storage(C::DressedCollapse) = C.ρr
 
 function _apply!(C::DressedCollapse, w, v, α, β)
     n = length(C.Ω)
-    t = C.tables.t
+    ph = C.tables.ph
     ρ = reshape(v, n, :); W = reshape(w, n, :)
     m = size(ρ, 2) ÷ n
     m0 = size(C.ρr, 2) ÷ n
     m == m0 || (C.ρr = _widened(C.ρr, m0, m); C.A = _widened(C.A, m0, m); C.Mb = _widened(C.Mb, m0, m))
     backend = get_backend(C.ρr)
-    _collapse_in_kernel!(backend)(C.ρr, ρ, C.Ω, Float64(t), C.interaction; ndrange=(n, n, m))
+    C.interaction && (ph .= cis.(C.Ω .* C.tables.t))
+    _collapse_in_kernel!(backend)(C.ρr, ρ, ph, C.interaction; ndrange=(n, n, m))
     _apply!(C.tables, w, v, α, β)                          # reads v before it writes w, so w may be v
     mul!(C.Mb, C.K, C.ρr, -0.5, false)
     for L in C.Ls
@@ -60,7 +61,7 @@ function _apply!(C::DressedCollapse, w, v, α, β)
             end
         end
     end
-    _collapse_out_kernel!(backend)(W, C.Mb, C.Ω, Float64(t), C.interaction, ComplexF64(α); ndrange=(n, n, m))
+    _collapse_out_kernel!(backend)(W, C.Mb, ph, C.interaction, ComplexF64(α); ndrange=(n, n, m))
     return w
 end
 
