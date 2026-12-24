@@ -871,7 +871,7 @@ end
         @test norm(sr - ρ) > 1e-3 && norm(sf - sr) <= 1e-10
     end
     if _SLOW_FAST
-        # general inputs, blocks refused, two fast objects and a reference applied in turn, the user's arrays copied at
+        # general inputs, shapes refused, two fast objects and a reference applied in turn, the user's arrays copied at
         # the build
         for X in (randn(rng, ComplexF64, N, N), triu(ρ))
             Xh = (X + X') / 2; a = Array(_apply_once(Lf, on(vec(X)), t; p))
@@ -879,7 +879,7 @@ end
             xa = on(vec(X)); Lf.data(xa, xa, xa, p, t)
             @test Array(xa) == a
         end
-        for (vv, ww) in ((on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 2))), (on(ComplexF64.(ρ)), on(zeros(ComplexF64, N, N))))
+        for (vv, ww) in ((on(zeros(ComplexF64, N^2, 2)), on(zeros(ComplexF64, N^2, 3))), (on(ComplexF64.(ρ)), on(zeros(ComplexF64, N, N))))
             @test_throws DimensionMismatch Lf.data(ww, vv, vv, p, t)
         end
         Lr = first(drive_liouvillian(sys, dr; basis=:bare, frame, on, kw...))
