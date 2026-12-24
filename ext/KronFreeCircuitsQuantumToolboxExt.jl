@@ -1,8 +1,8 @@
 module KronFreeCircuitsQuantumToolboxExt
 
 # QuantumToolbox objects from a materialized System (conventions in src/quantumtoolbox.jl). Dressed objects are plain
-# `Qobj`s; bare-basis ones and the Liouvillians are `KronFreeSciMLOperator`s over a matrix-free callable (a
-# `KronFreeOperator` apply and its drives), inside a `QobjEvo`.
+# `Qobj`s; bare-basis ones, the dressed interaction picture and the Liouvillians are `KronFreeSciMLOperator`s over a
+# matrix-free callable (such as a `KronFreeOperator` apply and its drives), inside a `QobjEvo`.
 
 using LinearAlgebra
 using QuantumToolbox
@@ -160,8 +160,8 @@ end
 @inline _give!(b::Busy) = (@atomic :release b.taken = false; nothing)
 _taken(b::Busy) = @atomic :acquire b.taken
 
-# ---- the SciMLOperator around each callable of this extension (KronFreeApply, InteractionApply, DressedLiouvillian,
-# DressedCollapse, BareLiouvillian). The solver hands its parameters to `update_coefficients!`, where `_update!`
+# ---- the SciMLOperator around each callable of this extension (KronFreeApply, InteractionApply, DressedInteraction,
+# DressedLiouvillian, DressedCollapse, BareLiouvillian, BareFast). The solver hands its parameters to `update_coefficients!`, where `_update!`
 # evaluates the coefficients f_k(p, t) and keeps them with t in the callable, so `p` may be of any type and is never
 # stored. A `FunctionOperator` stores `p` in a field typed at construction and rejects any other `params`, those of
 # `sesolve_map` and `mesolve_map` included. The apply `_apply!(A, w, v, α, β)` then reads the kept values.
@@ -182,7 +182,7 @@ SMO.getops(::KronFreeSciMLOperator) = ()
 SMO.isconstant(L::KronFreeSciMLOperator) = L.constant
 SMO.islinear(::KronFreeSciMLOperator) = true
 SMO.isconvertible(::KronFreeSciMLOperator) = false
-SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian || L.op isa Union{KronFreeApply,InteractionApply}
+SMO.has_adjoint(L::KronFreeSciMLOperator) = L.hermitian || L.op isa Union{KronFreeApply,InteractionApply,DressedInteraction}
 LinearAlgebra.ishermitian(L::KronFreeSciMLOperator) = L.hermitian
 # The adjoint of a static object is the static object of the adjoint operator, scale (H† − shift) with scale and shift
 # real, so it applies and forms its matrix like any other, with buffers and a flag of its own. That of a driven bare
@@ -285,7 +285,7 @@ Base.show(io::IO, ::MIME"text/plain", L::KronFreeSciMLOperator) = show(io, L)
 # other device as `mul!` does.
 function _static(L::KronFreeSciMLOperator)
     L.op isa KronFreeApply && L.constant && return L.op
-    L.op isa Union{KronFreeApply,InteractionApply} && _time_dependent(L)
+    L.op isa Union{KronFreeApply,InteractionApply,DressedInteraction} && _time_dependent(L)
     throw(ArgumentError("only a static operator of the bare basis (qt_operator, qt_hamiltonian) is an observable, got " *
                         "$L, a Liouvillian or a collapse operator"))
 end
@@ -518,7 +518,7 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
     Ω = 2π .* (energies(sys, node)[1:n] .- _ground_energy(sys, node))
-    L = DressedInteraction(Ω, Tuple(ports), Tuple(f for (_, f) in drives))
+    L = _dressed_driven(DressedInteraction(Ω, Tuple(ports), Tuple(f for (_, f) in drives)))
     return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
 end
 
@@ -527,8 +527,7 @@ include("quantumtoolbox/bare_frame.jl")
 # ---- interaction picture, in the frame Ω of the evolved basis:
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
 # Dressed: Ω is the diagonal of 2π(H0 − E₀). Bare: Ω is the frame of the individual subsystems (bare_frame.jl).
-# Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: a `KronFreeSciMLOperator` over an
-# `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
+# Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: an `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
 # are tuples (operators of different element types, one closure type per coefficient), applied by recursion so the loop
 # is unrolled and every call is concretely typed.
 # The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
@@ -597,10 +596,9 @@ end
 
 # Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k (D† V)], so a call costs
 # one product per drive and O(n m) phases, never the O(n²) rebuild of H_I(t). The real ports share one real product
-# on the packed block [Re | Im] (as KronFreeApply); a complex port multiplies the complex block. A SciMLOperator of its
-# own rather than a FunctionOperator, whose buffers fix the shape, so it takes a ket or an n×m block like a matrix;
-# `concretize` (QobjEvo's H(p, t)) forms H_I(t) at the last update. Buffers follow the block width.
-mutable struct DressedInteraction{O<:Tuple,F<:Tuple} <: SMO.AbstractSciMLOperator{ComplexF64}
+# on the packed block [Re | Im] (as KronFreeApply); a complex port multiplies the complex block. `concretize` (QobjEvo's
+# H(p, t)) forms H_I(t) at the last update. Buffers follow the block width.
+mutable struct DressedInteraction{O<:Tuple,F<:Tuple}
     Ω::Vector{Float64}       # rad/ns
     ops::O                   # 2π P_k: Matrix{Float64} (real port) or Matrix{ComplexF64}
     fs::F                    # f_k(p, t)
@@ -610,48 +608,38 @@ mutable struct DressedInteraction{O<:Tuple,F<:Tuple} <: SMO.AbstractSciMLOperato
     acc::Matrix{ComplexF64}  # Σ_k f_k 2π P_k X
     xr::Matrix{Float64}      # [Re X | Im X]
     yr::Matrix{Float64}      # a real port applied to xr
-    busy::Busy               # taken while a call runs
 end
 
 function DressedInteraction(Ω::Vector{Float64}, ops::Tuple, fs::Tuple)
     n = length(Ω)
     return DressedInteraction(Ω, ops, fs, zeros(ComplexF64, length(ops)), ones(ComplexF64, n), zeros(ComplexF64, n, 0),
-                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0), Busy())
+                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0))
 end
-_busy(L::DressedInteraction) = L.busy
+_op_storage(A::DressedInteraction) = A.ph
 
-Base.size(L::DressedInteraction) = (n = length(L.Ω); (n, n))
-SMO.getops(::DressedInteraction) = ()
-SMO.isconstant(::DressedInteraction) = false
-SMO.islinear(::DressedInteraction) = true
-SMO.isconvertible(::DressedInteraction) = true
-SMO.has_adjoint(::DressedInteraction) = false
-LinearAlgebra.ishermitian(L::DressedInteraction) = false     # f_k(t) may be complex
+function _update!(A::DressedInteraction, p, t)
+    A.ph .= cis.(A.Ω .* t)
+    _coefficients!(A.c, A.fs, p, t)
+    return A
+end
 
-function SMO.update_coefficients!(L::DressedInteraction, u, p, t; kwargs...)
-    _take!(L.busy)
-    try
-        L.ph .= cis.(L.Ω .* t)
-        _coefficients!(L.c, L.fs, p, t)
-    finally
-        _give!(L.busy)
-    end
-    return nothing
-end
-# A new object with buffers and a flag of its own. It reads only what no call writes (Ω, the ports, the drives).
-function SMO.update_coefficients(L::DressedInteraction, u, p, t; kwargs...)
-    L2 = DressedInteraction(L.Ω, L.ops, L.fs)
-    SMO.update_coefficients!(L2, u, p, t; kwargs...)
-    return L2
-end
+# The operator around it, on a ket or an n×m block, not Hermitian since f_k(t) may be complex.
+const _DressedDriven = KronFreeSciMLOperator{<:DressedInteraction}
+_dressed_driven(A::DressedInteraction) = KronFreeSciMLOperator(A, length(A.Ω), true; hermitian=false, constant=false)
+SMO.isconvertible(::_DressedDriven) = true
+# A new object with buffers and a flag of its own, so H(p, t) may run on several tasks. It reads only what no call
+# writes (Ω, the ports, the drives).
+SMO.update_coefficients(L::_DressedDriven, u, p, t; kwargs...) =
+    _dressed_driven(_update!(DressedInteraction(L.op.Ω, L.op.ops, L.op.fs), p, t))
 
 # H_I(t) at the last update. It reads the coefficients and phases an update writes, so it takes the flag.
-function Base.convert(::Type{AbstractMatrix}, L::DressedInteraction)
+function Base.convert(::Type{AbstractMatrix}, L::_DressedDriven)
+    A = L.op
     M = zeros(ComplexF64, size(L))
     _take!(L.busy)
     try
-        for (c, P) in zip(L.c, L.ops)
-            M .+= c .* L.ph .* P .* L.ph'
+        for (c, P) in zip(A.c, A.ops)
+            M .+= c .* A.ph .* P .* A.ph'
         end
     finally
         _give!(L.busy)
@@ -672,7 +660,7 @@ function _dressed_drives!(L, ops::Tuple, k, m)
     return _dressed_drives!(L, Base.tail(ops), k + 1, m)
 end
 
-function _dressed_apply!(w, L::DressedInteraction, v, α, β)
+function _apply!(L::DressedInteraction, w, v, α, β)
     n = length(L.Ω)
     V = reshape(v, n, :); W = reshape(w, n, :)
     m = size(V, 2)
@@ -693,69 +681,36 @@ function _dressed_apply!(w, L::DressedInteraction, v, α, β)
     end
     return w
 end
-LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat) = mul!(w, L, v, true, false)
-function LinearAlgebra.mul!(w::AbstractVecOrMat, L::DressedInteraction, v::AbstractVecOrMat, α, β)
-    _take!(L.busy)
-    try
-        _check_output(w, v)
-        _check_device(L, w, v)
-        _dressed_apply!(w, L, v, α, β)
-    finally
-        _give!(L.busy)
-    end
-    return w
-end
-Base.:*(L::DressedInteraction, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), L, v)
-_op_storage(L::DressedInteraction) = L.ph
-Base.copy(L::DressedInteraction) = deepcopy(L)
 
 # transpose(H_I) = D† (Σ_k f_k 2π P_kᵀ) D and conj(H_I) = D† (Σ_k conj(f_k) 2π conj(P_k)) D, so each is a
 # DressedInteraction of −Ω with the ports transposed (or conjugated, with conjugated coefficients). Both start from the
-# values of the last update of `L` and update on their own after that.
+# values of the last update of `L` and update on their own after that, and so does the adjoint made of the two.
 struct ConjugateCoefficient{F}
     f::F
 end
 (g::ConjugateCoefficient)(p, t) = conj(g.f(p, t))
 
 # The coefficients (mapped by `fc`) and the phases of `L` are read under its flag, as an update writes them.
-function _mirrored(L::DressedInteraction, ops::Tuple, fs::Tuple, fc)
-    M = DressedInteraction(-L.Ω, ops, fs)
+function _mirrored(L::_DressedDriven, ops::Tuple, fs::Tuple, fc)
+    M = DressedInteraction(-L.op.Ω, ops, fs)
     _take!(L.busy)
     try
-        M.c .= fc.(L.c)
-        M.ph .= conj.(L.ph)
+        M.c .= fc.(L.op.c)
+        M.ph .= conj.(L.op.ph)
     finally
         _give!(L.busy)
     end
-    return M
+    return _dressed_driven(M)
 end
-Base.transpose(L::DressedInteraction) = _mirrored(L, map(permutedims, L.ops), L.fs, identity)
-Base.conj(L::DressedInteraction) = _mirrored(L, map(conj, L.ops), map(ConjugateCoefficient, L.fs), conj)
+Base.transpose(L::_DressedDriven) = _mirrored(L, map(permutedims, L.op.ops), L.op.fs, identity)
+Base.conj(L::_DressedDriven) = _mirrored(L, map(conj, L.op.ops), map(ConjugateCoefficient, L.op.fs), conj)
+_adjoint(::DressedInteraction, L) = conj(transpose(L))
 
-# The adjoint is SciMLOperators' lazy wrapper, applied through the matrix of `L` at its last update (`convert` takes the
-# flag of `L`). Its products refuse a state on the other device as `L` does.
-const _DressedAdjoint = SMO.AdjointOperator{<:Any,<:DressedInteraction}
-function LinearAlgebra.mul!(w::AbstractVecOrMat, A::_DressedAdjoint, v::AbstractVecOrMat, α, β)
-    _check_output(w, v)
-    _check_device(A.L, w, v)
-    return mul!(w, SMO.concretize(A), v, α, β)
-end
-LinearAlgebra.mul!(w::AbstractVecOrMat, A::_DressedAdjoint, v::AbstractVecOrMat) = mul!(w, A, v, true, false)
-Base.:*(A::_DressedAdjoint, v::AbstractVecOrMat) = mul!(similar(v, ComplexF64), A, v)
-
-Base.show(io::IO, L::DressedInteraction) = print(io, "DressedInteraction(", size(L, 1), "×", size(L, 2), ")")
-Base.show(io::IO, ::MIME"text/plain", L::DressedInteraction) = show(io, L)
-
-# Neither operator has an inverse. Without these methods SciMLOperators' fallbacks call each other until the stack
-# overflows.
+# No operator has an inverse. Without these methods SciMLOperators' fallbacks call each other until the stack overflows.
 @noinline _no_inverse(L) = throw(ArgumentError("$L is matrix free and has no inverse, so it cannot divide"))
-for T in (:KronFreeSciMLOperator, :DressedInteraction)
-    @eval begin
-        Base.:\(L::$T, ::AbstractVecOrMat) = _no_inverse(L)
-        LinearAlgebra.ldiv!(L::$T, ::AbstractVecOrMat) = _no_inverse(L)
-        LinearAlgebra.ldiv!(::AbstractVecOrMat, L::$T, ::AbstractVecOrMat) = _no_inverse(L)
-    end
-end
+Base.:\(L::KronFreeSciMLOperator, ::AbstractVecOrMat) = _no_inverse(L)
+LinearAlgebra.ldiv!(L::KronFreeSciMLOperator, ::AbstractVecOrMat) = _no_inverse(L)
+LinearAlgebra.ldiv!(::AbstractVecOrMat, L::KronFreeSciMLOperator, ::AbstractVecOrMat) = _no_inverse(L)
 
 # The driven bare Hamiltonian in the subsystem frame Ω, or in the lab frame for `Ω === nothing`, as one operator. With
 # drives it is not flagged Hermitian, since a coefficient may be complex.
@@ -769,14 +724,6 @@ function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
                          ops, Tuple(f for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
     return KronFreeSciMLOperator(A, N, batch; hermitian=isempty(drives), constant=false)
 end
-
-# The dressed Hamiltonian of the interaction frame is a DressedInteraction. QuantumToolbox's generic `expect` of a ket
-# reads it at whatever coefficients it last held, the drives off for a fresh object, and has no method for a density.
-# Both are refused here. The driven bare objects are KronFreeSciMLOperators, refused by `_static`.
-const _TimeDependent = QuantumObjectEvolution{Operator,<:Any,<:DressedInteraction}
-QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Ket}) = _time_dependent(O.data)
-QuantumToolbox.expect(O::_TimeDependent, ::QuantumObject{Operator}) = _time_dependent(O.data)
-LinearAlgebra.dot(::AbstractVector, L::DressedInteraction, ::AbstractVector) = _time_dependent(L)   # e_ops of sesolve
 
 function to_lab(frame::Frame, ψ::QuantumObject, t::Real; density=nothing)
     _check_state_type(ψ, "to_lab")

@@ -164,11 +164,13 @@ end
     @test apply(H', P0) ≈ M' * x
     @test apply(transpose(H), P0) ≈ transpose(M) * x
     @test apply(conj(H), P0) ≈ conj(M) * x
+    @test Matrix(QuantumToolbox.SciMLOperators.concretize(H.data')) ≈ M'
     # a complex coefficient that reads params
     fc = (p, t) -> ((a, w) = _aw(p); a * cis(w * t))
     H, M = dense_HI((fc, F0), _PARAMS[1])
     @test apply(conj(H), _PARAMS[1]) ≈ conj(M) * x
     @test apply(transpose(H), _PARAMS[2]) ≈ transpose(M) * x
+    @test apply(H', _PARAMS[2]) ≈ M' * x
     # without an update they hold the values of the last update of H
     H.data(similar(x), x, x, _PARAMS[3], t)
     @test conj(H).data * x ≈ conj(M) * x

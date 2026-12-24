@@ -105,7 +105,8 @@ _ot_on(on) = on === Array ? "host" : "device"
     @test _ot_guarded(() -> _ot_upd!(L, 0.9))
     @test _ot_guarded(() -> L(w, v, v, _OT_P0, 0.9))                     # the call of the solvers, update then apply
     @test _ot_guarded(() -> L * v)
-    L isa _OT_X.KronFreeSciMLOperator && @test _ot_guarded(() -> _OT_SMO.update_coefficients(L, nothing, _OT_P0, 0.9))
+    L.op isa _OT_X.DressedInteraction ||                                 # its update makes an object with buffers of its own
+        @test _ot_guarded(() -> _OT_SMO.update_coefficients(L, nothing, _OT_P0, 0.9))
     @test _ot_bits(w) == w0
     # copies taken while the flag is held start free, share nothing and give the result of the original
     for c in (copy(L), deepcopy(L), copy(O).data)
@@ -338,7 +339,7 @@ end
         @test _ot_guarded(() -> mul!(w, S, v))
         @test _ot_guarded(() -> S(w, v, v, _OT_P0, 0.3))
     end
-    L isa _OT_X.DressedInteraction && @test _ot_guarded(() -> opnorm(L, 1))
+    L.op isa _OT_X.DressedInteraction && @test _ot_guarded(() -> opnorm(L, 1))
     @test _OT_X._taken(b)
     _OT_X._give!(b)
     @test all(S -> mul!(w, S, v) === w, wrappers)

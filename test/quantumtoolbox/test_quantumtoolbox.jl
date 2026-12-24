@@ -437,29 +437,21 @@ _place(x) = x isa CuArray ? "the device (CuArray)" : "the host (Array)"
 _devmsg(S, what, x) = "the operator is on $(_place(S)) and its $what is on $(_place(x)). Give the state on the operator's device"
 # α H(t) v + β w into w by the callable alone, past the checks of mul!
 function _unchecked!(H, w, v, t, α=true, β=false)
-    L = H.data
-    L isa _QTX.DressedInteraction || return _QTX._apply!(_QTX._update!(L.op, P0, t), w, v, α, β)
-    QuantumToolbox.SciMLOperators.update_coefficients!(L, v, P0, t)
-    return _QTX._dressed_apply!(w, L, v, α, β)
+    return _QTX._apply!(_QTX._update!(H.data.op, P0, t), w, v, α, β)
 end
 _alloc_checked(H, w, v) = @min_allocated mul!(w, H.data, v)
 # What mul! does around the callable, the flag and the checks, alone.
 function _checks!(L, w, v)
     _QTX._take!(L.busy)
     try
-        if L isa _QTX.DressedInteraction
-            _QTX._check_output(w, v); _QTX._check_device(L, w, v)
-        else
-            _QTX._check_shapes(L, w, v); _QTX._check_output(w, v, _QTX._realok(L.op)); _QTX._check_device(L.op, w, v)
-        end
+        _QTX._check_shapes(L, w, v); _QTX._check_output(w, v, _QTX._realok(L.op)); _QTX._check_device(L.op, w, v)
     finally
         _QTX._give!(L.busy)
     end
     return nothing
 end
 _alloc_checks(H, w, v) = (L = H.data; @min_allocated _checks!(L, w, v))
-_alloc_unchecked(H, w, v) = (L = H.data; L isa _QTX.DressedInteraction ? (@min_allocated _QTX._dressed_apply!(w, L, v, true, false)) :
-                                                                       (@min_allocated _QTX._apply!(L.op, w, v, true, false)))
+_alloc_unchecked(H, w, v) = (A = H.data.op; @min_allocated _QTX._apply!(A, w, v, true, false))
 function device_refusals(Hd, Hh, N, batch; t=0.37)
     states = Any[ComplexF64[cis(0.7i) / (1 + i % 5) for i in 1:N]]
     batch && push!(states, ComplexF64[cis(0.3i + j) / (1 + (i + j) % 4) for i in 1:N, j in 1:3])
@@ -636,8 +628,8 @@ end
 end
 
 # The adjoint of the dressed Hamiltonian of the interaction frame lives on the host with it and refuses a device state
-# as the object itself does, in mul! and in the call of the solvers, inside the flag of the object. On the host it
-# gives the bits it gave before the check.
+# as the object itself does, in mul! and in the call of the solvers, On the host it is the
+# adjoint of the matrix to rounding, at the values of the last update.
 @testset "the adjoint of the dressed interaction Hamiltonian refuses a device state ($kind)" for (kind, sys) in SYSTEMS
     if !CUDA.functional()
         @test_skip "no functional CUDA device"
@@ -658,9 +650,9 @@ end
             @test !_held(L)
         end
         M = convert(AbstractMatrix, L)
-        @test mul!(similar(x), L', x) == M' * x
+        @test isapprox(mul!(similar(x), L', x), M' * x; rtol=1e-14)
         y = ComplexF64[cis(1.1i) for i in 1:n]
-        @test mul!(copy(y), L', x, 0.5 - 0.2im, 0.3) == mul!(copy(y), M', x, 0.5 - 0.2im, 0.3)
+        @test isapprox(mul!(copy(y), L', x, 0.5 - 0.2im, 0.3), mul!(copy(y), M', x, 0.5 - 0.2im, 0.3); rtol=1e-14)
         _QTX._take!(L.busy)
         @test try mul!(similar(x), L', x); false catch err; err isa ArgumentError && occursin("already inside a call", err.msg) end
         _QTX._give!(L.busy)
