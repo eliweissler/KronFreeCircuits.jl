@@ -1,12 +1,17 @@
 # ---- kernels=:fast, the bare master equation with faster kernels. `BareFast` holds a `BareLiouvillian` of
 # bare_liouvillian.jl, the reference, and applies through it what has no faster form here. Its terms add to the same Z
-# by the same rule. ρr is Hermitian to the bit, every term adds half of itself to Z, and the output is Z + Z† in
-# conjugate pairs.
+# by the same rule. ρr is Hermitian to the bit, every term adds to Z a part that gives the term with its own adjoint, and
+# the output is Z + Z† in conjugate pairs. The part is half of the term, or its upper triangle with half of the diagonal.
 #
 # Local collapse operators `child => M` are taken by axis. With exact zeros of M after its conversion to ComplexF64,
 # - a diagonal M = diag(m) is a damping on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) on (i_a, j_a), complex in general
 #   and Hermitian as a matrix, so the table takes it in its damping table,
 # - an M with one nonzero entry c at (l, s), l ≠ s, is a jump of rate |c|² from s to l, a table entry like `jumps`,
+# - an M with few bands, such as a, a† or a + a† of a resonator, takes the one pass of `_bare_banded_noise!`, together
+#   with every KronFreeOperator in `c_ops` that has few bands on the node's flat index, such as a loss shared by two
+#   modes. L = Σ_b diag(W_b) shift(o_b) is taken whole, so the cross terms between its bands and modes are all there. The
+#   bands are the diagonals with an entry that is not exactly zero. An operator with entries of rounding size off its
+#   bands is dense, since a threshold cannot tell them from a weak channel.
 # - every other M is dense. It adds ½ M ρr M† to Z with two mode products, and K_a = Σ M†M of the dense operators of
 #   axis a is summed at build. A diagonal K_a joins the damping table (−½ (k_i + k_j)), any other is one product.
 # `jumps` and `dephasing` join the same table, which the out kernel applies. The route is chosen on M as given, and
@@ -15,15 +20,17 @@
 # Products. The commutator and every local product are mode products of src/bare_fast_kernels.jl, with no call of the
 # core `mul!`. Off the host a term is a chain of fiber products on its row axes, whatever the sizes of its factors. On
 # the host each axis is taken where one gemm does it, axis 1 from the left and the others from the right, using ρr
-# Hermitian. A term c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. The
-# separable diagonal of H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored
-# as global bands (raw axes, every drive port with a diagonal among them), and the KronFreeOperator collapse operators,
-# are applied as in the reference, into the same Z.
+# Hermitian. A term c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. A factor
+# with few bands is a banded product on either side, on the host and off it. The separable diagonal of H0 goes to the
+# out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored as global bands (raw axes, every drive
+# port with a diagonal among them), and a KronFreeOperator in `c_ops` with more bands than the one pass takes, are
+# applied as in the reference, into the same Z.
 #
 # A part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
 # right to rounding of its own size on the host and in the products made here. On the device the reference path gets it
 # right only to rounding of the size of all terms, since cuTENSOR forms the product in the Gauss form at some shapes.
-# `:fast` takes that path too, for a KronFreeOperator in `c_ops` and for global bands.
+# `:fast` takes that path too, for a KronFreeOperator in `c_ops` with too many bands for the one pass and for global
+# bands.
 
 # One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
 # buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the program's runtime multiplier. The
@@ -31,34 +38,37 @@
 # coefficient, or with `fold` adds τ times its source, dst += α src ×mid G + τ src, the product by α G + τ I.
 const _MODE = 1; const _ADJOINT = 2
 const _RHO = 0; const _Z = 1; const _S1 = 2; const _S2 = 3
-struct _Step{MC,MR}
+struct _Step{MC,MR,I}
     kind::Int
     src::Int
     dst::Int
     G::MC           # complex, for BLAS and for a complex factor in the fiber kernel (its transpose when `left`)
     left::Bool      # a gemm from the left on (1, n, Q), G stored as its transpose so that BLAS takes it untransposed
     Gr::MR          # real (0×0 when the factor is complex), what the fiber kernel takes for a real factor
+    os::I           # the bands of a banded product, G and Gr then hold their weights (n × bands), empty for a dense one
     P::Int
     n::Int
     Q::Int
     α::ComplexF64
     ks::Vector{Int}             # the drives that ride on the step
-    αs::Vector{ComplexF64}      # their shares before f_k, each the coefficient of the drive's own step or its conjugate
+    αs::Vector{ComplexF64}      # their shares before f_k, each −2πi c of the drive's own term or its conjugate
     fold::Bool                  # τ times the source is added to the product instead of τ to the coefficient
-    Gs::MC                      # on the host, α G + τ I formed per call (0×0 when not `fold` or off the host)
+    Gs::MC                      # on the host, α G + τ I formed per call (0×0 when not `fold`, off the host or banded)
 end
 
-mutable struct BareFast{B<:BareLiouvillian,S,M,V,T}
+mutable struct BareFast{B<:BareLiouvillian,S,M,V,T,D}
     ref::B                  # ρr, Z, phases, coefficients, the fallback operators and collapse operators
     H0::Union{Nothing,Vector{S}}            # the commutator's program of H0, nothing to apply H0 as the reference
     drives::Vector{Union{Nothing,Vector{S}}}    # the same for each drive port, multiplied by f_k
     noise::Vector{S}        # the dense local operators and the K products
+    banded::D               # the arguments of `_bare_banded_noise!`, nothing without such an operator
     S1::M
     S2::M
     r::V                    # 2π diag(H0) − Ω (interaction) or 2π diag(H0) (lab), length 0 when zero
     tab::T                  # the table arguments of the out kernel
     ndense::Int             # dense local operators, for introspection
     nK::Int                 # axes with a K product, for introspection
+    nbanded::Int            # collapse operators in `banded`, for introspection
 end
 
 _update!(F::BareFast, p, t) = (_update!(F.ref, p, t); F)
@@ -96,6 +106,8 @@ function _fast_run!(F::BareFast, prog, f, fresh::Bool)
         β = toz && !fresh ? 1.0 : 0.0
         if s.kind == _ADJOINT
             KronFreeCircuits._bare_dagger!(Y, X)
+        elseif !isempty(s.os)
+            KronFreeCircuits._bare_band!(Y, X, isempty(s.Gr) ? s.G : s.Gr, s.os, s.P, s.n, s.Q * m, α, β, τ)
         elseif KronFreeCircuits._bare_fibers(Y)
             KronFreeCircuits._bare_mode!(Y, X, isempty(s.Gr) ? s.G : s.Gr, s.P, s.n, s.Q * m, α, β, τ)
         elseif iszero(τ)
@@ -138,17 +150,73 @@ function _apply!(F::BareFast, w, v, α, β)
     end
     isempty(L.cops) || _bare_collapse!(L, L.cops)
     _fast_run!(F, F.noise, 1.0, false)
+    F.banded === nothing || KronFreeCircuits._bare_banded_noise!(L.Z, L.ρr, F.banded)
     KronFreeCircuits._bare_fast_out!(W, L.Z, L.ρr, L.ph, F.r, F.tab, true, !isempty(F.r), L.interaction, α, β)
     return w
 end
 
 # What a local operator M is, decided on its exact zeros. (:diagonal, 0, 0), (:jump, l, s) with its one nonzero entry
-# off the diagonal, or (:dense, 0, 0).
+# off the diagonal, (:banded, 0, 0) for one of few bands, or (:dense, 0, 0).
 function _local_kind(M::AbstractMatrix)
     isdiag(M) && return (:diagonal, 0, 0)
     nz = findall(!iszero, M)
     length(nz) == 1 && return (:jump, Tuple(only(nz))...)
-    return (:dense, 0, 0)
+    return (length(_offsets(M)) <= _max_noise_bands(size(M, 1)) ? :banded : :dense, 0, 0)
+end
+
+# The bands of a matrix, F[i, i + o] = W[i, b] for o = os[b], over the diagonals with an entry that is not exactly
+# zero. W is zero where i + o leaves the axis.
+_offsets(F) = sort!(unique!([I[2] - I[1] for I in findall(!iszero, F)]))
+function _matrix_bands(F::AbstractMatrix)
+    n = size(F, 1); os = _offsets(F)
+    return os, [1 <= i + o <= n ? F[i, i+o] : zero(eltype(F)) for i in 1:n, o in os]
+end
+
+# The most bands with which an operator takes a banded form, timed on 8 threads and on an RTX A4500. A factor of n
+# levels in a coupling or a drive, a local collapse operator of n levels, and a KronFreeOperator in c_ops, which the
+# reference path applies faster when it is stored as global bands itself.
+_max_factor_bands(n::Int) = min(n ÷ 2, max(2, n ÷ 8))
+_max_noise_bands(n::Int) = clamp(n ÷ 4, 2, 4)
+_max_noise_bands(O::KronFreeOperator) = O.bands === nothing ? 4 : 2
+
+# The operator diag(d) + Σ c ⊗_a F_a, its terms given as (; coeff, factors) with factors (a, F_a, _), as bands of the
+# flat index, (offsets, weights) for `_bare_banded_noise!`. Nothing when it has more than `most`, or a weight outside
+# 1e-150 to 1e150, whose products in K = L†L could overflow or vanish where L†(L ρr) does not.
+function _noise_bands(dims, d, terms, most)
+    function banded(F)
+        F isa KronFreeCircuits.DenseOp || return F
+        os, W = _matrix_bands(F.M)
+        return KronFreeCircuits.BandedOp(size(W, 1), os, collect.(eachcol(W)))
+    end
+    ts = [(; t.coeff, factors=[(a, banded(F), nothing) for (a, F, _) in t.factors]) for t in terms]
+    B = KronFreeCircuits._fused_bands(Array, dims, d, ts)
+    B === nothing && return nothing
+    used = [b for b in eachindex(B.offsets) if any(!iszero, view(B.W, :, b))]
+    W = B.W[:, used]
+    length(used) <= most && all(w -> iszero(w) || 1e-150 <= abs(w) <= 1e150, W) || return nothing
+    return Int[B.offsets[b] for b in used], W
+end
+
+# The arguments of `_bare_banded_noise!` for the operators `ops`, each (offsets, weights), real when every weight is.
+function _banded_noise(ops, N::Int, on)
+    isempty(ops) && return nothing
+    T = all(((_, W),) -> isreal(W), ops) ? Float64 : ComplexF64
+    lo = Int[]; hi = Int[]; kd = zeros(N); K = Dict{Int,Vector{T}}()
+    for (os, W) in ops
+        append!(lo, fill(length(lo) + 1, length(os))); append!(hi, fill(length(lo), length(os)))
+        for (b, o) in enumerate(os), (c, o2) in enumerate(os), i in 1:N    # row i of L adds conj(L[i, k]) L[i, l] to K[k, l]
+            (iszero(W[i, b]) || iszero(W[i, c])) && continue
+            if b == c
+                kd[i+o] -= abs2(W[i, b]) / 2
+            else
+                get!(() -> zeros(T, N), K, o2 - o)[i+o] -= T(conj(W[i, b]) * W[i, c]) / 2
+            end
+        end
+    end
+    ks = sort!(collect(keys(K)))
+    V = T[K[k][i] for i in 1:N, k in ks]
+    W = Matrix{T}(reduce(hcat, last.(ops)))
+    return map(x -> adapt(on, x), (; W, os=reduce(vcat, first.(ops)), lo, hi, V, ks, kd))
 end
 
 # The axis and the host matrix of a local operator, from its one-factor operator.
@@ -178,15 +246,19 @@ function _prod(p::_Plan, src, dst, G, geom, α; exact=false)
     P, n, Q = geom
     re = exact ? isreal(G) : _isrealish(G)
     Gc = _stored(G, re)
-    left = P == 1 && !p.fiber
-    return _Step(_MODE, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left,
-                 adapt(p.on, re ? Matrix{Float64}(real.(G)) : zeros(0, 0)), P, n, Q, ComplexF64(α), Int[], ComplexF64[], false, _none(p))
+    os = Int[]
+    _few_bands(G) && ((os, Gc) = _matrix_bands(transpose(Gc)))         # G[j + o, j] in row j
+    left = P == 1 && !p.fiber && isempty(os)
+    return _Step(_MODE, src, dst, adapt(p.on, left ? permutedims(Gc) : Gc), left, adapt(p.on, re ? real.(Gc) : zeros(0, 0)),
+                 adapt(p.on, os), P, n, Q, ComplexF64(α), Int[], ComplexF64[], false, _none(p))
 end
-_adj(p::_Plan, src, dst) = _Step(_ADJOINT, src, dst, _none(p), false, adapt(p.on, zeros(0, 0)), 0, 0, 0, ComplexF64(1), Int[],
-                                 ComplexF64[], false, _none(p))
+_few_bands(F) = 1 <= length(_offsets(F)) <= _max_factor_bands(size(F, 1))
+_adj(p::_Plan, src, dst) = _Step(_ADJOINT, src, dst, _none(p), false, adapt(p.on, zeros(0, 0)), adapt(p.on, Int[]), 0, 0, 0,
+                                 ComplexF64(1), Int[], ComplexF64[], false, _none(p))
 # s with the drives ks riding on it, their τ added to its coefficient or, with `fold`, τ times its source added
 _ridden(p::_Plan, s::_Step, ks, αs, fold) =
-    _Step(s.kind, s.src, s.dst, s.G, s.left, s.Gr, s.P, s.n, s.Q, s.α, ks, αs, fold, fold && !p.fiber ? copy(s.G) : _none(p))
+    _Step(s.kind, s.src, s.dst, s.G, s.left, s.Gr, s.os, s.P, s.n, s.Q, s.α, ks, αs, fold,
+          fold && !p.fiber && isempty(s.os) ? copy(s.G) : _none(p))
 _other(k) = k == _S1 ? _S2 : _S1                # the scratch that is not k
 
 # The product with F from the left on row axis a, or with F† from the right on column axis a.
@@ -197,14 +269,18 @@ _col(p, src, dst, a, F, α; exact=false) = _prod(p, src, dst, F', _colgeom(p, a)
 # axes increasing. A factor keeps its element type, so a real F gives a real G for the fiber kernel. The products
 # commute, so their order is free. With `lead = j` the factor fs[j] goes first, by the same step that a one-factor term
 # of it takes. On the host the factor on axis 1 otherwise goes last. A change between the left products of axis 1 and
-# the right products of the other axes takes an adjoint pass, as in (F_1 ⊗ R) ρr = (F_1 ⊗ I) [ρr (I ⊗ R†)]†.
+# the right products of the other axes takes an adjoint pass, as in (F_1 ⊗ R) ρr = (F_1 ⊗ I) [ρr (I ⊗ R†)]†. A banded
+# factor works on either side and joins the left products when the term has a dense factor on axis 1.
 function _term_steps(p::_Plan, fs, κ; exact=false, lead=0)
-    rank(k) = k == lead ? 0 : !p.fiber && fs[k][1] == 1 ? 2 : 1
+    banded = [_few_bands(F) for (_, F) in fs]
+    dense1 = any(k -> fs[k][1] == 1 && !banded[k], eachindex(fs))
+    onrow(k) = p.fiber || (banded[k] ? dense1 : fs[k][1] == 1)
+    rank(k) = k == lead ? 0 : !p.fiber && onrow(k) ? 2 : 1
     order = sortperm([rank(k) for k in eachindex(fs)])             # stable, equal ranks keep their order
     steps = []; src = _RHO; left = true
     for (i, k) in enumerate(order)
         a, F = fs[k]
-        row = p.fiber || a == 1
+        row = onrow(k)
         if i > 1 && row != left
             push!(steps, _adj(p, src, _other(src)))
             src = _other(src)
@@ -219,9 +295,9 @@ function _term_steps(p::_Plan, fs, κ; exact=false, lead=0)
     return steps
 end
 
-# ½ M ρr M† for a dense local M on axis a. On the host it is ½ M (M ρr)† or ½ (ρr M†)† M†.
+# ½ M ρr M† for a local M on axis a. On the host it is ½ M (M ρr)† or ½ (ρr M†)† M† for an M that is not banded.
 function _local_steps(p::_Plan, a, M)
-    p.fiber && return [_row(p, _RHO, _S1, a, M, 1), _col(p, _S1, _Z, a, M, 0.5)]
+    (p.fiber || _few_bands(M)) && return [_row(p, _RHO, _S1, a, M, 1), _col(p, _S1, _Z, a, M, 0.5)]
     side = a == 1 ? _row : _col
     return [side(p, _RHO, _S1, a, M, 1), _adj(p, _S1, _S2), side(p, _S2, _Z, a, M, 0.5)]
 end
@@ -235,22 +311,22 @@ function _has_program(O::KronFreeOperator, drive::Bool)
 end
 
 # The steps of the term t of H0 with its factor j first, and how drives ride on it. `:join` for a one-factor term, the
-# drives add τ = Σ α_k f_k to the term's coefficient, α_k the coefficient of a drive's own step. `:fold` for two
-# factors, where the second step, Z += κ' S ×mid A for the partner A, becomes Z += κ' S ×mid A + τ S. S is the first
-# product (F_j ρr) read directly, or S1† after an adjoint pass, ρr being Hermitian, and then τ = Σ conj(α_k) f_k. Nothing
-# is divided. The shares are summed before they meet the density, and the host forms κ' A + τ I entry by entry, so these
-# must stay finite where the reference, which applies one drive after the other, can stay finite for a small density.
-# A host fold whose κ' max|A| is not finite does not ride, which the build can tell. Three factors or more give `:none`,
-# the drive keeps its own product since any other form costs at least the product it saves. The third value says
-# whether the shares are conjugated.
+# drives add τ = Σ κ_k f_k to the term's coefficient, κ_k = −2πi c_k of a drive's own term. `:fold` for two factors,
+# where the second step, Z += κ' S ×mid A for the partner A, becomes Z += κ' S ×mid A + τ S. S is the first product read
+# directly, or after an adjoint pass, ρr being Hermitian. The third value says whether the last step is on a column
+# axis, where S = ρr F_j† and the shares are conj(κ_k). On a row axis S = F_j ρr. Nothing is divided. The shares are
+# summed before they meet the density, and the host forms κ' A + τ I entry by entry, so these must stay finite where the
+# reference, which applies one drive after the other, can stay finite for a small density. A host fold whose κ' max|A|
+# is not finite does not ride, which the build can tell. Three factors or more give `:none`, the drive keeps its own
+# product since any other form costs at least the product it saves.
 function _ride_form(p::_Plan, t, j)
     fs = [(a, KronFreeCircuits.dense(op)) for (a, op, _) in t.factors]
     ts = _term_steps(p, fs, -2π * im * t.coeff; lead=j)
-    length(ts) == 1 && return ts, :join, false
-    s1 = ts[1]; L = ts[end]
+    s1 = ts[1]; L = ts[end]; oncol = L.P >= p.N
+    length(ts) == 1 && return ts, :join, oncol
     p.fiber || isfinite(abs(L.α) * maximum(abs, L.G; init=0.0)) || return ts, :none, false
-    length(ts) == 2 && L.src == s1.dst && return ts, :fold, false
-    length(ts) == 3 && ts[2].kind == _ADJOINT && ts[2].src == s1.dst && L.src == ts[2].dst && return ts, :fold, true
+    length(ts) == 2 && L.src == s1.dst && return ts, :fold, oncol
+    length(ts) == 3 && ts[2].kind == _ADJOINT && ts[2].src == s1.dst && L.src == ts[2].dst && return ts, :fold, oncol
     return ts, :none, false
 end
 
@@ -274,7 +350,7 @@ end
 
 # The program of −2πi O (H0, or a drive port before its f_k) with the diagonal it leaves to r, or nothing to apply O as
 # the reference does. `rides` maps a term i of O to (j, ks, αs, form), the drives ks that ride on its factor j with the
-# coefficients αs of their own steps, and the term's `_ride_form`.
+# coefficients αs = −2πi c_k of their own terms, and the term's `_ride_form`.
 function _operator_program(p::_Plan, O::KronFreeOperator, drive::Bool, rides=Dict{Int,Any}())
     _has_program(O, drive) || return nothing, nothing
     d = Array(O.diag)
@@ -315,7 +391,7 @@ function _drive_rides(p::_Plan, H0::KronFreeOperator, ops, drv)
             form = get!(() -> _ride_form(p, H0.terms[i], j), forms, (i, j))
             form[2] === :none && continue
             r = get!(rides, i, (j, Int[], ComplexF64[], form))
-            push!(r[2], k); push!(r[3], only(prog).α)
+            push!(r[2], k); push!(r[3], -2π * im * only(O.terms).coeff)
             drv[k] = empty(prog)
             break
         end
@@ -334,6 +410,12 @@ function _bare_fast(Ω, interaction::Bool, H0, ops, fs, cops, D, R, dims::Vector
     Da(a) = (D[a] === nothing && (D[a] = zeros(ComplexF64, dims[a], dims[a])); D[a])
     Ra(a) = (R[a] === nothing && (R[a] = zeros(dims[a], dims[a])); R[a])
     dense = Tuple{Int,Matrix{ComplexF64}}[]
+    banded = []                                            # the operators of the one pass, as bands
+    onepass(d, terms, most) = (B = _noise_bands(dims, d, terms, most); B === nothing || push!(banded, B); B !== nothing)
+    rest = filter(rest) do C
+        c = sqrt(C.s)
+        return !onepass(c .* Array(C.O.diag), [(; coeff=c * t.coeff, t.factors) for t in C.O.terms], _max_noise_bands(C.O))
+    end
     for C in locals
         a = _local_axis(C); M = _local_matrix(C)
         kind, l, s = _local_kind(M)                        # the route by the exact zeros of M as given
@@ -344,6 +426,9 @@ function _bare_fast(Ω, interaction::Bool, H0, ops, fs, cops, D, R, dims::Vector
             r = abs2(M[l, s])
             Ra(a)[l, s] += r
             Da(a)[s, :] .-= r / 2; Da(a)[:, s] .-= r / 2
+        elseif kind === :banded &&
+               onepass(zeros(ComplexF64, N), [(; coeff=1.0, factors=[(a, KronFreeCircuits.DenseOp(M), nothing)])], _max_noise_bands(dims[a]))
+            continue
         else
             push!(dense, (a, M))
             Ks[a] = Ks[a] === nothing ? M' * M : Ks[a] + M' * M
@@ -401,7 +486,8 @@ function _bare_fast(Ω, interaction::Bool, H0, ops, fs, cops, D, R, dims::Vector
     tab = (; map(x -> adapt(on, x), flat)..., na=any(!isnothing, D) || any(!isnothing, R) ? na : 0, rates)
     return BareFast(ref, H0prog === nothing ? nothing : Vector{S}(H0prog),
                     Union{Nothing,Vector{S}}[s === nothing ? nothing : Vector{S}(s) for s in drv], Vector{S}(noise),
-                    scratch(_S1), scratch(_S2), adapt(on, hasr ? r : zeros(0)), tab, length(dense), count(!isnothing, Ks))
+                    _banded_noise(banded, N, on), scratch(_S1), scratch(_S2), adapt(on, hasr ? r : zeros(0)), tab, length(dense),
+                    count(!isnothing, Ks), length(banded))
 end
 
 # The damping of diag(m) on its axis, m_i m̄_j − ½ (|m_i|² + |m_j|²) = −½ |m_i − m_j|² + i Im((m_i − m_j) m̄_j), in the

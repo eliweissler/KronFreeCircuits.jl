@@ -1,6 +1,7 @@
 # ---- Kernels of the bare master equation with `kernels=:fast`. They sit beside the reference kernels of
-# liouvillian.jl and keep their accumulator contract. ρr is Hermitian to the bit, every term adds half of itself to Z,
-# and the output is formed from Z + Z† in conjugate pairs.
+# liouvillian.jl and keep their accumulator contract. ρr is Hermitian to the bit, every term adds to Z a part whose sum
+# with its own adjoint is the term, and the output is formed from Z + Z† in conjugate pairs. That part is half of the
+# term, −i H ρr for the commutator, or the upper triangle with half of the diagonal (`_bare_banded_noise!`).
 #
 # A mode product treats an N×N array X as a (P, n, Q) array and multiplies its middle index from the right,
 # Y[p, :, q] = α X[p, :, q] G + β Y[p, :, q]. For a stack of densities Q counts the slabs of all of them. A factor F on row axis a of the node's product basis (axis 1 fastest) is
@@ -41,6 +42,25 @@ function _bare_fiber_groups(P::Int, n::Int, Q::Int)
     c = min(Q, 256 ÷ (a * b), 64)
     a * b * c < 64 && P >= 256 && (a = 8 * (64 ÷ (8 * b * c)))
     return (a, b, c)
+end
+
+# The same product for a G with few diagonals. Entry G[j + os[b], j] is W[j, b], zero where j + os[b] leaves 1:n, so
+# the index is clamped and not tested. τ is the coefficient of X itself, on the host as well.
+@kernel function _bare_band_kernel!(Y, @Const(X), @Const(W), @Const(os), α, β, τ)
+    p, j, q = @index(Global, NTuple)
+    acc = zero(ComplexF64)
+    @inbounds for b in 1:length(os)
+        acc = _bare_fma(X[p, clamp(j + os[b], 1, size(X, 2)), q], W[j, b], acc)
+    end
+    y = τ === nothing ? α * acc : α * acc + τ * @inbounds(X[p, j, q])
+    @inbounds Y[p, j, q] = iszero(β) ? y : y + β * Y[p, j, q]
+end
+
+function _bare_band!(Y::AbstractMatrix, X::AbstractMatrix, W::AbstractMatrix, os, P::Int, n::Int, Q::Int, α, β, τ=zero(ComplexF64))
+    _bare_band_kernel!(get_backend(Y))(reshape(Y, P, n, Q), reshape(X, P, n, Q), W, os, ComplexF64(α), ComplexF64(β),
+                                       iszero(τ) ? nothing : ComplexF64(τ); ndrange=(P, n, Q),
+                                       workgroupsize=_bare_fibers(Y) ? _bare_fiber_groups(P, n, Q) : nothing)
+    return Y
 end
 
 # Whether the mode products of arrays like A are fiber kernels (off the host) or BLAS (on it). The one test of the
@@ -87,6 +107,38 @@ end
 function _bare_dagger!(Y, X)
     _bare_dagger_kernel!(get_backend(Y))(Y, X; ndrange=_stack(Y))
     return Y
+end
+
+# The dissipators of the collapse operators of few bands, in one pass. Operator m has the bands
+# L_m[i, i + os[c]] = W[i, c] of the flat index i, c in its range lo[c]:hi[c]. K = Σ_m L_m† L_m is stored times −½, its
+# diagonal in kd and the others in K[i, i + ks[d]] = V[i, d]. With T = Σ_m L_m ρr L_m† − ½ (K ρr + ρr K), Hermitian, Z
+# gains T above the diagonal, ½ T on it and nothing below it, so Z + Z† gains T. A weight is zero where its band leaves
+# an axis, so the indices are clamped and not tested. The sum over the rows' weights comes first, since a product of
+# two weights can overflow where L (L ρr)† does not.
+@kernel function _bare_banded_noise_kernel!(Z, @Const(ρr), @Const(W), @Const(os), @Const(lo), @Const(hi), @Const(V), @Const(ks), @Const(kd))
+    i, j, q = @index(Global, NTuple)
+    @inbounds if i <= j
+        N = size(ρr, 1); o = N * (q - 1)
+        y = _bare_fma(ρr[i, o+j], kd[i] + kd[j], zero(ComplexF64))
+        for d in 1:length(ks)
+            y = _bare_fma(ρr[clamp(i + ks[d], 1, N), o+j], V[i, d], y)
+            y = _bare_fma(ρr[i, o+clamp(j + ks[d], 1, N)], conj(V[j, d]), y)
+        end
+        for c in 1:length(os)
+            l = o + clamp(j + os[c], 1, N)
+            u = zero(ComplexF64)
+            for b in lo[c]:hi[c]
+                u = _bare_fma(ρr[clamp(i + os[b], 1, N), l], W[i, b], u)
+            end
+            y = _bare_fma(u, conj(W[j, c]), y)
+        end
+        Z[i, o+j] += i == j ? 0.5 * y : y
+    end
+end
+
+function _bare_banded_noise!(Z, ρr, B)
+    _bare_banded_noise_kernel!(get_backend(Z))(Z, ρr, B.W, B.os, B.lo, B.hi, B.V, B.ks, B.kd; ndrange=_stack(Z))
+    return Z
 end
 
 # The out kernel of the fast path. With Y = Z + Z† (if `hasz`), the damping tables on ρr (if na > 0, their whole term,

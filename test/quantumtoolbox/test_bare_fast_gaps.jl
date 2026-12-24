@@ -271,7 +271,7 @@ end
             @test mt_rides(Fr) == [(:fold, [1])] && Fr.ndense == 0 && eltype(Fr.tab.dtab) == (kept ? ComplexF64 : Float64)
             kept || @test rout(Md, on) == rout(real(Md), on)
             Fx = mt_fast(first(drive_liouvillian(sys, Pair[]; basis=:bare, frame=:lab, on, kernels=:fast, c_ops=Any[a => Mx])))
-            @test Fx.ndense == 1 && isempty(first(Fx.noise).Gr) == (ε > eps()^2 * maximum(abs, Mx))
+            @test Fx.ndense == 0 && Fx.nbanded == 1 && (eltype(Fx.banded.W) === ComplexF64) == (ε > eps()^2 * maximum(abs, Mx))
             if ε > eps()^2 * maximum(abs, Mx)
                 @test mt_relerr(imag(out(Mx, on)), mt_imag_exact(ns, a, real(Mx), imag(Mx), R)) <= 1e-13
             else
