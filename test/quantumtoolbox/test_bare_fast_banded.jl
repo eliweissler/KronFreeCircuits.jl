@@ -60,3 +60,13 @@ end
         end
     end
 end
+
+# A last mode of one level, where a row axis of the node has as many entries before it as a column axis has.
+@testset "bare kernels=:fast: a drive riding beside a mode of one level" begin
+    for ns in ([4, 1], [5, 3, 1])
+        n = length(ns)
+        sys, nm, ch = _gnode_terms(ns, Any[(0.07, [(1, :x), (n, :x)]), (0.05, [(k, :x) for k in 1:n-1])]); dr = _drv(nm, Any[(1, :x) => F0])
+        _check_fast(sys, dr, sys.root.node, (;); ts=(0.0, 0.7))
+        @test all(on -> !isempty(_riders(_fast_op(sys, dr, on))), _DEVICES)
+    end
+end

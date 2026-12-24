@@ -322,7 +322,8 @@ end
 function _ride_form(p::_Plan, t, j)
     fs = [(a, KronFreeCircuits.dense(op)) for (a, op, _) in t.factors]
     ts = _term_steps(p, fs, -2π * im * t.coeff; lead=j)
-    s1 = ts[1]; L = ts[end]; oncol = L.P >= p.N
+    s1 = ts[1]; L = ts[end]
+    oncol = !p.fiber && L.P >= p.N         # off the host every product is on a row axis, where P = N for a last mode of one level
     length(ts) == 1 && return ts, :join, oncol
     p.fiber || isfinite(abs(L.α) * maximum(abs, L.G; init=0.0)) || return ts, :none, false
     length(ts) == 2 && L.src == s1.dst && return ts, :fold, oncol
