@@ -628,8 +628,8 @@ end
 end
 
 # The adjoint of the dressed Hamiltonian of the interaction frame lives on the host with it and refuses a device state
-# as the object itself does, in mul! and in the call of the solvers, On the host it is the
-# adjoint of the matrix to rounding, at the values of the last update.
+# as the object itself does, in mul! and in the call of the solvers. On the host it is the
+# adjoint of the matrix to rounding, at the values of the last update, and a busy object refuses its adjoint too.
 @testset "the adjoint of the dressed interaction Hamiltonian refuses a device state ($kind)" for (kind, sys) in SYSTEMS
     if !CUDA.functional()
         @test_skip "no functional CUDA device"
