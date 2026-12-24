@@ -9,7 +9,8 @@ const _SLOW_FAST = get(ENV, "KRONFREE_SLOW_TESTS", "0") == "1"
 const _FAST_WORST = Ref(0.0)          # the largest ‖fast − dense‖ / (size of the terms) seen, printed at the end
 
 # What the fast object holds, (dense local operators, axes with a K product, the table's damping type or nothing), and
-# the number of operators in the one-pass dissipator as a fourth entry when there are any. A diagonal K_a is table data. No local operator and no table is left to the reference.
+# the number of operators in the one-pass dissipator as a fourth entry when there are any. A diagonal K_a is table data.
+# No local operator and no table is left to the reference.
 function _fast_parts(L)
     F = L.data.op
     @test F isa QTExt.BareFast && !any(C -> C isa Union{QTExt.LocalCollapse,QTExt.TableCollapse}, F.ref.cops)
