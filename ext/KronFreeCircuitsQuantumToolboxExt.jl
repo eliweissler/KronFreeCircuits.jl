@@ -595,10 +595,11 @@ function _apply!(A::InteractionApply, w, v, α, β)
     return w
 end
 
-# Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k (D† V)], so a call costs
-# one product per drive and O(n m) phases, never the O(n²) rebuild of H_I(t). The real ports share one real product
-# on the packed block [Re | Im] (as KronFreeApply); a complex port multiplies the complex block. `concretize` (QobjEvo's
-# H(p, t)) forms H_I(t) at the last update. Buffers follow the block width.
+# Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k (D† V)]. A real port
+# multiplies the packed block [Re | Im] (as KronFreeApply), a complex port the complex block, and a drive whose
+# coefficient is zero is not applied. On a narrow block each drive has a product of its own. On a wide one the real
+# ports with real coefficients are first added into one matrix M, so they share one product. `concretize` (QobjEvo's
+# H(p, t)) forms H_I(t) at the last update. Buffers follow the block width, and M is allocated when first used.
 mutable struct DressedInteraction{O<:Tuple,F<:Tuple}
     Ω::Vector{Float64}       # rad/ns
     ops::O                   # 2π P_k: Matrix{Float64} (real port) or Matrix{ComplexF64}
@@ -608,13 +609,14 @@ mutable struct DressedInteraction{O<:Tuple,F<:Tuple}
     X::Matrix{ComplexF64}    # D† V
     acc::Matrix{ComplexF64}  # Σ_k f_k 2π P_k X
     xr::Matrix{Float64}      # [Re X | Im X]
-    yr::Matrix{Float64}      # a real port applied to xr
+    yr::Matrix{Float64}      # a real port, or M, applied to xr
+    M::Matrix{Float64}       # Σ_k f_k 2π P_k over the real ports with real f_k, empty until a wide block comes
 end
 
 function DressedInteraction(Ω::Vector{Float64}, ops::Tuple, fs::Tuple)
     n = length(Ω)
     return DressedInteraction(Ω, ops, fs, zeros(ComplexF64, length(ops)), ones(ComplexF64, n), zeros(ComplexF64, n, 0),
-                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0))
+                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0), zeros(0, 0))
 end
 _op_storage(A::DressedInteraction) = A.ph
 
@@ -648,17 +650,38 @@ function Base.convert(::Type{AbstractMatrix}, L::_DressedDriven)
     return M
 end
 
-# acc += c_k P_k X for each drive, by recursion so every call is concretely typed; xr is packed already.
-_dressed_drives!(L, ::Tuple{}, k, m) = nothing
-function _dressed_drives!(L, ops::Tuple, k, m)
-    P = first(ops)
-    if eltype(P) <: Real
-        mul!(L.yr, P, L.xr)
-        L.acc .+= L.c[k] .* complex.(view(L.yr, :, 1:m), view(L.yr, :, m+1:2m))
-    else
-        mul!(L.acc, P, L.X, L.c[k], true)
+# Whether a drive may go into the real sum M. A coefficient is stored complex and is real when its imaginary part is zero.
+_summable(P, f) = eltype(P) <: Real && isreal(f) && !iszero(f)
+_count_summable(::Tuple{}, c, k=1) = 0
+_count_summable(ops::Tuple, c, k=1) = _summable(first(ops), c[k]) + _count_summable(Base.tail(ops), c, k + 1)
+
+# Adding K ports costs K n² and saves K − 1 products on 2m real columns. Timed on 100 to 512 states with 2 to 9 drives
+# the sum pays off from about this many saved columns (K − 1) m, on one BLAS thread or eight. On 1024 states and eight
+# threads it pays off from twice as many.
+const _SUM_COLUMNS = 32
+
+# M += f_k P_k over the summable drives
+_sum_drives!(M, ::Tuple{}, c, k=1) = M
+function _sum_drives!(M, ops::Tuple, c, k=1)
+    _summable(first(ops), c[k]) && axpy!(real(c[k]), first(ops), M)
+    return _sum_drives!(M, Base.tail(ops), c, k + 1)
+end
+
+# acc += f P X for a real P, where xr is packed already
+function _add_real!(L, P, f, m)
+    mul!(L.yr, P, L.xr)
+    L.acc .+= f .* complex.(view(L.yr, :, 1:m), view(L.yr, :, m+1:2m))
+    return nothing
+end
+
+# acc += f_k P_k X for each drive that is not in the sum, by recursion so every call is concretely typed
+_dressed_drives!(L, ::Tuple{}, k, m, summed) = nothing
+function _dressed_drives!(L, ops::Tuple, k, m, summed)
+    P, f = first(ops), L.c[k]
+    if !(iszero(f) || summed && _summable(P, f))
+        eltype(P) <: Real ? _add_real!(L, P, f, m) : mul!(L.acc, P, L.X, f, true)
     end
-    return _dressed_drives!(L, Base.tail(ops), k + 1, m)
+    return _dressed_drives!(L, Base.tail(ops), k + 1, m, summed)
 end
 
 function _apply!(L::DressedInteraction, w, v, α, β)
@@ -674,7 +697,12 @@ function _apply!(L::DressedInteraction, w, v, α, β)
         L.xr[:, 1:m] .= real.(L.X); L.xr[:, m+1:2m] .= imag.(L.X)
     end
     fill!(L.acc, 0)
-    _dressed_drives!(L, L.ops, 1, m)
+    summed = (_count_summable(L.ops, L.c) - 1) * m >= _SUM_COLUMNS
+    if summed
+        isempty(L.M) && (L.M = zeros(n, n))
+        _add_real!(L, _sum_drives!(fill!(L.M, 0), L.ops, L.c), true, m)
+    end
+    _dressed_drives!(L, L.ops, 1, m, summed)
     if iszero(β)
         W .= α .* L.ph .* L.acc
     else

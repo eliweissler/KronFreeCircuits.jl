@@ -306,6 +306,7 @@ end
     @test isapprox(to_lab(frb, evolve(Hib, ψ0), TLIST[end]).data, evolve(Hl, ψ0).data; atol=1e-7)
 end
 
+const _QTX = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
 const P0 = QuantumToolbox.NullParameters()
 # The bytes one call allocates, as the smallest of nine calls. A single `@allocated` reads a counter of the whole
 # process and now and then catches a few hundred bytes to a few kB that are not the call's (17 in 53240 identical
@@ -364,6 +365,45 @@ end
         @test (@min_allocated L(w, v, v, P0, t)) < 256                         # no n×m buffer per call
     end
     @test all(isconcretetype, fieldtypes(typeof(L)))
+end
+
+# The real ports with a real coefficient are added into one matrix before a wide block is multiplied, and every other
+# drive has a product of its own. Each mix of ports and coefficients gives the matrix H_I(t) times the block, and so do
+# the transpose, the conjugate and the adjoint.
+@testset "many drives on a block in the dressed interaction picture" begin
+    n = 9; t = 0.7
+    real_, complex_ = (p, t) -> 0.3cos(t), (p, t) -> 0.2cis(t)
+    typed, zero_ = (p, t) -> complex(0.4sin(t)), (p, t) -> 0.0             # a real value of complex type, a pulse that has ended
+    A(k) = [sin(k + 3i + 5j) for i in 1:n, j in 1:n]                       # neither symmetric nor Hermitian
+    C(k) = A(k) + im * A(k + 0.5)
+    mixes = ["one real" => ((A(1),), (real_,), false), "real ports" => ((A(1), A(2), A(3)), (real_, typed, real_), true),
+             "one of them on" => ((A(1), A(2)), (real_, zero_), false), "all off" => ((A(1), A(2)), (zero_, zero_), false),
+             "complex coefficients" => ((A(1), A(2)), (complex_, complex_), false),
+             "complex ports" => ((C(1), C(2)), (real_, complex_), false),
+             "all kinds" => ((C(1), A(1), A(2), C(2), A(3), A(4)), (real_, real_, complex_, complex_, typed, zero_), true),
+             "no drive" => ((), (), false)]
+    Ω = [0.37i^2 for i in 1:n]
+    H(ops, fs, t) = phase(Ω, t, sum(f(P0, t) * P for (P, f) in zip(ops, fs); init=zeros(ComplexF64, n, n)))
+    @testset "$name" for (name, (ops, fs, summed)) in mixes
+        L = _QTX._dressed_driven(_QTX.DressedInteraction(Ω, ops, fs))
+        for m in (1, 2, 40, 5, 40), s in (t, 2t)                            # the width and the time change and change back
+            QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, P0, s)
+            M = H(ops, fs, s)
+            @test convert(AbstractMatrix, L) ≈ M
+            v = randn(ComplexF64, n, m); w0 = randn(ComplexF64, n, m)
+            for (F, G) in ((L, M), (transpose(L), transpose(M)), (conj(L), conj(M)), (L', M'))
+                @test mul!(similar(v), F, v) ≈ G * v
+                @test mul!(copy(w0), F, v, 2.0, -0.5) ≈ 2 * G * v - 0.5 * w0
+            end
+            w = similar(v)
+            @test (@min_allocated L(w, v, v, P0, s)) < 256
+            m == 1 && @test isempty(L.op.M)                                 # no n×n buffer for a ket
+        end
+        @test isempty(L.op.M) == !summed                                   # nor where there is nothing to add up
+        N = QuantumToolbox.SciMLOperators.update_coefficients(L, nothing, P0, t)
+        @test N.op.M !== L.op.M && isempty(N.op.M)                         # a new object has a buffer of its own
+        @test all(isconcretetype, fieldtypes(typeof(L.op)))
+    end
 end
 
 @testset "drives on a child node ($kind)" for (kind, sys) in SYSTEMS
@@ -432,7 +472,6 @@ end
 # states and on blocks of columns when `batch`. Each refuses an input or an output on the other device with the
 # ArgumentError of drive_liouvillian, which names both devices, in three- and five-argument products. On the right
 # device each gives what its callable gives without the check, to the bit, and allocates what the callable allocates.
-const _QTX = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
 _place(x) = x isa CuArray ? "the device (CuArray)" : "the host (Array)"
 _devmsg(S, what, x) = "the operator is on $(_place(S)) and its $what is on $(_place(x)). Give the state on the operator's device"
 # α H(t) v + β w into w by the callable alone, past the checks of mul!
