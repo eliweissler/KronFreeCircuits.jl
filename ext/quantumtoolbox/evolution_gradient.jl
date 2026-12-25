@@ -38,9 +38,10 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
     x, y = similar(ψT), similar(ψT)
-    squares = [(abs2.(P), abs2.(P .* (frame.ω .- frame.ω'))) for P in ports]
+    squares = [abs2.(P) for P in ports]
+    ω = abs.(frame.ω .- frame.ω')
     for step in backward
-        speed = maximum(s -> _transition_speed(step.u, forward(step.t), s...), squares; init=0.0)
+        speed = maximum(P² -> _transition_speed(step.u, forward(step.t), P², ω), squares; init=0.0)
         panels = max(1, ceil(Int, speed * (step.tprev - step.t) / PANEL_PHASE))
         for (t, w) in _gauss_points(step.t, step.tprev, panels)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
@@ -55,7 +56,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(dot.(dP, d.ports); init=0.0), dcircuit)
     times = reverse(integral.times); weights = reverse(integral.weights)
-    drive_cotangents = reduce(vcat, reverse(transpose.(integral.drives)); init=zeros(0, length(fs)))
+    drive_cotangents = [d[k] for d in reverse(integral.drives), k in eachindex(fs)]
     return (; value, parameters, T=dT, energies=dE, ports=dP, times, weights, drives=drive_cotangents)
 end
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
@@ -89,7 +90,7 @@ function _add_point!(integral, x, y, t, w, ports, f)
     return nothing
 end
 
-const PANEL_PHASE = 0.5                                                    # rad
+const PANEL_PHASE = 1.0                                                    # rad
 
 # The Gauss points of the interval from a to b cut into equal panels, latest first, and their weights
 function _gauss_points(a, b, panels)
@@ -97,11 +98,11 @@ function _gauss_points(a, b, panels)
     return ((b - h * (j - 1 / 2 + s / sqrt(12)), h / 2) for j in 1:panels for s in (-1, 1))
 end
 
-# The root mean square frequency, in rad/ns, of the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩, given P² and P²ω² entry by entry
-function _transition_speed(y, x, P², P²ω²)
-    py, px = vec(sum(abs2, y; dims=2)), vec(sum(abs2, x; dims=2))
-    total = dot(py, P², px)
-    return iszero(total) ? 0.0 : sqrt(dot(py, P²ω², px) / total)
+# The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible
+function _transition_speed(y, x, P², ω)
+    weight = vec(sum(abs2, y; dims=2)) .* P² .* vec(sum(abs2, x; dims=2))'
+    small = 1e-4 * sum(weight)
+    return maximum(((w, ω),) -> w > small ? ω : 0.0, zip(weight, ω))
 end
 
 # For each parameter of `wrt`, the derivatives of the energies and of the drives' ports
