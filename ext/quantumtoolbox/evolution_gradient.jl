@@ -2,9 +2,10 @@
 #
 # With J a function of the final states x(T) and y(T) its cotangent, a change dH(t) of the Hamiltonian changes J by
 #     dJ = ∫ Im ⟨y(t)| dH(t) |x(t)⟩ dt,     H = 2π [E − E₀ + Σ_k f_k(t) P_k],
-# where y(t) solves the same Schrödinger equation backwards from y(T). The ports P_k are real here, so all that enters
-# is the real matrix G_ab = Im(conj(y_a) x_b), summed over the states of a stack. The derivatives of J are the time
-# integrals of 2π G_aa for the energy E_a, of 2π f_k G for P_k, and 2π Σ_ab P_ab G_ab for f_k(t) itself.
+# where y(t) solves the same Schrödinger equation backwards from y(T). All that enters is the matrix G_ab = i y_a conj(x_b),
+# summed over the states of a stack, since Im ⟨y|dP|x⟩ = Re Σ_ab conj(G_ab) dP_ab. The derivatives of J are the time
+# integrals of 2π Re G_aa for the energy E_a, of 2π f_k G for P_k, and 2π Re Σ_ab conj(P_ab) G_ab for f_k(t) itself. When
+# every port is real only the real part of G matters, and only that is formed.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
 # panels in which the matrix elements that matter turn by at most PANEL_PHASE, with two Gauss points in each.
@@ -17,7 +18,9 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     E = energies(sys, node); n = length(E)
     portkeys = [k for (k, _) in drives]
     fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
-    ports = Matrix{Float64}[_real_port_matrix(sys, k, node, n) for k in portkeys]
+    ports = [_drive_port(sys, k, node, n) for k in portkeys]
+    R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
+    ports = Matrix{R}[P for P in ports]
     _check_start(ψ0, n, T)
     dcircuit = _circuit_derivatives(sys, wrt, portkeys, node)
 
@@ -30,9 +33,9 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     ψT = lab(forward.u[end], T)
     value, cotangent = _checked_loss(loss(copy(ψT)), ψT)
     scale = iszero(cotangent) ? 1.0 : norm(cotangent) / norm(ψT)           # the solver sees a y as large as the states
-    integral = GradientIntegral(n, length(drives))
+    integral = GradientIntegral{R}(n, length(drives))
     G = _overlap!(integral.G, cotangent, ψT)
-    dT = 2π * (dot(E .- minimum(E), diag(G)) + sum(fs[k](params, T) * dot(ports[k], G) for k in eachindex(fs); init=0.0))
+    dT = 2π * (dot(E .- minimum(E), real(diag(G))) + sum(fs[k](params, T) * real(dot(ports[k], G)) for k in eachindex(fs); init=0.0))
 
     # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
@@ -54,7 +57,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
 
     dE, dP = integral.energies, integral.ports
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
-    parameters = map(d -> dot(dE, d.energies) + sum(dot.(dP, d.ports); init=0.0), dcircuit)
+    parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times = reverse(integral.times); weights = reverse(integral.weights)
     drive_cotangents = [d[k] for d in reverse(integral.drives), k in eachindex(fs)]
     return (; value, parameters, T=dT, energies=dE, ports=dP, times, weights, drives=drive_cotangents)
@@ -63,30 +66,32 @@ evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node:
     _drives_form(drives)
 
 # The integrals over the points visited so far, and the overlap matrix G of the last one
-struct GradientIntegral
-    G::Matrix{Float64}
+struct GradientIntegral{R}
+    G::Matrix{R}
     energies::Vector{Float64}
-    ports::Vector{Matrix{Float64}}
+    ports::Vector{Matrix{R}}
     times::Vector{Float64}
     weights::Vector{Float64}
     drives::Vector{Vector{Float64}}       # per point, its weight times ∂J/∂f_k(t)
 end
-GradientIntegral(n, K) = GradientIntegral(zeros(n, n), zeros(n), [zeros(n, n) for _ in 1:K], Float64[], Float64[], Vector{Float64}[])
+GradientIntegral{R}(n, K) where {R} =
+    GradientIntegral{R}(zeros(R, n, n), zeros(n), [zeros(R, n, n) for _ in 1:K], Float64[], Float64[], Vector{Float64}[])
 
-# G_ab = Σ_j Im(conj(y_aj) x_bj)
-function _overlap!(G, y, x)
+# G_ab = i Σ_j y_aj conj(x_bj), or its real part Im(conj(y_aj) x_bj) for real ports
+_overlap!(G::Matrix{ComplexF64}, y, x) = mul!(G, y, x', im, false)
+function _overlap!(G::Matrix{Float64}, y, x)
     mul!(G, real.(y), transpose(imag.(x)))
     return mul!(G, imag.(y), transpose(real.(x)), -1, 1)
 end
 
 function _add_point!(integral, x, y, t, w, ports, f)
     G = _overlap!(integral.G, y, x)
-    integral.energies .+= 2π * w .* view(G, diagind(G))
+    integral.energies .+= 2π * w .* real.(view(G, diagind(G)))
     for k in eachindex(ports)
         integral.ports[k] .+= (2π * w * f[k]) .* G
     end
     push!(integral.times, t); push!(integral.weights, w)
-    push!(integral.drives, [2π * w * dot(P, G) for P in ports])
+    push!(integral.drives, [2π * w * real(dot(P, G)) for P in ports])
     return nothing
 end
 
@@ -116,9 +121,8 @@ end
 
 _real_gradient(x) = ". evolution_gradient takes coefficients that return real numbers"
 
-function _real_port_matrix(sys, key, node, n)
+function _drive_port(sys, key, node, n)
     P = _dressed_port(sys, key, node, n)
-    eltype(P) <: Real || throw(ArgumentError("the port $key is complex in the dressed basis, and evolution_gradient takes real ports only"))
     _hermitian_port(sys, key, node, n, P) || throw(ArgumentError("the port $key is not Hermitian on the kept states, so it cannot drive a Hamiltonian"))
     return P
 end

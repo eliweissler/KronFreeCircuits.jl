@@ -52,7 +52,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
   - a driven Hamiltonian as an observable
   - rate tables from one basis in the other
   - `kernels=:fast` in the dressed basis
-  - `evolution_gradient` in the bare basis, with noise, with a complex port or on a GPU
+  - `evolution_gradient` in the bare basis, with noise or on a GPU
 - `sesolve_map` has not been tested on a GPU.
 
 ## Eigensolvers

@@ -438,7 +438,8 @@ The value and the gradient of a loss of the states at time `T` (in ns), for a dr
 one backward in time give the derivatives along every circuit and every pulse parameter at once (the adjoint method).
 
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
-  return real numbers and the ports must be real and Hermitian in the dressed basis, or an `ArgumentError` is thrown.
+  return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the
+  charge of a phase grid is.
 - `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the dressed basis with all kept states.
 - `loss(ψ)` takes the final amplitudes, a vector for a ket and a matrix with one column per ket for a stack. They are in
   the dressed basis and the lab frame, with phases counted from the lowest kept energy. It returns the tuple `(J, dJ)`
@@ -461,7 +462,9 @@ The result is a named tuple.
   derivative along a parameter of the pulses is the sum of `drives[j, k]` times the derivative of `f_k(p, times[j])`, so
   any tool differentiates `p -> sum(r.drives[j, k] * f[k](p, t) for (j, t) in enumerate(r.times), k in eachindex(f))`.
 - `energies` and `ports` are the derivatives of `J` along each kept energy of `node` and each entry of the drives' ports,
-  in the order of `drives`. `parameters` is their contraction with the circuit's derivatives.
+  in the order of `drives`. `parameters` is their contraction with the circuit's derivatives. When any of the ports is
+  complex, all of `ports` are complex, in the convention `∂J/∂Re P + i ∂J/∂Im P` of the loss, and a change `dP` changes
+  `J` by `real(dot(r.ports[k], dP))`.
 
 Keywords
 - `params` goes to the coefficients as `p`.

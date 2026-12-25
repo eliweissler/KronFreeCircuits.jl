@@ -67,6 +67,53 @@ end
     @test_throws "one of the root's direct children" evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T, mid.children[1])
 end
 
+# The charge of a grid fluxonium is an imaginary matrix in the dressed basis. The loss reads populations out of basis
+# states, so it does not see the phase that a rebuilt circuit gives its states.
+const EG_FLUXONIUM = load_spec(fixture("fluxonium.json"))
+const EG_FLUX_θ = (E_C=1.0, E_J=4.0, E_L=1.0, varphi_ext=0.8π)
+const EG_CHARGE, EG_PHASE = (:phi_1, nport()), (:phi_1, phiport())
+const EG_TWO = Qobj(Matrix{ComplexF64}(I, 6, 2); dims=((6,), (2,)))    # its two lowest states
+eg_grid(ports...) = Node([:phi_1 => PhaseGrid(-6π, 6π, 301)]; solver=Dense(), keep=lowest(6), ports=collect(ports))
+eg_weights(ψ) = reshape([sin(i + 2j) for i in 1:6, j in 1:size(ψ, 2)], size(ψ))
+eg_pop(ψ) = (sum(eg_weights(ψ) .* abs2.(ψ)), 2 .* eg_weights(ψ) .* ψ)
+
+@testset "evolution_gradient with a complex port ($name)" for (name, keys, ψ0) in (
+        ("charge, a stack", [EG_CHARGE], EG_TWO), ("charge, a ket", [EG_CHARGE], Qobj(ComplexF64[0, 1, 0, 0, 0, 0]; dims=6)),
+        ("charge and phase, a stack", [EG_CHARGE, EG_PHASE], EG_TWO))
+    root = eg_grid(EG_CHARGE, EG_PHASE); solve(θ) = materialize(root, EG_FLUXONIUM, θ); sys = solve(EG_FLUX_θ)
+    @test eltype(port(sys, EG_CHARGE...)) == ComplexF64 && eltype(port(sys, EG_PHASE...)) == Float64
+    fs = [(p, t) -> p[1] * eg_env(t) * cos(2π * 1.7 * t), (p, t) -> p[2] * eg_env(t) * sin(2π * 4.1 * t)][eachindex(keys)]
+    drives(p) = [k => (_, t) -> f(p, t) for (k, f) in zip(keys, fs)]
+    p0 = [0.12, 0.09]; d = drives(p0)
+    function forward(sys, d, T=EG_T)
+        H, _ = drive_hamiltonian(sys, d)
+        return eg_pop(sesolve(H, ψ0, [0.0, T]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data)[1]
+    end
+    wrt = (:varphi_ext, :E_J, :E_C)
+    r = evolution_gradient(eg_pop, sys, d, ψ0, EG_T; wrt, EG_TIGHT...)
+    @test r.value ≈ forward(sys, d) atol = 1e-8
+    for x in wrt
+        @test r.parameters[x] ≈ eg_fd(h -> forward(solve(eg_shift(EG_FLUX_θ, x, h)), d), 1e-4) atol = 1e-6
+    end
+    @test r.T ≈ eg_fd(h -> forward(sys, d, EG_T + h), 1e-4) atol = 1e-6
+    for k in eachindex(keys)
+        e = (1:2) .== k
+        @test eltype(r.drives) == Float64
+        @test sum(r.drives[:, k] .* [fs[k](e, t) for t in r.times]) ≈ eg_fd(h -> forward(sys, drives(p0 .+ h .* e)), 1e-4) atol = 1e-6
+    end
+    # the cotangent of the ports, ∂J/∂Re P + i ∂J/∂Im P, along a Hermitian change of each one
+    dP = [cis(i - j) / (i + j) for i in 1:6, j in 1:6]
+    for k in eachindex(keys)
+        change = eltype(port(sys, keys[k]...)) <: Real ? real(dP) : dP
+        H0 = Qobj(Diagonal(2π .* (energies(sys) .- energies(sys)[1])) |> Matrix{ComplexF64}; dims=6)
+        function moved(h)
+            terms = [(Qobj(2π .* ComplexF64.(port(sys, keys[l]...) .+ (l == k) * h .* change); dims=6), (_, t) -> fs[l](p0, t)) for l in eachindex(keys)]
+            return eg_pop(sesolve(QobjEvo((H0, terms...)), ψ0, [0.0, EG_T]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data)[1]
+        end
+        @test real(dot(r.ports[k], change)) ≈ eg_fd(moved, 1e-4) atol = 1e-6
+    end
+end
+
 @testset "evolution_gradient without a drive is the phase of each level" begin
     sys = eg_solve(eg_root()); E = energies(sys); ψ0 = Qobj(fill(1 / 3, 9); dims=9)
     r = evolution_gradient(eg_loss, sys, [], ψ0, EG_T)
@@ -134,7 +181,6 @@ end
     other = eg_solve(bare)
     @test grad(eg_loss, other).value ≈ grad().value atol = 1e-8
     @test_throws "was not formed for this node" grad(eg_loss, other; wrt=:g)
-    grid = materialize(Node([:phi_1 => PhaseGrid(-4π, 4π, 101)]; solver=Dense(), keep=lowest(4), ports=[(:phi_1, nport())]),
-                       load_spec(fixture("fluxonium.json")), (E_C=1.0, E_J=4.0, E_L=1.0, varphi_ext=0.3))
-    @test_throws "complex" grad(eg_loss, grid, [(:phi_1, nport()) => (p, t) -> 0.1], Qobj(ComplexF64[1, 0, 0, 0]; dims=4))
+    notherm = materialize(eg_grid((:phi_1, expiphi(1.0))), EG_FLUXONIUM, EG_FLUX_θ)
+    @test_throws "not Hermitian" grad(eg_pop, notherm, [(:phi_1, expiphi(1.0)) => (p, t) -> 0.1], EG_TWO)
 end
