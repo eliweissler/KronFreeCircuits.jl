@@ -81,7 +81,7 @@ function _warn_inherited(mn::MaterializedNode, cols::Vector{Int}, data::Vector{A
 end
 
 """
-    _node_first_order(mn, H1, res, dx; boundary=nothing, report=nothing) -> NodeDerivative
+    _node_first_order(mn, H1, res, dx; boundary=nothing, report=nothing, lock=nothing) -> NodeDerivative
 
 The first derivatives of the node `mn` along one parameter, from `H1 = ∂H/∂x` (a `KronFreeOperator` on any storage),
 the node's resolvent `res` and its children's derivative data `dx` (as given to `_derivative_operator`).
@@ -95,9 +95,10 @@ with one warning per call naming the children whose derivatives are undefined.
 The result's `children` is `dx` itself.
 With `boundary = (; records, x, δx, r)` the selection-boundary test of `_selection_boundary!` is run for the parameter `x` and its records pushed to `records`.
 With a function `report`, `report(R, clashes)` is called with `R = H1 V` (on the host) and the `clashes` of `_apply_resolvent`. The near-degenerate block search reads them (`_first_order_flags!`).
+With a `lock` (the root) the states and what follows from them wait until they are read, and the result is a `_RootDerivative`.
 """
 function _node_first_order(mn::MaterializedNode{T}, H1::KronFreeOperator, res::Resolvent, dx::Vector{Any};
-                           boundary=nothing, report=nothing) where {T}
+                           boundary=nothing, report=nothing, lock=nothing) where {T}
     V = mn.vectors
     E = mn.energies
     n = length(E)
@@ -105,7 +106,8 @@ function _node_first_order(mn::MaterializedNode{T}, H1::KronFreeOperator, res::R
     inherited = _nonfinite_columns(R)          # a child's derivative is undefined, so NaN here too
     R[:, inherited] .= 0                        # kept out of the resolvent, of the boundary test and of the blocks
     dE = Float64[real(dot(view(V, :, j), view(R, :, j))) for j in 1:n]
-    W, clashes = _apply_resolvent(res, R, E, [[j] for j in 1:n])
+    own = [[j] for j in 1:n]
+    W0, clashes = _apply_resolvent(res, R, E, own; only_clashes=lock !== nothing)
     bad = findall(!isempty, clashes)
     if !isempty(bad)
         dE[bad] .= NaN
@@ -114,28 +116,32 @@ function _node_first_order(mn::MaterializedNode{T}, H1::KronFreeOperator, res::R
     end
     if !isempty(inherited)
         dE[inherited] .= NaN
-        W[:, inherited] .= NaN
         _warn_inherited(mn, inherited, dx)
     end
     boundary === nothing ||
         _selection_boundary!(boundary.records, mn, res, R, clashes, boundary.x; δx=boundary.δx, r=boundary.r)
     report === nothing || report(R, clashes)
-    amps = _peak_amps(mn)
-    L1 = _peak_map_sum(mn, V, amps, _first_replacements(collect(eachindex(amps)), dx))
-    if T === Float64
-        gauge = zeros(n)
-        V1 = Matrix{T}(W)
-    else
-        L0 = _peak_map(mn, W, amps)
-        A = mn.peak_amplitudes
-        gauge = Float64[-imag(L0[j, j] + (L1 === nothing ? 0 : L1[j, j])) / real(A[j, j]) for j in 1:n]
-        V1 = Matrix{T}(W .+ V .* transpose(im .* gauge))
+    function states()
+        W = W0 === nothing ? Base.first(_apply_resolvent(res, R, E, own)) : W0
+        W[:, inherited] .= NaN
+        amps = _peak_amps(mn)
+        L1 = _peak_map_sum(mn, V, amps, _first_replacements(collect(eachindex(amps)), dx))
+        if T === Float64
+            gauge = zeros(n)
+            V1 = Matrix{T}(W)
+        else
+            L0 = _peak_map(mn, W, amps)
+            A = mn.peak_amplitudes
+            gauge = Float64[-imag(L0[j, j] + (L1 === nothing ? 0 : L1[j, j])) / real(A[j, j]) for j in 1:n]
+            V1 = Matrix{T}(W .+ V .* transpose(im .* gauge))
+        end
+        gauge[inherited] .= NaN
+        A1 = _peak_map(mn, V1, amps)
+        L1 === nothing || (A1 = A1 + L1)
+        ports, joint = _port_derivatives(mn, V1, dx)
+        return NodeDerivative{T}(dE, V1, gauge, ports, joint, Matrix{T}(A1), dx)
     end
-    gauge[inherited] .= NaN
-    A1 = _peak_map(mn, V1, amps)
-    L1 === nothing || (A1 = A1 + L1)
-    ports, joint = _port_derivatives(mn, V1, dx)
-    return NodeDerivative{T}(dE, V1, gauge, ports, joint, Matrix{T}(A1), dx)
+    return lock === nothing ? states() : _RootDerivative(dE, dx, states, nothing, lock)
 end
 
 # `Σ` over the replacement sets `sets` (as `_first_replacements` or `_second_replacements` give them, over the node's
@@ -192,7 +198,7 @@ function _port_second_derivatives(mn::MaterializedNode, V2::AbstractMatrix, Vx::
 end
 
 """
-    _node_second_order(mn, Hx, Hλ, Hxλ, res, dX, dΛ, dxλ; boundary=nothing, report=nothing) -> NodeDerivative
+    _node_second_order(mn, Hx, Hλ, Hxλ, res, dX, dΛ, dxλ; boundary=nothing, report=nothing, lock=nothing) -> NodeDerivative
 
 The second derivatives of the node `mn` along the pair `(x, λ)` (`x == λ` allowed), from `Hx = ∂H/∂x`, `Hλ = ∂H/∂λ`,
 `Hxλ = ∂²H/∂x∂λ` (`KronFreeOperator`s on any storage), the node's resolvent `res`, its own first-order data `dX`, `dΛ`
@@ -212,10 +218,11 @@ node's own first-order `NaN` states are inherited from it. They are kept out of 
 With `boundary = (; records, key)` the clashes of kept states with unkept computed states at second order are recorded
 by `_selection_boundary!` (its clash records only) under the pass's key `key`, `_pairkey(x, λ)`, and pushed to `records`.
 With a function `report`, `report(RHS, clashes)` is called with the right-hand side (its first-order `NaN` columns zeroed) and the `clashes` of `_apply_resolvent`. The near-degenerate block search reads them (`_second_order_flags!`).
+`lock` is that of `_node_first_order`.
 """
 function _node_second_order(mn::MaterializedNode{T}, Hx::KronFreeOperator, Hλ::KronFreeOperator,
                             Hxλ::KronFreeOperator, res::Resolvent, dX::NodeDerivative, dΛ::NodeDerivative,
-                            dxλ::Vector{Any}; boundary=nothing, report=nothing) where {T}
+                            dxλ::Vector{Any}; boundary=nothing, report=nothing, lock=nothing) where {T}
     V = mn.vectors
     E = mn.energies
     n = length(E)
@@ -235,7 +242,8 @@ function _node_second_order(mn::MaterializedNode{T}, Hx::KronFreeOperator, Hλ::
     own_first = setdiff(first_bad, inherited)
     RHS[:, union(first_bad, nonfinite)] .= 0   # kept out of the resolvent (and of a linear solve)
     d2E = Float64[real(dot(view(V, :, j), view(RHS, :, j))) for j in 1:n]
-    G, clashes = _apply_resolvent(res, RHS, E, [[j] for j in 1:n])
+    kept_out = [[j] for j in 1:n]
+    G0, clashes = _apply_resolvent(res, RHS, E, kept_out; only_clashes=lock !== nothing)
     clashing = findall(!isempty, clashes)
     bad = sort!(union(own_first, clashing, inherited))
     if !isempty(own_first) || !isempty(clashing)
@@ -249,33 +257,37 @@ function _node_second_order(mn::MaterializedNode{T}, Hx::KronFreeOperator, Hλ::
     isempty(inherited) || _warn_inherited(mn, inherited, dx, dλ, dxλ)
     boundary === nothing || _selection_boundary!(boundary.records, mn, res, RHS, clashes, boundary.key; plain=false)
     report === nothing || report(RHS, clashes)
-    normalization = Float64[-real(dot(view(Wx, :, j), view(Wλ, :, j))) - dX.gauge[j] * dΛ.gauge[j] for j in 1:n]
-    amps = _peak_amps(mn)
-    axes = collect(eachindex(amps))
-    Lx = _peak_map_sum(mn, Vλ, amps, _first_replacements(axes, dx))                  # ℓ^x · ∂_λV
-    Lλ = _peak_map_sum(mn, Vx, amps, _first_replacements(axes, dλ))                  # ℓ^λ · ∂_xV
-    Lxλ = _peak_map_sum(mn, V, amps, _second_replacements(axes, dx, dλ, dxλ))       # ℓ^{xλ} · V
-    carried = filter(!isnothing, Any[Lx, Lλ, Lxλ])
-    if T === Float64
-        gauge = zeros(n)
-        V2 = Matrix{T}(G .+ V .* transpose(normalization))
-    else
-        U = G .+ im .* (Wx .* transpose(dΛ.gauge) .+ Wλ .* transpose(dX.gauge))
-        L0 = _peak_map(mn, U, amps)
-        A = mn.peak_amplitudes
-        gauge = Float64[-imag(L0[j, j] + sum((L[j, j] for L in carried); init=0)) / real(A[j, j]) for j in 1:n]
-        V2 = Matrix{T}(U .+ V .* transpose(normalization .+ im .* gauge))
-        gauge[bad] .= NaN
-    end
-    gauge[inherited] .= NaN
     d2E[bad] .= NaN
-    V2[:, bad] .= NaN
-    A2 = _peak_map(mn, V2, amps)
-    for L in carried
-        A2 = A2 + L
+    function states()
+        G = G0 === nothing ? Base.first(_apply_resolvent(res, RHS, E, kept_out)) : G0
+        normalization = Float64[-real(dot(view(Wx, :, j), view(Wλ, :, j))) - dX.gauge[j] * dΛ.gauge[j] for j in 1:n]
+        amps = _peak_amps(mn)
+        axes = collect(eachindex(amps))
+        Lx = _peak_map_sum(mn, Vλ, amps, _first_replacements(axes, dx))                  # ℓ^x · ∂_λV
+        Lλ = _peak_map_sum(mn, Vx, amps, _first_replacements(axes, dλ))                  # ℓ^λ · ∂_xV
+        Lxλ = _peak_map_sum(mn, V, amps, _second_replacements(axes, dx, dλ, dxλ))       # ℓ^{xλ} · V
+        carried = filter(!isnothing, Any[Lx, Lλ, Lxλ])
+        if T === Float64
+            gauge = zeros(n)
+            V2 = Matrix{T}(G .+ V .* transpose(normalization))
+        else
+            U = G .+ im .* (Wx .* transpose(dΛ.gauge) .+ Wλ .* transpose(dX.gauge))
+            L0 = _peak_map(mn, U, amps)
+            A = mn.peak_amplitudes
+            gauge = Float64[-imag(L0[j, j] + sum((L[j, j] for L in carried); init=0)) / real(A[j, j]) for j in 1:n]
+            V2 = Matrix{T}(U .+ V .* transpose(normalization .+ im .* gauge))
+            gauge[bad] .= NaN
+        end
+        gauge[inherited] .= NaN
+        V2[:, bad] .= NaN
+        A2 = _peak_map(mn, V2, amps)
+        for L in carried
+            A2 = A2 + L
+        end
+        ports, joint = _port_second_derivatives(mn, V2, Vx, Vλ, dx, dλ, dxλ)
+        return NodeDerivative{T}(d2E, V2, gauge, ports, joint, Matrix{T}(A2), dxλ)
     end
-    ports, joint = _port_second_derivatives(mn, V2, Vx, Vλ, dx, dλ, dxλ)
-    return NodeDerivative{T}(d2E, V2, gauge, ports, joint, Matrix{T}(A2), dxλ)
+    return lock === nothing ? states() : _RootDerivative(d2E, dxλ, states, nothing, lock)
 end
 
 """
@@ -334,8 +346,10 @@ The derivatives of a materialized tree, returned by [`derivatives`](@ref) and re
 [`eigenvectors`](@ref) and [`port`](@ref) with a parameter name (first order) or two (second order).
 `sys` is the differentiated [`System`](@ref), `wrt` the parameters (in the order processed), `order` the order, and
 `mixed` the mixed pairs of second order, each ordered by name.
-`first[x]` is the root's first-order derivative data along `x` (a `NodeDerivative`, the children's nested in it), or
-`nothing` when nothing in the tree depends on `x`.
+`first[x]` is the root's first-order derivative data along `x` (the children's nested in it), or `nothing` when nothing
+in the tree depends on `x`.
+The derivatives of the root's states and ports are formed when they are first read, so energies alone cost no linear
+solve at the root.
 With `order = 2`, `second[(x, λ)]`, a pair ordered by name, is the root's second-order data along it, for `x == λ` each
 parameter of `wrt` and for `x ≠ λ` each pair of `mixed`, likewise nested, or `nothing` when no node depends on both.
 `blocks` holds the near-degenerate blocks, [`NearDegenerateBlock`](@ref)s, read through [`blocks`](@ref).
@@ -344,8 +358,8 @@ state (`kept`, a column of the node's vectors) close to an unkept computed state
 computed pairs), with `coupling` `NaN` when it was not computed. `parameter` is the parameter of a first-order pass,
 or the pair `(x, λ)` of a second-order pass, which records only clashes (an exact degeneracy with a coupling).
 `linear_solves` holds one record `(; modes, columns, iterations, residual, from_start, at_floor, floor_residual)` per
-linear solve on the complement of a node's computed states. `residual` is the largest true residual, relative to the
-column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` lists the columns converged
+linear solve so far on the complement of a node's computed states. `residual` is the largest true residual, relative to
+the column's complement part `‖Q (∂H/∂x) ψ_j‖`, of the columns that met `lintol`. `from_start` lists the columns converged
 from the start (no solve), `at_floor` lists the columns that stopped at the round-off floor, and `floor_residual` is the
 largest true residual of the latter relative to the whole right-hand side `‖(∂H/∂x) ψ_j‖`.
 """
@@ -363,8 +377,9 @@ end
 
 # Cost of `derivatives`. There is one first-order pass per parameter and, with `order = 2`, one second-order pass per
 # parameter and per mixed pair. Each pass applies the resolvent once per kept state at every node it visits, and at an
-# iterative node that is a linear solve. Every parameter's data stays in the result, so memory grows with the number of
-# parameters. A near-degenerate block adds two resolvent applications per second-order pass, on one column per state of
+# iterative node that is a linear solve. The root's waits until its states or ports are read (at second order the first
+# derivatives of its states are always needed). Every parameter's data stays in the result, so memory grows with the
+# number of parameters. A near-degenerate block adds two resolvent applications per second-order pass, on one column per state of
 # the block.
 # Accuracy of the linear solve (`_complement_solve`). A column that stops at the round-off floor has an error above 1e-6 of
 # ‖∂ψ_j‖ when ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with the number of points of
@@ -378,8 +393,9 @@ node of the materialized tree `sys`, by perturbation theory carried upward throu
 gives the second derivatives along each parameter of `wrt` alone and along each pair of `mixed`. Read them with
 [`energies`](@ref), [`eigenvectors`](@ref) and [`port`](@ref). They are the derivatives of the calculation as
 performed, with the kept states, bases, solvers, arithmetic and discrete phase choice of every node held fixed, and
-nothing is re-solved. A node whose subtree does not depend on a parameter reads as zeros. The tree must not be
-modified between [`materialize`](@ref) and `derivatives`. See [Derivatives](../manual/derivatives.md).
+nothing is re-solved. A node whose subtree does not depend on a parameter reads as zeros. The derivatives of the root's
+states and ports are formed when they are first read, since its energies do not need them. The tree must not be modified
+while its derivatives are in use. See [Derivatives](../manual/derivatives.md).
 
 Keywords
 - `wrt` is a parameter name or a collection of names, each a key of `sys.θ`, with duplicates removed. A name that
@@ -437,19 +453,20 @@ function derivatives(sys::System; wrt, order::Int=1, mixed=(), scale::NamedTuple
     _check_used(sys, routed, params)
     resolvents = IdDict{Any,Resolvent}()
     first = Dict{Symbol,Any}()
-    boundary, linear_solves = Any[], Any[]
+    boundary, linear_solves, lock = Any[], Any[], ReentrantLock()
     lin = (; lintol, linmaxiter, log=linear_solves, truncate=_truncate)
     second = Dict{Tuple{Symbol,Symbol},Any}()
     search = _BlockSearch(sys, routed, _parts, resolvents, first, second, params, mixed_pairs, order, scale, Float64(r))
     for x in params
         bd = (; records=boundary, x, δx=get(scale, x, nothing), r)
-        first[x] = _first_order_pass(sys, routed, x, resolvents; degenerate_tol, parts=_parts, lin, boundary=bd, search)
+        first[x] = _first_order_pass(sys, routed, x, resolvents; degenerate_tol, parts=_parts, lin, boundary=bd, search,
+                                     lock)
     end
     _first_order_blocks!(search)
     if order == 2
         for (x, λ) in [[(x, x) for x in params]; mixed_pairs]
             second[_pairkey(x, λ)] = _second_order_pass(sys, routed, x, λ, first[x], first[λ], resolvents;
-                                                         parts=_parts, records=boundary, search)
+                                                         parts=_parts, records=boundary, search, lock)
             push!(search.done, _pairkey(x, λ))
         end
     end
@@ -547,7 +564,7 @@ _visited_child(c) = c isa MaterializedNode && !(c.node isa GivenSystem)
 # With a `_BlockSearch` `search`, each visited node's couplings and flagged pairs are recorded in it.
 # At a node with a linear solve, `∂H/∂x` is built on the storage of the node's forward operator.
 function _first_order_pass(sys::System, routed, x::Symbol, resolvents::IdDict{Any,Resolvent}; degenerate_tol, parts,
-                           lin, boundary, search=nothing)
+                           lin, boundary, search=nothing, lock=nothing)
     root = sys.root.node
     depends = IdDict{Any,Bool}()
     function dependent(mn::MaterializedNode)
@@ -563,7 +580,7 @@ function _first_order_pass(sys::System, routed, x::Symbol, resolvents::IdDict{An
         on = res.complement === nothing ? Array : res.complement.H.on
         H1 = _derivative_operator(mn, routed[mn.node], sys.θ, x, dx; constant, parts, on)
         report = search === nothing ? nothing : (R, clashes) -> _first_order_flags!(search, mn, x, R, clashes)
-        return _node_first_order(mn, H1, res, dx; boundary, report)
+        return _node_first_order(mn, H1, res, dx; boundary, report, lock=mn.node === root ? lock : nothing)
     end
     return visit(sys.root)
 end
@@ -577,7 +594,7 @@ end
 # With a `_BlockSearch` `search`, a second-order clash between kept states flags the pair there, and every block at the
 # node whose parameters contain `x` and `λ` gets its second-order piece of the pair (`_second_order_blocks!`).
 function _second_order_pass(sys::System, routed, x::Symbol, λ::Symbol, dX, dΛ, resolvents::IdDict{Any,Resolvent};
-                            parts, records, search=nothing)
+                            parts, records, search=nothing, lock=nothing)
     function visit(mn::MaterializedNode, nx, nλ)
         (nx === nothing || nλ === nothing) && return nothing
         dx, dλ = nx.children, nλ.children
@@ -586,7 +603,8 @@ function _second_order_pass(sys::System, routed, x::Symbol, λ::Symbol, dX, dΛ,
         Hx, Hλ, Hxλ = _pair_operators(sys, routed, mn, res, x, λ, dx, dλ, dxλ; parts)
         report = search === nothing ? nothing :
                  (RHS, clashes) -> _second_order_flags!(search, mn, _pairkey(x, λ), RHS, clashes)
-        nd = _node_second_order(mn, Hx, Hλ, Hxλ, res, nx, nλ, dxλ; boundary=(; records, key=_pairkey(x, λ)), report)
+        nd = _node_second_order(mn, Hx, Hλ, Hxλ, res, _full(nx), _full(nλ), dxλ; boundary=(; records, key=_pairkey(x, λ)),
+                                report, lock=mn === sys.root ? lock : nothing)
         search === nothing || _second_order_blocks!(search, mn, res, x, λ, Hx, Hλ, Hxλ)
         return nd
     end
@@ -653,11 +671,13 @@ end
 
 # `quantity` of the derivative data of `node`, found in the root's `data`. A node that does not depend on the parameters has
 # no such data and gives zeros shaped like the `quantity` of its `MaterializedNode`, whose fields have the same names.
-function _read_derivative(quantity, d::Derivatives, data, node::Node)
+# Only the energies can be read without forming the root's state derivatives (`whole = false`).
+function _read_derivative(quantity, d::Derivatives, data, node::Node; whole::Bool=true)
     nd = _node_derivative(data, d.sys, node)
+    whole && (nd = _full(nd))
     return nd === nothing ? zero(quantity(materialized(d.sys, node))) : quantity(nd)
 end
-_read_energies(d, data, node) = _read_derivative(x -> x.energies, d, data, node)
+_read_energies(d, data, node) = _read_derivative(x -> x.energies, d, data, node; whole=false)
 _read_vectors(d, data, node) = _read_derivative(x -> x.vectors, d, data, node)
 function _read_port(d, data, mode::Symbol, p::Port, node)
     port(d.sys, mode, p, node)                                       # an error when the node did not form this port

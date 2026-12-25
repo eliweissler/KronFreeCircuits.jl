@@ -26,7 +26,7 @@ end
     for x in (:varphi_ext, :n_g, :E_J); check_tree(dc_zero_pi(), x); end                       # real, complex coefficients on paired ports
     check_tree(dc_zero_pi(), :E_L; h=2.5e-4)                                                   # E_L = 0.04: a step of 1e-3 is too coarse (measured)
     for x in (:varphi_ext, :E_J3, :n_ga, :E_J); check_tree(dc_abc(), x); end                   # joint ports; complex root on real children
-    @test maximum(abs, derivatives(dc_solve(dc_abc()); wrt=:varphi_ext).first[:varphi_ext].gauge) > 1e-3
+    @test maximum(abs, KronFreeCircuits._full(derivatives(dc_solve(dc_abc()); wrt=:varphi_ext).first[:varphi_ext]).gauge) > 1e-3
 end
 
 @testset "a three-level tree against finite differences" begin
@@ -132,6 +132,6 @@ end
     # the complement of its computed states (Task 6), recorded with its true residual
     si = dc_solve(dc_two_transmons(solver=Lanczos(tol=1e-12), compute=8))
     di = derivatives(si; wrt=:g)
-    @test !isempty(di.linear_solves) && all(s -> s.residual <= 1e-9 && isempty(s.at_floor), di.linear_solves)
+    @test all(isfinite, eigenvectors(di, :g)) && !isempty(di.linear_solves) && all(s -> s.residual <= 1e-9 && isempty(s.at_floor), di.linear_solves)
     @test energies(di, :g) ≈ energies(derivatives(dc_solve(dc_two_transmons()); wrt=:g), :g) rtol=1e-8 atol=1e-9
 end

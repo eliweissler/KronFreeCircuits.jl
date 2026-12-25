@@ -3,6 +3,8 @@
 `derivatives` gives the first and second derivatives of every kept energy, kept state and port of a materialized tree with respect to named parameters, at the root and at every node.
 They are computed by perturbation theory carried upward through the tree, children first, with no autodiff engine and no re-solve.
 The cost is one pass per parameter and per mixed pair.
+The derivatives of the root's states and ports are only computed when you read them.
+They can cost much more than those of its energies, which do not need them.
 
 Take two coupled transmons.
 

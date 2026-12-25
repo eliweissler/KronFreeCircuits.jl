@@ -401,7 +401,7 @@ function _divide_by_detuning!(c::AbstractVector, E::Vector{Float64}, s::Float64,
 end
 
 """
-    _apply_resolvent(res, R, shifts, exclude) -> (W, clashes)
+    _apply_resolvent(res, R, shifts, exclude; only_clashes=false) -> (W, clashes)
 
 `W[:, j] = Σ_l ψ_l ⟨ψ_l|R[:, j]⟩ / (shifts[j] − E_l)`, over every state `l` of the node's space except the kept states (column indices of `res.vectors`) listed in `exclude[j]`.
 At a node with a `complement`, the part on the orthogonal complement of the known states is the solution of `Q (H − shifts[j]) Q x = −Q R[:, j]` (see [`_complement_solve`](@ref)).
@@ -411,8 +411,10 @@ A state `l` with `|shifts[j] − E_l| ≤ res.degenerate_tol` is left out of the
 `clashes[j]` lists the clashing states of column `j`, a kept state by its column index and the other states (if any clash) by a single `0`.
 Column `j` is defined exactly when `clashes[j]` is empty and `R[:, j]` is finite. An undefined column of `W` is `NaN`.
 A column of `R` that is not finite (a child's derivative is undefined) is left out of the sum and of the solve, has no clash, and is `NaN` in `W`.
+With `only_clashes` the sum and the solve are left out and `W` is `nothing`.
 """
-function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Float64}, exclude::Vector{Vector{Int}})
+function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Float64}, exclude::Vector{Vector{Int}};
+                          only_clashes::Bool=false)
     n = size(R, 2)
     length(shifts) == length(exclude) == n ||
         throw(DimensionMismatch("$n columns, $(length(shifts)) shifts and $(length(exclude)) exclusion lists"))
@@ -425,7 +427,7 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
     Co = res.other_vectors' * R                 # the other states
     c = res.complement
     # the part of R on the complement of the known states, with one cancellation
-    Rc = c === nothing ? nothing : R - res.vectors * Ck - res.other_vectors * Co
+    Rc = c === nothing || only_clashes ? nothing : R - res.vectors * Ck - res.other_vectors * Co
     tol = res.degenerate_tol
     Rnorm = [norm(view(R, :, j)) for j in 1:n]
     clashes = Vector{Int}[_divide_by_detuning!(view(Ck, :, j), res.energies, shifts[j], tol, 1e-10 * Rnorm[j], exclude[j])
@@ -434,6 +436,7 @@ function _apply_resolvent(res::Resolvent, R::AbstractMatrix, shifts::Vector{Floa
         other = _divide_by_detuning!(view(Co, :, j), res.other_energies, shifts[j], tol, 1e-10 * Rnorm[j])
         isempty(other) || push!(clashes[j], 0)
     end
+    only_clashes && return nothing, clashes
     W = res.vectors * Ck + res.other_vectors * Co
     if c !== nothing
         B = adapt(c.H.on, convert(Matrix{eltype(c.basis)}, -Rc))

@@ -54,7 +54,7 @@ end
     full = eigenvectors(derivatives(sys; wrt=:g), :g)
     cut = eigenvectors(derivatives(sys; wrt=:g, _truncate=true), :g)
     @test norm(cut - full, Inf) > 1e-3 * norm(full, Inf)
-    @test_throws "did not converge" derivatives(sys; wrt=:g, linmaxiter=2)
+    @test_throws "did not converge" eigenvectors(derivatives(sys; wrt=:g, linmaxiter=2), :g)
 end
 
 @testset "second order: the linear-solve route equals the full-spectrum route" begin
@@ -80,7 +80,6 @@ end
         di_sys = dc_solve(tree(LOBPCG(tol=1e-11); periodic, g)); dd_sys = dc_solve(tree(Dense(); periodic, g))
         for x in (:E_J2, :E_C1, :g, :n_g1)
             di = derivatives(di_sys; wrt=x, order=2); dd = derivatives(dd_sys; wrt=x, order=2)
-            @test all(s -> s.residual <= 1e-9 && isempty(s.at_floor), di.linear_solves)
             @test energies(di, x) ≈ energies(dd, x) rtol=1e-8 atol=1e-9
             @test norm(eigenvectors(di, x) - eigenvectors(dd, x), Inf) <= 1e-6 * norm(eigenvectors(dd, x), Inf)
             @test energies(di, x, x) ≈ energies(dd, x, x) rtol=1e-6 atol=1e-8
@@ -88,6 +87,8 @@ end
             percol = g == 0.3 ? 1e-9 : 1e-7
             @test maximum(percol_relerr(eigenvectors(di, x), eigenvectors(dd, x))) <= percol
             @test maximum(percol_relerr(eigenvectors(di, x, x), eigenvectors(dd, x, x))) <= percol
+            @test length(di.linear_solves) >= 2
+            @test all(s -> s.residual <= 1e-9 && isempty(s.at_floor), di.linear_solves)
             for p in (nport(), expiphi(1.0))
                 @test norm(port(di, x, :phi_1, p) - port(dd, x, :phi_1, p), Inf) <= 1e-6 * norm(port(dd, x, :phi_1, p), Inf)
                 @test norm(port(di, x, x, :phi_1, p) - port(dd, x, x, :phi_1, p), Inf) <= 1e-5 * norm(port(dd, x, x, :phi_1, p), Inf)

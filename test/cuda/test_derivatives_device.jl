@@ -11,7 +11,7 @@
         @test energies(dg, x, x) ≈ energies(dh, x, x) rtol=1e-6 atol=1e-8
         @test norm(eigenvectors(dg, x) - eigenvectors(dh, x), Inf) <= 1e-6 * norm(eigenvectors(dh, x), Inf)
         @test norm(port(dg, x, :phi_1, nport()) - port(dh, x, :phi_1, nport()), Inf) <= 1e-6 * norm(port(dh, x, :phi_1, nport()), Inf)
-        @test !isempty(dg.linear_solves) && eigenvectors(dg, x) isa Matrix                      # results are host arrays
+        @test eigenvectors(dg, x) isa Matrix && !isempty(dg.linear_solves)                      # results are host arrays
     end
 end
 
@@ -31,6 +31,7 @@ function dv_pair(; kw...)
 end
 # every linear solve of the pass converged to 10 · lintol, none at the round-off floor (test_derivatives_iterative.jl:23, :83)
 function dv_solves_ok(d)
+    foreach(KronFreeCircuits._full, [collect(values(d.first)); collect(values(d.second))])      # the root's solves run when read
     @test !isempty(d.linear_solves)
     @test all(s -> isempty(s.at_floor) && s.residual <= 1e-9, d.linear_solves)
     return maximum(s.iterations for s in d.linear_solves), maximum(s.residual for s in d.linear_solves)

@@ -50,7 +50,7 @@ end
         return quiet(() -> materialize(c.root, KronFreeCircuits.parse_spec(text), θ))
     end
     @test all(isfinite, eigenvectors(derivatives(solved(Dense()); wrt=:u), :u))
-    @test_throws "did not converge at column 1: true residual NaN" derivatives(solved(LOBPCG(tol=1e-11)); wrt=:u)
+    @test_throws "did not converge at column 1: true residual NaN" eigenvectors(derivatives(solved(LOBPCG(tol=1e-11)); wrt=:u), :u)
     # the internal solve itself, given one right-hand side that is not finite beside a good one
     sys = dc_solve(dc_two_transmons(; leafkeep=8)); H = with_block_capacity(operator(sys), 4)
     F = eigen(Hermitian(Matrix(operator(sys)))); B = randn(MersenneTwister(6), 64, 2); B[1, 2] = NaN
@@ -77,7 +77,6 @@ end
     tw(solver) = dc_two_transmons(; leafkeep=12, solver, compute=8, keep=lowest(6), g=0.03)
     di = derivatives(dc_solve(tw(LOBPCG(tol=1e-11))); wrt=:E_J2)
     dd = derivatives(dc_solve(tw(Dense())); wrt=:E_J2)
-    @test all(s -> s.residual <= 1e-9 && isempty(s.at_floor), di.linear_solves)      # 10 · lintol, relative to ‖Q R_j‖
     @test energies(di, :E_J2) ≈ energies(dd, :E_J2) rtol=1e-8 atol=1e-9
     @test norm(eigenvectors(di, :E_J2) - eigenvectors(dd, :E_J2), Inf) <= 1e-6 * norm(eigenvectors(dd, :E_J2), Inf)
     for p in (nport(), expiphi(1.0))
@@ -86,6 +85,8 @@ end
     # each state's derivative on its own scale (the matrix-wide comparison above cannot see a small column); columns
     # whose dense derivative is below 1e-12 in norm are skipped (`percol_relerr`)
     @test maximum(percol_relerr(eigenvectors(di, :E_J2), eigenvectors(dd, :E_J2))) <= 1e-7
+    @test !isempty(di.linear_solves)
+    @test all(s -> s.residual <= 1e-9 && isempty(s.at_floor), di.linear_solves)      # 10 · lintol, relative to ‖Q R_j‖
     # at the ordinary coupling the column of state 1 (‖ψ′‖ = 4.9e-5) is small against ‖R_1‖ = 0.86: a convergence scale of
     # ‖R_j‖ stopped it at 9.9e-9 of its own norm; on the complement's own scale it is 4.6e-12
     t3(solver) = dc_two_transmons(; leafkeep=12, solver, compute=8, keep=lowest(6), g=0.3)
@@ -100,8 +101,8 @@ end
         sys = dc_solve(dc_two_transmons(; leafkeep=2, solver, compute=4, keep=lowest(4), retain=:never))
         @test !sys.root.retained.complete
         d = @test_logs derivatives(sys; wrt=:g)                                     # no @info of a re-diagonalization
-        @test isempty(d.linear_solves)
         @test energies(d, :g) ≈ energies(ref, :g) atol=1e-10
+        @test all(isfinite, eigenvectors(d, :g)) && isempty(d.linear_solves)
     end
 end
 

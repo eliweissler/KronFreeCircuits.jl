@@ -53,13 +53,13 @@ end
     @test materialized(sys, c.inner) isa KronFreeCircuits.MaterializedNode{ComplexF64}
     @test materialized(sys, c.third) isa KronFreeCircuits.MaterializedNode{Float64}
     d = derivatives(sys; wrt=(:g12, :g23, :E_J1), order=2, mixed=((:g12, :g23), (:E_J1, :g23)))
-    # the augmented node holds the whole spectrum of its projected problem: no linear solve, no selection boundary
-    @test isempty(d.linear_solves) && isempty(d.boundary)
     for (x, λ) in ((:g12, :g12), (:g12, :g23), (:E_J1, :g23))
         check_fd(energies(d, x, λ), fd_pair(θ -> energies(at(θ)), c.θ, x, λ; hx=1e-2); rtol=1e-5, atol=1e-6)
         check_fd(port(d, x, λ, :phi_1, nport()), fd_pair(θ -> port(at(θ), :phi_1, nport()), c.θ, x, λ; hx=1e-2);
                  rtol=1e-5, atol=1e-6)
     end
+    # the augmented node holds the whole spectrum of its projected problem: no linear solve, no selection boundary
+    @test isempty(d.linear_solves) && isempty(d.boundary)
 end
 
 @testset "a given system is refused unless declared parameter-independent" begin

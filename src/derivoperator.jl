@@ -22,6 +22,25 @@ struct NodeDerivative{T<:Union{Float64,ComplexF64}}
     children::Vector{Any}
 end
 
+# The derivative data of the root, whose energies are known before its states. `form()` gives the full
+# `NodeDerivative`, with the linear solve of the states. It runs once, when something first reads the states or a port.
+mutable struct _RootDerivative
+    const energies::Vector{Float64}
+    const children::Vector{Any}
+    form::Any
+    full::Union{Nothing,NodeDerivative}
+    const lock::ReentrantLock          # shared by a `Derivatives`, whose solves share their operator and their log
+end
+
+_full(d::Union{Nothing,NodeDerivative}) = d
+_full(d::_RootDerivative) = @lock d.lock begin
+    if d.full === nothing
+        d.full = d.form()
+        d.form = nothing               # frees the right-hand side
+    end
+    d.full
+end
+
 # The child's derivative of its port (a one-factor sub-key `Ka`) or joint port (several factors) as an operator.
 function _derivative_op(d::NodeDerivative, Ka::_FactorKey)
     P = length(Ka) == 1 ? get(d.ports, only(Ka), nothing) : get(d.joint_ports, Ka, nothing)

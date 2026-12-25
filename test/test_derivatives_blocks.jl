@@ -126,17 +126,17 @@ const nan_child_json = """
         sys = dc_solve(c)
         # first order: the child's pair is NaN, so is every parent state; the child's block is reported
         d = @test_logs (:warn, child_first) (:warn, parent) derivatives(sys; wrt=:E_2)
-        @test allnan(d.first[:E_2]) && isnan(energies(d, :E_2, c.a)[2]) && isfinite(energies(d, :E_2, c.a)[1])
+        @test allnan(KronFreeCircuits._full(d.first[:E_2])) && isnan(energies(d, :E_2, c.a)[2]) && isfinite(energies(d, :E_2, c.a)[1])
         @test any(b -> b.node === c.a && b.states == [2, 3] && b.exact, blocks(d))
         @test !any(b -> b.node === c.root, blocks(d))
         @test iterative == !isempty(d.linear_solves)
         # second order in E_2: the child's NaN at first order reaches the parent at both orders
         d2 = @test_logs (:warn, child_first) (:warn, parent) (:warn, child_second_first) (:warn, parent) derivatives(sys; wrt=:E_2, order=2)
-        @test allnan(d2.second[(:E_2, :E_2)])
+        @test allnan(KronFreeCircuits._full(d2.second[(:E_2, :E_2)]))
         @test any(b -> b.node === c.a && b.states == [2, 3], blocks(d2))
         # the child clashes at second order only: the parent's first derivatives are finite, its second NaN
         d3 = @test_logs (:warn, child_second_only) (:warn, parent) derivatives(sys; wrt=:E_1, order=2)
-        @test all(isfinite, energies(d3, :E_1)) && allnan(d3.second[(:E_1, :E_1)])
+        @test all(isfinite, energies(d3, :E_1)) && allnan(KronFreeCircuits._full(d3.second[(:E_1, :E_1)]))
         @test energies(d3, :E_1, :E_1, c.a)[1] ≈ -0.25 atol=1e-9                      # the child's ground state stays defined
         @test any(b -> b.node === c.a && b.states == [2, 3] && b.exact, blocks(d3))
     end
