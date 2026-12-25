@@ -1,0 +1,128 @@
+# evolution_gradient against finite differences of an independent solve, which builds the circuit again and evolves in the
+# lab frame with another solver.
+
+const EG_T = 6.0
+const EG_LABELS = [(1, 1), (2, 1), (1, 2), (2, 2)]
+const EG_θ = (E_J1=30.0, E_C1=1.2, n_g1=0.21, E_J2=25.0, E_C2=1.0, n_g2=0.09, g=0.3)
+const EG_KEYS = [(:phi_1, nport()), (:phi_2, nport())]
+const EG_P = [0.08, 14.0, 0.3, 0.05, 12.0]                          # two amplitudes, two frequencies and a phase
+eg_env(t) = sin(π * t / 8)^2                                        # still on at EG_T, so ∂J/∂T has a drive part
+eg_f1(p, t) = p[1] * eg_env(t) * cos(2π * p[2] * t + p[3])
+eg_f2(p, t) = p[4] * eg_env(t) * sin(2π * p[5] * t)
+eg_drives(p=EG_P) = [EG_KEYS[1] => (_, t) -> eg_f1(p, t), EG_KEYS[2] => (_, t) -> eg_f2(p, t)]
+
+eg_leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(3), ports=[EG_KEYS[i]])
+eg_root(keep=9) = Node([eg_leaf(1), eg_leaf(2)]; solver=Dense(), keep=lowest(keep), ports=EG_KEYS)
+eg_solve(root, θ=EG_θ) = materialize(root, load_spec(fixture("two_transmons.json")), θ)
+
+# 1 − |tr(V† ψ)|²/m² with a fixed V on all states, and its cotangent. It sees every relative phase of the lab frame.
+eg_target(n, m) = Matrix(qr([cis(i * j^2) / (i + j) for i in 1:n, j in 1:m]).Q)[:, 1:m]
+function eg_loss(ψ)
+    V = reshape(eg_target(size(ψ, 1), size(ψ, 2)), size(ψ))
+    s = dot(V, ψ)
+    return 1 - abs2(s) / size(ψ, 2)^2, -2s / size(ψ, 2)^2 .* V
+end
+const EG_TIGHT = (reltol=1e-9, abstol=1e-11)
+
+function eg_forward(sys, drives, ψ0, T=EG_T, node=sys.root.node)
+    H, _ = drive_hamiltonian(sys, drives, node)
+    ψ = sesolve(H, ψ0, [0.0, T]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
+    return eg_loss(ψ)[1]
+end
+eg_fd(f, h) = (8 * (f(h) - f(-h)) - (f(2h) - f(-2h))) / 12h
+eg_shift(θ, x, h) = merge(θ, NamedTuple{(x,)}((θ[x] + h,)))
+
+@testset "evolution_gradient against finite differences ($keep of 9 states, $name)" for keep in (9, 6),
+        (name, labels) in (("a stack", EG_LABELS), ("a ket", (2, 1)))
+    root = eg_root(keep); sys = eg_solve(root); ψ0 = qt_ket(sys, labels)
+    wrt = (:E_J1, :E_C2, :n_g1, :g)
+    r = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; wrt, EG_TIGHT...)
+    @test r.value ≈ eg_forward(sys, eg_drives(), ψ0) atol = 1e-8
+    @test keys(r.parameters) == wrt
+    for x in wrt
+        fd = eg_fd(h -> eg_forward(eg_solve(root, eg_shift(EG_θ, x, h)), eg_drives(), ψ0), 1e-4)
+        @test r.parameters[x] ≈ fd atol = 1e-6 * max(1, abs(fd))
+    end
+    @test r.T ≈ eg_fd(h -> eg_forward(sys, eg_drives(), ψ0, EG_T + h), 1e-4) rtol = 1e-6
+    # the pulse parameters, from the drives' cotangents and derivatives of f_k by finite differences
+    @test issorted(r.times) && size(r.drives) == (length(r.times), 2) && sum(r.weights) ≈ EG_T
+    pulse(p) = sum(r.drives .* [f(p, t) for t in r.times, f in (eg_f1, eg_f2)])
+    for k in eachindex(EG_P)
+        e = (1:5) .== k
+        @test eg_fd(h -> pulse(EG_P .+ h .* e), 1e-4) ≈ eg_fd(h -> eg_forward(sys, eg_drives(EG_P .+ h .* e), ψ0), 1e-4) atol = 1e-5
+    end
+end
+
+@testset "evolution_gradient on a child of the root" begin
+    n(i) = (Symbol("phi_$i"), nport())
+    l(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(3), ports=[n(i)])
+    mid = Node([l(1), l(2)]; solver=Dense(), keep=lowest(6), ports=[n(1), n(2)])
+    root = Node([mid, l(3)]; solver=Dense(), keep=lowest(8))
+    θ = three_transmons_params(g=0.3)
+    solve(θ) = materialize(root, load_spec(fixture("three_transmons.json")), θ)
+    sys = solve(θ); ψ0 = qt_ket(sys, EG_LABELS, mid)
+    r = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T, mid; wrt=:E_J1, EG_TIGHT...)
+    fd = eg_fd(h -> eg_forward(solve(eg_shift(θ, :E_J1, h)), eg_drives(), ψ0, EG_T, mid), 1e-4)
+    @test r.parameters.E_J1 ≈ fd rtol = 1e-6
+    @test_throws "one of the root's direct children" evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T, mid.children[1])
+end
+
+@testset "evolution_gradient without a drive is the phase of each level" begin
+    sys = eg_solve(eg_root()); E = energies(sys); ψ0 = Qobj(fill(1 / 3, 9); dims=9)
+    r = evolution_gradient(eg_loss, sys, [], ψ0, EG_T)
+    phases = cis.(-2π * EG_T .* (E .- E[1]))
+    V = vec(eg_target(9, 1)); s = dot(V, phases ./ 3)
+    byhand = [-2 * real(conj(s) * conj(V[a]) * phases[a] / 3 * (-2im * π * EG_T)) for a in 1:9]
+    byhand[1] -= sum(byhand)                                       # the energies count from the lowest one
+    @test r.energies ≈ byhand atol = 1e-8
+    @test r.parameters == (;) && isempty(r.ports) && size(r.drives, 2) == 0
+end
+
+# A drive that is off does not shorten the solver's steps, but its cotangent still oscillates at the circuit's frequencies.
+@testset "evolution_gradient of a pulse with zero amplitude" begin
+    sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS)
+    p0 = [0.0, 14.0, 0.3, 0.0, 12.0]
+    r = evolution_gradient(eg_loss, sys, eg_drives(p0), ψ0, EG_T)
+    for (drive, k, f) in ((1, 1, eg_f1), (2, 4, eg_f2))
+        e = (1:5) .== k                                              # the amplitude of this drive
+        fd = eg_fd(h -> eg_forward(sys, eg_drives(p0 .+ h .* e), ψ0), 1e-4)
+        @test sum(r.drives[:, drive] .* [f(p0 .+ e, t) for t in r.times]) ≈ fd rtol = 1e-3
+    end
+end
+
+@testset "evolution_gradient keeps its accuracy for a small cotangent, with another solver and with params" begin
+    sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS)
+    r = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; wrt=:g)
+    small = evolution_gradient(ψ -> 1e-12 .* eg_loss(ψ), sys, eg_drives(), ψ0, EG_T; wrt=:g)
+    @test small.parameters.g ≈ 1e-12 * r.parameters.g rtol = 1e-10
+    zero_loss = evolution_gradient(ψ -> (1.0, zero(ψ)), sys, eg_drives(), ψ0, EG_T; wrt=:g)
+    @test zero_loss.parameters.g == 0 && zero_loss.T == 0
+    vern = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; wrt=:g, alg=QuantumToolbox.Vern7(lazy=false), reltol=1e-8)
+    @test vern.parameters.g ≈ r.parameters.g rtol = 1e-3
+    p = evolution_gradient(eg_loss, sys, [EG_KEYS[1] => eg_f1, EG_KEYS[2] => eg_f2], ψ0, EG_T; wrt=:g, params=EG_P)
+    @test p.parameters.g == r.parameters.g && p.drives == r.drives
+end
+
+@testset "evolution_gradient refuses requests that would go wrong" begin
+    sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); d = eg_drives()
+    grad(loss=eg_loss, sys=sys, d=d, ψ0=ψ0, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; kw...)
+    @test_throws "drives must be a Vector" grad(eg_loss, sys, d[1])
+    @test_throws "return real numbers" grad(eg_loss, sys, [EG_KEYS[1] => (p, t) -> 0.1im])
+    @test_throws "8 rows" grad(eg_loss, sys, d, qt_ket(sys, EG_LABELS; n=8))
+    @test_throws "a ket or a stack of kets" grad(eg_loss, sys, d, qt_ket(sys, (1, 1))')
+    @test_throws "T must be" grad(eg_loss, sys, d, ψ0, 0.0)
+    @test_throws "basis" grad(; basis=:bare)
+    @test_throws "not a parameter of the system" grad(; wrt=:nonsense)
+    @test_throws "value and its cotangent" grad(ψ -> 1.0)
+    @test_throws "real number" grad(ψ -> (1.0im, ψ))
+    @test_throws "size (4, 9)" grad(ψ -> (1.0, permutedims(ψ)))
+    @test_throws "not finite" grad(ψ -> (1.0, NaN .* ψ))
+    # a drive may use a port the root did not form, but its derivative needs the root to form it
+    bare = Node(eg_root().children; solver=Dense(), keep=lowest(9))
+    other = eg_solve(bare)
+    @test grad(eg_loss, other).value ≈ grad().value atol = 1e-8
+    @test_throws "was not formed for this node" grad(eg_loss, other; wrt=:g)
+    grid = materialize(Node([:phi_1 => PhaseGrid(-4π, 4π, 101)]; solver=Dense(), keep=lowest(4), ports=[(:phi_1, nport())]),
+                       load_spec(fixture("fluxonium.json")), (E_C=1.0, E_J=4.0, E_L=1.0, varphi_ext=0.3))
+    @test_throws "complex" grad(eg_loss, grid, [(:phi_1, nport()) => (p, t) -> 0.1], Qobj(ComplexF64[1, 0, 0, 0]; dims=4))
+end

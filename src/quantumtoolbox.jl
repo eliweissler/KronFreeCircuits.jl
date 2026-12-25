@@ -428,3 +428,5 @@ an `L` of this package would evolve it wrongly.
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function evolve_states end
+
+function evolution_gradient end

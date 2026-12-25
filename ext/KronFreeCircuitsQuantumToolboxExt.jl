@@ -11,9 +11,10 @@ using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
                         _on_storage, adapt
 import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
-                         logical_channel, evolve_states
+                         logical_channel, evolve_states, evolution_gradient
 
 const SMO = QuantumToolbox.SciMLOperators
+const SciMLBase = QuantumToolbox.SciMLBase
 
 const _Key = Union{Tuple{Symbol,Port},AbstractVector{<:Tuple{Symbol,Port}}}
 
@@ -911,5 +912,6 @@ _liouville_dims(n::Int) = QuantumToolbox.Dimensions(_liouville_space(n), _liouvi
 
 include("quantumtoolbox/evolve_states.jl")
 include("quantumtoolbox/logical_channel.jl")
+include("quantumtoolbox/evolution_gradient.jl")
 
 end # module
