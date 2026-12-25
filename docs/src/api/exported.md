@@ -132,6 +132,7 @@ to_dressed
 drive_hamiltonian
 drive_liouvillian
 evolve_states
+evolution_gradient
 Frame
 to_lab
 ```

@@ -90,6 +90,17 @@ end
     end
 end
 
+@testset "evolution_gradient of a piecewise constant pulse, with tstops at its edges" begin
+    sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); edges = [2.0, 4.0]
+    steps(p) = [EG_KEYS[1] => (_, t) -> p[searchsortedlast(edges, t)+1]]
+    p0 = [0.3, -0.2, 0.4]
+    r = evolution_gradient(eg_loss, sys, steps(p0), ψ0, EG_T; tstops=edges, reltol=1e-8)
+    for k in 1:3
+        fd = eg_fd(h -> evolution_gradient(eg_loss, sys, steps(p0 .+ h .* ((1:3) .== k)), ψ0, EG_T; tstops=edges, EG_TIGHT...).value, 1e-3)
+        @test sum(r.drives[2(k - 1) .< r.times .< 2k, 1]) ≈ fd atol = 1e-5
+    end
+end
+
 @testset "evolution_gradient keeps its accuracy for a small cotangent, with another solver and with params" begin
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS)
     r = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; wrt=:g)
@@ -97,7 +108,7 @@ end
     @test small.parameters.g ≈ 1e-12 * r.parameters.g rtol = 1e-10
     zero_loss = evolution_gradient(ψ -> (1.0, zero(ψ)), sys, eg_drives(), ψ0, EG_T; wrt=:g)
     @test zero_loss.parameters.g == 0 && zero_loss.T == 0
-    vern = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; wrt=:g, alg=QuantumToolbox.Vern7(lazy=false), reltol=1e-8)
+    vern = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; wrt=:g, alg=QuantumToolbox.Vern7(), reltol=1e-8)
     @test vern.parameters.g ≈ r.parameters.g rtol = 1e-3
     p = evolution_gradient(eg_loss, sys, [EG_KEYS[1] => eg_f1, EG_KEYS[2] => eg_f2], ψ0, EG_T; wrt=:g, params=EG_P)
     @test p.parameters.g == r.parameters.g && p.drives == r.drives
@@ -117,6 +128,7 @@ end
     @test_throws "real number" grad(ψ -> (1.0im, ψ))
     @test_throws "size (4, 9)" grad(ψ -> (1.0, permutedims(ψ)))
     @test_throws "not finite" grad(ψ -> (1.0, NaN .* ψ))
+    @test_logs (:warn,) match_mode=:any (@test_throws "solve forward in time stopped" grad(eg_loss, sys, [EG_KEYS[1] => (p, t) -> t < 1 ? 0.1 : NaN]))
     # a drive may use a port the root did not form, but its derivative needs the root to form it
     bare = Node(eg_root().children; solver=Dense(), keep=lowest(9))
     other = eg_solve(bare)

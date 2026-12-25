@@ -79,3 +79,4 @@ The rules run `derivatives` to first order.
 For second derivatives use `derivatives(...; order=2)`, not the rule differentiated twice.
 
 [Tuning a readout with gradients](@ref) carries the derivatives through a master equation and optimizes a device with them.
+[`evolution_gradient`](@ref) does the same for a gate without noise, along any number of circuit and pulse parameters at once (see [Gradients of a gate](@ref)).

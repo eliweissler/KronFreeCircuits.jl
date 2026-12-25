@@ -7,7 +7,7 @@
 # integrals of 2π G_aa for the energy E_a, of 2π f_k G for P_k, and 2π Σ_ab P_ab G_ab for f_k(t) itself.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
-# panels in which the matrix elements that matter turn by at most PANEL_PHASE, with four Gauss points in each.
+# panels in which the matrix elements that matter turn by at most PANEL_PHASE, with two Gauss points in each.
 
 function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
                             node::Node=sys.root.node; wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6,
@@ -37,12 +37,15 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
+    x, y = similar(ψT), similar(ψT)
     squares = [(abs2.(P), abs2.(P .* (frame.ω .- frame.ω'))) for P in ports]
     for step in backward
         speed = maximum(s -> _transition_speed(step.u, forward(step.t), s...), squares; init=0.0)
         panels = max(1, ceil(Int, speed * (step.tprev - step.t) / PANEL_PHASE))
         for (t, w) in _gauss_points(step.t, step.tprev, panels)
-            x = lab(forward(t), t); y = scale .* lab(step(t), t)
+            phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
+            forward(x, t); step(y, t)
+            x .*= phase; y .*= scale .* phase
             _add_point!(integral, x, y, t, w, ports, [f(params, t) for f in fs])
         end
     end
@@ -86,14 +89,12 @@ function _add_point!(integral, x, y, t, w, ports, f)
     return nothing
 end
 
-const PANEL_PHASE = 1.5                                                    # rad
-const GAUSS_POINTS = (-0.8611363115940526, -0.3399810435848563, 0.3399810435848563, 0.8611363115940526)
-const GAUSS_WEIGHTS = (0.34785484513745385, 0.6521451548625461, 0.6521451548625461, 0.34785484513745385)
+const PANEL_PHASE = 0.5                                                    # rad
 
 # The Gauss points of the interval from a to b cut into equal panels, latest first, and their weights
 function _gauss_points(a, b, panels)
     h = (b - a) / panels
-    return ((b - h * (j - 1 / 2 + ξ / 2), h * w / 2) for j in 1:panels for (ξ, w) in zip(GAUSS_POINTS, GAUSS_WEIGHTS))
+    return ((b - h * (j - 1 / 2 + s / sqrt(12)), h / 2) for j in 1:panels for s in (-1, 1))
 end
 
 # The root mean square frequency, in rad/ns, of the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩, given P² and P²ω² entry by entry

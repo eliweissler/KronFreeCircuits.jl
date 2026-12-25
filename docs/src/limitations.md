@@ -42,6 +42,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error, sometimes.** One object used by two tasks at once usually throws an `ArgumentError`.
   Two tasks that take turns, one updating the object's time while the other applies it, are not caught.
   Give each task its own `copy(L)`, and give a threaded `mcsolve` dense observables and collapse operators or run it with `ensemblealg=EnsembleSerial()`.
+- **No error.** The gradient of [`evolution_gradient`](@ref) converges later than the fidelity when a node drops states, so compare gradients at two numbers of kept states.
 - The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 - Only the root and its direct children can be evolved.
 - Not supported yet
@@ -51,6 +52,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
   - a driven Hamiltonian as an observable
   - rate tables from one basis in the other
   - `kernels=:fast` in the dressed basis
+  - `evolution_gradient` in the bare basis, with noise, with a complex port or on a GPU
 - `sesolve_map` has not been tested on a GPU.
 
 ## Eigensolvers

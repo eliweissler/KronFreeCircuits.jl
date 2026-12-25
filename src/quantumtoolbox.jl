@@ -429,4 +429,57 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function evolve_states end
 
+"""
+    evolution_gradient(loss, sys, drives, ψ0, T, node=root; wrt=(), params, reltol=1e-6, abstol=reltol/10,
+                       alg=DP5(), tstops=Float64[])
+        -> (; value, parameters, T, energies, ports, times, weights, drives)
+
+The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise. One solve forward and
+one backward in time give the derivatives along every circuit and every pulse parameter at once (the adjoint method).
+
+- `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
+  return real numbers and the ports must be real and Hermitian in the dressed basis, or an `ArgumentError` is thrown.
+- `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the dressed basis with all kept states.
+- `loss(ψ)` takes the final amplitudes, a vector for a ket and a matrix with one column per ket for a stack. They are in
+  the dressed basis and the lab frame, with phases counted from the lowest kept energy. It returns the tuple `(J, dJ)`
+  of the real value and its cotangent `∂J/∂Re ψ + i ∂J/∂Im ψ`, an array of the size of `ψ`. This is the gradient that
+  Zygote returns for a real function of `ψ`.
+
+For the gate error `J = 1 − |tr(V† ψ)|²/m²` of `m` start states the loss is
+
+```julia
+loss(ψ) = (s = dot(V, ψ); (1 - abs2(s) / m^2, -2s / m^2 .* V))
+```
+
+The result is a named tuple.
+- `value` is `J`.
+- `parameters` has the total derivative along each circuit parameter named in `wrt`, for instance `wrt=(:E_J, :E_C)`.
+  They come from [`derivatives`](@ref), so `node` must form the port of every drive (its `ports` keyword).
+- `T` is `∂J/∂T` with every `f(p, t)` held fixed as a function of `t`. A pulse whose shape depends on its length has
+  that dependence on top.
+- `drives[j, k]` belongs to drive `k` at `times[j]`, and has the quadrature weight `weights[j]` in it already. The
+  derivative along a parameter of the pulses is the sum of `drives[j, k]` times the derivative of `f_k(p, times[j])`, so
+  any tool differentiates `p -> sum(r.drives[j, k] * f[k](p, t) for (j, t) in enumerate(r.times), k in eachindex(f))`.
+- `energies` and `ports` are the derivatives of `J` along each kept energy of `node` and each entry of the drives' ports,
+  in the order of `drives`. `parameters` is their contraction with the circuit's derivatives.
+
+Keywords
+- `params` goes to the coefficients as `p`.
+- `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation.
+- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks.
+
+The start state and the loss count as fixed amplitudes on the dressed states, which move with the circuit. A state or a
+target fixed in the product basis adds a dependence on the circuit that the gradient leaves out. A loss that depends on
+the sign of a dressed state is not smooth in the circuit parameters.
+
+!!! warning "A converged fidelity does not mean a converged gradient"
+    The gradient is that of the circuit with the states `node` keeps. States that hardly change `J` can still change its
+    gradient a lot, so repeat the calculation with more kept states and compare the gradients themselves. In a
+    three-qubit gate, 32 of 125 states gave `J` to 1e-6 and the gradient only to 2%.
+
+There is no `basis` keyword. The bare basis, noise and the GPU are not supported.
+
+$_QT_NODE
+Defined by the QuantumToolbox extension, so $_QT_HINT.
+"""
 function evolution_gradient end

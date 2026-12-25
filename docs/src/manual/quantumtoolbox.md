@@ -270,6 +270,54 @@ finals = to_lab.(Ref(fi), evolve_states(Li, starts, 1.0; threads=2), 1.0)
 
 The second state has lost about 5% in 1 ns to the decay of transmon 2.
 
+## Gradients of a gate
+
+[`evolution_gradient`](@ref) differentiates a loss of the final states with respect to the circuit parameters and the pulse.
+It solves once forward and once backward in time, whatever the number of parameters, and works in the dressed basis without noise.
+
+This pulse drives transmon 1 from its lowest state to the next one and back.
+The loss is the average probability of missing the other state, and it returns its derivative along the amplitudes next to its value.
+
+```@example qt
+using ForwardDiff
+
+Tp = 20.0
+pulse(p, t) = p[1] * sin(π * t / Tp)^2 * cos(2π * p[2] * t)          # p holds the amplitude and the frequency in GHz
+p = [0.05, E[2] - E[1]]
+qubit = [(1, 1), (2, 1)]                                             # transmon 1 in its state 1 or 2
+i1, i2 = [dressed_index(sys, l) for l in qubit]
+swapped = zeros(36, 2); swapped[i2, 1] = swapped[i1, 2] = 1          # where each start state should go
+missed(ψ) = (1 - sum(abs2, swapped .* ψ) / 2, -swapped .* ψ)
+
+r = evolution_gradient(missed, sys, [(:phi_1, nport()) => pulse], qt_ket(sys, qubit), Tp; wrt=(:E_J1, :g), params=p)
+(value=r.value, circuit=r.parameters)
+```
+
+The result also holds the derivative along the drive amplitude at each time in `r.times`.
+Contracting it with the pulse gives the gradient of the pulse parameters, here with ForwardDiff.
+
+```@example qt
+ForwardDiff.gradient(q -> sum(r.drives[:, 1] .* pulse.(Ref(q), r.times)), p)
+```
+
+Solving the circuit again at a slightly different `E_J1` confirms the first derivative.
+
+```@example qt
+function value_at(E_J1)
+    s = materialize(root, spec, merge(sys.θ, (; E_J1)))
+    return evolution_gradient(missed, s, [(:phi_1, nport()) => pulse], qt_ket(s, qubit), Tp; params=p, reltol=1e-9).value
+end
+(gradient=r.parameters.E_J1, finite_difference=(value_at(30.0 + 1e-3) - value_at(30.0 - 1e-3)) / 2e-3)
+```
+
+!!! warning "A converged fidelity does not mean a converged gradient"
+    The gradient belongs to the circuit with the states the node keeps.
+    Dropped states that hardly change the fidelity can still change its gradient a lot.
+    Repeat the calculation with more kept states and compare the gradients themselves.
+
+The loss sees amplitudes on the dressed states, and these states move with the circuit.
+A start state or a target that is fixed in the product basis adds a dependence that the gradient leaves out.
+
 ## Running on a GPU
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts bare Hamiltonians and all Liouvillians on the GPU.
