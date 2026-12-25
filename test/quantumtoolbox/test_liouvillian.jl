@@ -117,6 +117,63 @@ end
     @test occursin("Hermitian", errmsg(() -> drive_liouvillian(sys, [(:phi_1, exp2pin(0.1)) => F0]; n=4)))
 end
 
+# The real drives of a wide enough density are added into one matrix that is multiplied once. Every mix of real ports,
+# complex ports and pulses that are off gives the equation written out by hand, for one density and for a stack.
+@testset "many drives of the dressed drive_liouvillian" begin
+    A(k) = [cos(k + i * j) for i in 1:4, j in 1:4]
+    C(k) = A(k) + im * [sin(k) * (i - j) for i in 1:4, j in 1:4]
+    real_ports = [Symbol(:x, k) for k in 1:5]
+    given = Dict{Symbol,Matrix}(o => A(k) for (k, o) in enumerate(real_ports))
+    given[:c1] = C(1.5); given[:c2] = C(2.5)
+    a = GivenSystem(:a; energies=[0.0, 1.0, 2.5, 3.1], operators=given)
+    b = GivenSystem(:b; energies=[0.0, 0.8, 1.7], operators=Dict(:x => A(6)[1:3, 1:3]))
+    root = Node([a, b]; solver=Dense(), keep=lowest(12), ports=[(:a, Port(o, 0)) for o in keys(given)])
+    sys = materialize(root, [Term(Coefficient("g", [:g]), [Factor(:a, Port(:x1, 0)), Factor(:b, Port(:x, 0))])], (g=0.1,))
+    n = 12; t = 0.7
+    pulse(k) = (p, t) -> 0.1k * cos(k * t)
+    off = (p, t) -> 0.0
+    on(os...) = [(:a, Port(o, 0)) => pulse(k) for (k, o) in enumerate(os)]
+    turned_off(os...) = [(:a, Port(o, 0)) => off for o in os]
+    # the drives, and from how many densities side by side the real ones are added up (`nothing` for never)
+    mixes = ["none" => (Pair[], nothing), "one real" => (on(:x1), nothing), "two real" => (on(:x1, :x2), 3),
+             "five real" => (on(real_ports...), 1), "one of five on" => ([on(:x1); turned_off(real_ports[2:5]...)], nothing),
+             "all off" => (turned_off(real_ports...), nothing), "complex" => (on(:c1, :c2), nothing),
+             "real and complex" => (on(:c1, :x1, :x2, :c2, :x3, :x4, :x5), 1)]
+    R, g = test_rates(n)
+    Ω = 2π .* (energies(sys) .- energies(sys)[1]); D = cis.(Ω .* t)
+    noise = collapse_ops(R, g)
+    dissipator = liouvillian(Qobj(zeros(ComplexF64, n, n); dims=n), noise).data
+    stack(m) = [Matrix(Hermitian(randn(ComplexF64, n, n))) for _ in 1:m]
+    storages = CUDA.functional() ? (Array, CuArray) : (Array,)
+    @testset "$name, $frame, $storage" for (name, (drives, from)) in mixes, frame in (:lab, :interaction), storage in storages
+        V = sum((2π * f(P0, t) * port(sys, k...) for (k, f) in drives); init=zeros(ComplexF64, n, n))
+        function rhs(ρ)                                                     # of a density of the lab frame
+            H = frame === :lab ? V + Diagonal(Ω) : V
+            x = -im * (H * ρ - ρ * H) + reshape(dissipator * vec(ρ), n, n)
+            return frame === :lab ? x : D .* x .* D'
+        end
+        for c_ops in (nothing, [0.05 * C(3)[mod1.(1:n, 4), mod1.(1:n, 4)]])
+            L = first(drive_liouvillian(sys, drives; jumps=R, dephasing=g, c_ops, frame, on=storage)).data
+            extra = c_ops === nothing ? zero(dissipator) : liouvillian(Qobj(zeros(ComplexF64, n, n); dims=n), [Qobj(c_ops[1]; dims=n)]).data
+            tables = c_ops === nothing ? L.op : L.op.tables
+            for m in (1, 3, 1)
+                ρs = stack(m)
+                more(ρ) = (y = reshape(extra * vec(ρ), n, n); frame === :lab ? y : D .* y .* D')
+                want = reduce(hcat, vec(rhs(ρ) + more(ρ)) for ρ in ρs)
+                v = storage(reduce(hcat, vec(frame === :lab ? ρ : D .* ρ .* D') for ρ in ρs)); w0 = storage(randn(ComplexF64, n^2, m))
+                w = similar(v); L(w, v, v, P0, t)
+                @test Array(w) ≈ want
+                w = copy(w0); L(w, v, v, P0, t, 2.0, -0.5)
+                @test Array(w) ≈ 2want - 0.5 * Array(w0)
+                storage === Array && c_ops === nothing && @test (@min_allocated L(w, v, v, P0, t)) <= 256
+                m == 1 && from !== 1 && @test isempty(tables.M)             # no buffer before there is something to add up
+                from === nothing || m < from || @test !isempty(tables.M)
+                m == 3 && from === 3 && (tables.M = similar(tables.M, 0, 0))
+            end
+        end
+    end
+end
+
 @testset "drive_liouvillian on the GPU ($kind)" for (kind, sys) in SYSTEMS
     if !CUDA.functional()
         @test_skip "no functional CUDA device"

@@ -766,7 +766,9 @@ end
 #      damp_ii = −q_i and damp_ij = −(q_i + q_j)/2 − g_i − g_j.
 # The drive part of [H, ρ] is Y − Y† with Y = V ρ, V = Σ_k f_k 2π P_k Hermitian (real f_k) and ρ Hermitian. In the
 # interaction picture ρ_I = D ρ D†, D = diag e^{iΩt}, and [H_I, ρ_I] = D [V, D† ρ_I D] D†; H0 drops out and the
-# dissipator, diagonal in the dressed basis, is unchanged. Real ports share one real product on [Re | Im].
+# dissipator, diagonal in the dressed basis, is unchanged. A real port multiplies the packed block [Re | Im], a complex
+# port the complex density. On a wide enough block the real ports are first added into one matrix M, as in
+# DressedInteraction, so they share one product.
 mutable struct DressedLiouvillian{V,C,M,RM,RV,O<:Tuple,F<:Tuple}
     Ω::V                 # rad/ns
     interaction::Bool
@@ -780,6 +782,7 @@ mutable struct DressedLiouvillian{V,C,M,RM,RV,O<:Tuple,F<:Tuple}
     Yc::M                # the complex ports applied to ρr
     xr::RM               # [Re ρr | Im ρr]
     yr::RM               # the real ports applied to xr
+    M::RM                # Σ_k f_k 2π P_k over the real ports, empty until it is first used
     pop::RV              # diag ρ
     gain::RV             # rates · pop
     c::Vector{Float64}   # f_k at the last update
@@ -792,20 +795,20 @@ function _update!(L::DressedLiouvillian, p, t)
     return L
 end
 
-# yr = Σ f_k P_k xr over the real ports and Yc = Σ f_k P_k ρr over the complex ones, by recursion (concretely typed);
-# the first port of each kind overwrites. Returns whether any real port wrote yr.
-_liouvillian_drives!(L, ::Tuple{}, k, r::Bool, c::Bool) = r
-function _liouvillian_drives!(L, ops::Tuple, k, r::Bool, c::Bool)
+# yr = Σ f_k P_k xr over the real ports, unless they are `summed` in yr already, and Yc = Σ f_k P_k ρr over the complex
+# ones, by recursion (concretely typed); the first port of each kind overwrites. Returns whether yr was written.
+_liouvillian_drives!(L, ::Tuple{}, k, r::Bool, c::Bool, summed::Bool) = r
+function _liouvillian_drives!(L, ops::Tuple, k, r::Bool, c::Bool, summed::Bool)
     P = first(ops)
     a = L.c[k]
     if eltype(P) <: Real
-        mul!(L.yr, P, L.xr, a, r)
+        summed || mul!(L.yr, P, L.xr, a, r)
         r = true
     else
         mul!(L.Yc, P, L.ρr, a, c)
         c = true
     end
-    return _liouvillian_drives!(L, Base.tail(ops), k + 1, r, c)
+    return _liouvillian_drives!(L, Base.tail(ops), k + 1, r, c, summed)
 end
 
 _op_storage(L::DressedLiouvillian) = L.ph
@@ -822,7 +825,12 @@ function _apply!(L::DressedLiouvillian, w, v, α, β)
     end
     KronFreeCircuits._density_prep!(L.ph, L.pop, ρ, L.Ω, t, L.interaction)
     KronFreeCircuits._density_pack!(L.xr, L.ρr, ρ, L.ph, L.interaction, L.hasc)
-    _liouvillian_drives!(L, L.ops, 1, false, false) || fill!(L.yr, 0)
+    summed = (_count_summable(L.ops, L.c) - 1) * n * m >= _SUM_COLUMNS
+    if summed
+        isempty(L.M) && (L.M = similar(L.rates))
+        mul!(L.yr, _sum_drives!(fill!(L.M, 0), L.ops, L.c), L.xr)
+    end
+    _liouvillian_drives!(L, L.ops, 1, false, false, summed) || fill!(L.yr, 0)
     m == 1 ? mul!(L.gain, L.rates, L.pop) : mul!(reshape(L.gain, n, m), L.rates, reshape(L.pop, n, m))
     KronFreeCircuits._density_rhs!(W, ρ, L.yr, L.Yc, L.damp, L.ph, L.Ω, L.gain, L.interaction, L.hasc, α, β)
     return w
@@ -925,7 +933,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     ph = fill!(similar(Ωd, ComplexF64), 1)
     A = DressedLiouvillian(Ωd, frame === :interaction, ops, _real_drives(drives), hasc, adapt(on, damp), Rd, ph,
                            similar(Ωd, ComplexF64, m, m), similar(Ωd, ComplexF64, m, m), similar(Rd, n, 2n),
-                           similar(Rd, n, 2n), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
+                           similar(Rd, n, 2n), similar(Rd, 0, 0), similar(Ωd), similar(Ωd), zeros(length(drives)), 0.0)
     B = isempty(Ls) ? A : DressedCollapse(A, Ls, frame === :interaction, on)
     F = KronFreeSciMLOperator(B, n^2, true; hermitian=false, constant=false)
     return QobjEvo(F; type=SuperOperator(), dims=_liouville_dims(n)), Frame(frame === :interaction ? Ω : nothing, true, :dressed)
