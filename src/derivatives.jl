@@ -23,10 +23,15 @@ function _peak_map(dims::Vector{Int}, peak::Vector{Int}, X::AbstractMatrix, amps
     S = promote_type(eltype(X), (eltype(A) for A in amps if A !== nothing)...)
     out = Matrix{S}(undef, length(peak), size(X, 2))
     cis = CartesianIndices(Tuple(dims))
-    for (p, comp) in enumerate(peak)
-        ci = cis[comp]
-        rows = [A === nothing ? _unit(dims[a], ci[a]) : view(A, ci[a], :) for (a, A) in enumerate(amps)]
-        out[p, :] = _contract_rows(X, rows)
+    block = 64                                          # peaks per matrix product, which bounds the memory of `F`
+    F = Matrix{S}(undef, prod(dims), min(block, length(peak)))
+    for ps in Iterators.partition(eachindex(peak), block)
+        for (c, p) in enumerate(ps)
+            ci = cis[peak[p]]
+            rows = (A === nothing ? _unit(dims[a], ci[a]) : view(A, ci[a], :) for (a, A) in enumerate(amps))
+            F[:, c] = foldl((w, r) -> vec(w .* transpose(r)), rows)
+        end
+        mul!(view(out, ps, :), transpose(view(F, :, 1:length(ps))), X)
     end
     return out
 end

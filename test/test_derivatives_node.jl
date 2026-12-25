@@ -44,6 +44,16 @@ end
     end
 end
 
+@testset "the peak map is the sum over the product basis" begin
+    # more states than one matrix product takes, real and complex, with and without a basis child
+    dims = [3, 4, 2]
+    for T in (Float64, ComplexF64), amps in (Any[rand(T, d, d) for d in dims], Any[rand(T, 3, 3), nothing, rand(2, 2)])
+        X, peak = rand(T, 24, 5), rand(1:24, 70)
+        full = kron((A === nothing ? Matrix(1.0I, d, d) : A for (A, d) in zip(reverse(amps), reverse(dims)))...)
+        @test _peak_map(dims, peak, X, amps) ≈ (full * X)[peak, :] rtol=1e-13
+    end
+end
+
 @testset "first order reduces to eq:eig_val_grad and eq:eig_vec_grad of arXiv:2408.12704v3" begin
     # ∂f_i/∂x = ⟨f_i|∂H/∂x|f_i⟩ and ∂|f_i⟩/∂x = Σ_{m≠i} ⟨f_m|∂H/∂x|f_i⟩ / (f_i − f_m) |f_m⟩, the sum over all states of a dense
     # node.  On a complex node the rule adds i a_i |f_i⟩, the phase-convention term the paper's formula sets to zero.
