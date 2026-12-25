@@ -275,17 +275,17 @@ The second state has lost about 5% in 1 ns to the decay of transmon 2.
 [`evolution_gradient`](@ref) differentiates a loss of the final states with respect to the circuit parameters and the pulse.
 It solves once forward and once backward in time, whatever the number of parameters, and works in the dressed basis without noise.
 
-This pulse drives transmon 1 from its lowest state to the next one and back.
+This pulse swaps the two lowest states of transmon 1.
 The loss is the average probability of missing the other state, and it returns its derivative along the amplitudes next to its value.
 
 ```@example qt
 using ForwardDiff
 
 Tp = 20.0
-pulse(p, t) = p[1] * sin(π * t / Tp)^2 * cos(2π * p[2] * t)          # p holds the amplitude and the frequency in GHz
-p = [0.05, E[2] - E[1]]
 qubit = [(1, 1), (2, 1)]                                             # transmon 1 in its state 1 or 2
 i1, i2 = [dressed_index(sys, l) for l in qubit]
+pulse(p, t) = p[1] * sin(π * t / Tp)^2 * cos(2π * p[2] * t)          # p holds the amplitude and the frequency in GHz
+p = [0.05, E[i2] - E[i1]]                                            # near a π pulse
 swapped = zeros(36, 2); swapped[i2, 1] = swapped[i1, 2] = 1          # where each start state should go
 missed(ψ) = (1 - sum(abs2, swapped .* ψ) / 2, -swapped .* ψ)
 
@@ -300,7 +300,7 @@ Contracting it with the pulse gives the gradient of the pulse parameters, here w
 ForwardDiff.gradient(q -> sum(r.drives[:, 1] .* pulse.(Ref(q), r.times)), p)
 ```
 
-Solving the circuit again at a slightly different `E_J1` confirms the first derivative.
+Solving the circuit again at slightly different values of `E_J1`, with the pulse unchanged, confirms its derivative.
 
 ```@example qt
 function value_at(E_J1)
