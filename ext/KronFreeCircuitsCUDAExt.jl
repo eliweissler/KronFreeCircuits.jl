@@ -1,7 +1,7 @@
 module KronFreeCircuitsCUDAExt
 
 using KronFreeCircuits, CUDA, cuTENSOR
-import KronFreeCircuits: _diagonal_expectation!, _contraction_operand, _gram, _release!
+import KronFreeCircuits: _diagonal_expectation!, _contraction_operand, _contracts_middle_axis, _gram, _release!
 
 # Z'Z by `gemm`. `Z' * Z` calls cuBLAS `syrk` or `herk`, which are much slower (see `_gram` in the package).
 _gram(Z::CUDA.StridedCuMatrix{T}) where {T<:CUDA.CUBLAS.CublasFloat} = CUDA.CUBLAS.gemm('C', 'N', Z, Z)
@@ -13,6 +13,10 @@ _release!(X::CUDA.CuArray) = (CUDA.unsafe_free!(X); nothing)
 # view of a larger block) into a fresh array before contracting; stage it in the free scratch
 # `work` instead, so a dense factor applied to such a view allocates nothing on the device.
 _contraction_operand(src::CuArray, work::CuArray) = iszero(src.offset) ? src : copyto!(work, src)
+
+# Up to length 16 cuTENSOR contracts a middle axis in one kernel, up to twice as fast as with a permute before and after
+# on large states (A4500). A longer axis it copies through device memory of its own, which is slower.
+_contracts_middle_axis(::CuArray, d::Int) = d <= 16
 
 const _EXPECTATION_THREADS = 256      # threads per block: a power of two, for the tree reduction
 

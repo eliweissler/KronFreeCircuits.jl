@@ -58,9 +58,19 @@ function apply_axis!(Y::AbstractArray, op::DiagonalOp, X::AbstractArray, k::Int)
 end
 
 function _diagonal_axis!(Y::AbstractArray, dvec::AbstractVector, X::AbstractArray, k::Int)
-    Y .= reshape(dvec, ntuple(i -> i == k ? size(X, k) : 1, ndims(X))) .* X
+    isempty(Y) && return Y
+    if get_backend(Y) isa KernelAbstractions.CPU
+        Y .= reshape(dvec, ntuple(i -> i == k ? size(X, k) : 1, ndims(X))) .* X
+    else                                                         # three axes on a device, see `_flat`
+        left, d = _axis_layout(X, k)
+        reshape(Y, left, d, :) .= reshape(dvec, 1, d) .* reshape(X, left, d, :)
+    end
     return Y
 end
+
+# `A` as a vector on a device and as it is on the host. A broadcast on a device computes an index along every axis for
+# every entry. On a real state of 8 modes and a block axis it takes 2 to 3 times as long as the same broadcast on vectors.
+_flat(A::AbstractArray) = get_backend(A) isa KernelAbstractions.CPU ? A : vec(A)
 
 # Y[t] = Σ_b W[i_k+1, b] X[t with i_k -> i_k + off_b], all indices 0-based except array access.
 @kernel function _banded_kernel!(Y, @Const(X), @Const(W), @Const(offsets), stride, d)
@@ -370,12 +380,14 @@ _block_index(H::KronFreeOperator, w::Int) = get!(() -> ITensors.Index(w, "block"
 # NDTensors runs one gemm without hidden permutations or temporaries:
 #   left == 1 (axis k leads in memory):   dst(k', rest) = A(k', k) src(k, rest)
 #   right == 1 (axis k trails in memory): dst(rest, k') = src(rest, k) A(k', k)  (gemm, A transposed)
-#   otherwise, axis k moved to the front through scratch:
+#   otherwise, where the backend contracts a middle axis in place (`_contracts_middle_axis`):
+#     dst(left, k', right) = A(k', k) src(left, k, right)
+#   and elsewhere axis k is moved to the front through scratch:
 #     dst <- permutedims(src), work(k', rest) = A(k', k) dst(k, rest), dst <- permutedims(work).
 # `rest` is every other axis in order, then the block axis; size-1 axes may sit anywhere.
 # `work` is state-shaped scratch distinct from dst that may be overwritten; it may be src
-# itself when src is chain scratch (src is fully read before work is written). In the first two
-# cases an operand the contraction backend would copy is staged in `work` (`_contraction_operand`).
+# itself when src is chain scratch (src is fully read before work is written). In all but the last
+# case an operand the contraction backend would copy is staged in `work` (`_contraction_operand`).
 function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractArray, k::Int,
                        H::KronFreeOperator, work::AbstractArray)
     size(dst) == size(src) == size(work) || throw(DimensionMismatch("_apply_dense!: state shapes differ"))
@@ -397,6 +409,10 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
     elseif right == 1
         s = _contraction_operand(src, work)
         mul!(ITensors.itensor(dst, (rest..., ik′)), ITensors.itensor(s, (rest..., ik)), A, one(T), zero(T))
+    elseif _contracts_middle_axis(dst, d)
+        s = _contraction_operand(src, work)
+        at(i) = (rest[1:k-1]..., i, rest[k:end]...)
+        mul!(ITensors.itensor(dst, at(ik′)), A, ITensors.itensor(s, at(ik)), one(T), zero(T))
     else
         # (left, d, right) -> (d, left, right), contract, and back
         GC.@preserve dst src work begin
@@ -443,6 +459,10 @@ end
 # otherwise copy `src` into a fresh temporary. Extensions add methods for such storage.
 _contraction_operand(src::AbstractArray, work::AbstractArray) = src
 
+# Whether the contraction backend of this storage contracts an axis of length d in the middle of the state in place,
+# without a permute or a temporary. Extensions add methods for such storage.
+_contracts_middle_axis(::AbstractArray, d::Int) = false
+
 # Y .+= coeff * (⊗ factors) X, chaining factor applications through the two buffers.
 # `other` is free scratch for a dense factor: b2 for the first factor, then the consumed src.
 function _accumulate_term!(Y::AbstractArray, term::_OperatorTerm, X::AbstractArray, b1::AbstractArray, b2::AbstractArray,
@@ -461,7 +481,7 @@ function _accumulate_term!(Y::AbstractArray, term::_OperatorTerm, X::AbstractArr
     GC.@preserve Y src begin
         Y_, s_ = length(Y) < _THREADED_MIN ? (nothing, nothing) : (_host_alias(Y), _host_alias(src))
         if Y_ === nothing || s_ === nothing
-            Y .+= term.coeff .* src
+            _flat(Y) .+= term.coeff .* _flat(src)
         else
             is = (H.inds..., _block_index(H, size(Y, ndims(Y))))
             ITensors.itensor(Y_, is) .+= term.coeff .* ITensors.itensor(s_, is)

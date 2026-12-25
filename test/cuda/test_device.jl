@@ -35,6 +35,31 @@ to_device(H::KronFreeOperator) = KronFreeCircuits._on_storage(H, CuArray)
     @test_throws ArgumentError Matrix(Hd)
 end
 
+# A state with many axes. The device contracts a middle axis of up to 16 levels in place, permutes a longer one, and
+# broadcasts on fewer axes. Each axis takes a dense and a diagonal factor, first in its term, where the input may be a
+# view at an offset, and later. No case allocates device memory.
+@testset "every axis of a six-mode state on the device equals host ($T)" for T in (Float64, ComplexF64)
+    rng = MersenneTwister(64)
+    dims = [3, 2, 16, 1, 17, 2]; N = prod(dims)
+    dense_(k) = (k, DenseOp(randn(rng, T, dims[k], dims[k])))
+    diag_(k) = (k, DiagonalOp(randn(rng, T, dims[k])))
+    terms = [[AxisTerm(T(0.3k), [dense_(k)]) for k in 1:6]; [AxisTerm(T(0.7), [diag_(k), dense_(k + 1)]) for k in 1:5];
+             [AxisTerm(T(-0.4), [dense_(k), diag_(k + 1)]) for k in 1:5]; AxisTerm(T(0.2), [dense_(k) for k in 1:6])]
+    X = randn(rng, T, N, 7); Xd = CuArray(X)
+    @testset "term $i" for i in 0:length(terms)
+        ts = i == 0 ? terms : terms[i:i]
+        Hh = KronFreeOperator(dims, ts; block_capacity=7, hermitian=false)
+        Hd = KronFreeOperator(dims, ts; block_capacity=7, hermitian=false, on=CuArray)
+        for cols in (1:7, 3:6, 5:5)
+            x = view(Xd, :, cols); y = view(CUDA.zeros(T, N, 8), :, 2:length(cols)+1)
+            mul!(y, Hd, x)
+            @test Array(y) ≈ mul!(zeros(T, N, length(cols)), Hh, X[:, cols])
+            CUDA.synchronize()
+            @test (CUDA.@allocated mul!(y, Hd, x)) == 0
+        end
+    end
+end
+
 @testset "fused diagonal expectation" begin
     rng = MersenneTwister(62)
     D = CuArray(randn(rng, 5000)); X = CuArray(randn(rng, ComplexF64, 5000, 7)); theta = CUDA.zeros(Float64, 7)
