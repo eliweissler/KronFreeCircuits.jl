@@ -11,7 +11,7 @@ using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
                         _on_storage, adapt
 import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
-                         logical_channel, evolve_states, evolution_gradient
+                         logical_channel, evolve_states, evolution_gradient, top_population
 
 const SMO = QuantumToolbox.SciMLOperators
 const SciMLBase = QuantumToolbox.SciMLBase
@@ -382,11 +382,20 @@ function qt_operator(sys::System, key::_Key, node::Node=sys.root.node; basis::Sy
     return _bare_qobjevo(KronFreeSciMLOperator(KronFreeApply(O, 1.0, 0.0), N, batch; hermitian=ishermitian(O)), N)
 end
 
-# The index of `label` in the requested basis (1-based), with errors naming the label.
+# The index of `label` in the requested basis (1-based), with errors naming the label. An integer is a kept state's own
+# number.
+function _label_index(sys::System, node::Node, k::Integer, basis::Symbol, n::Int)
+    basis === :dressed || throw(ArgumentError("the integer $k names a kept state. In the bare basis give the label " *
+                                              "of a product state, a tuple of child indices"))
+    1 <= k <= n || throw(ArgumentError("$k is not one of the $n kept states"))
+    return Int(k)
+end
+_label_index(sys::System, node::Node, label, basis::Symbol, n::Int) = _label_index(sys, node, Tuple(label), basis, n)
 function _label_index(sys::System, node::Node, label::Tuple, basis::Symbol, n::Int)
     if basis === :dressed
         i = dressed_index(sys, node, label)
-        i === nothing && throw(ArgumentError("bare state $label has no weight on the kept dressed states"))
+        i === nothing && throw(ArgumentError("bare state $label has no weight on the kept dressed states" *
+            (KronFreeCircuits.isleaf(node) ? ". On a leaf a label is a state of its basis. For a kept state give its number as an integer" : "")))
         i <= n || throw(ArgumentError("bare state $label is dressed state $i, outside the n = $n retained"))
         return i
     end
@@ -398,7 +407,7 @@ end
 
 _basis_dim(sys, node, basis, n) = basis === :dressed ? n : prod(materialized(sys, node).dims)
 
-function qt_ket(sys::System, label::Tuple, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array)
+function qt_ket(sys::System, label::Union{Tuple,Integer}, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array)
     _check_node(sys, node)
     n = _check_request(sys, node, basis, n, on)
     N = _basis_dim(sys, node, basis, n)
@@ -415,7 +424,7 @@ function qt_ket(sys::System, labels::AbstractVector, node::Node=sys.root.node; b
     m = length(labels)
     M = zeros(ComplexF64, N, m)
     for (j, l) in enumerate(labels)
-        M[_label_index(sys, node, Tuple(l), basis, n), j] = 1
+        M[_label_index(sys, node, l, basis, n), j] = 1
     end
     return Qobj(adapt(on, M); type=Operator(), dims=((N,), (m,)))
 end
@@ -948,6 +957,7 @@ _liouville_dims(n::Int) = QuantumToolbox.Dimensions(_liouville_space(n), _liouvi
 
 include("quantumtoolbox/evolve_states.jl")
 include("quantumtoolbox/logical_channel.jl")
+include("quantumtoolbox/top_population.jl")
 include("quantumtoolbox/evolution_gradient.jl")
 
 end # module

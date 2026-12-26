@@ -808,11 +808,13 @@ function _assemble_node(node::Node, children::Vector{Any}, energies::Vector{Floa
         nodejoint[K] = _joint_port(node, leaves, children, dims, V, K)
     end
 
-    # Grid edge support of the kept states.
+    # Grid edge support of the kept states. The highest states of a complete set fill any grid, so there only the
+    # lowest state is judged, as by `edge_weight`.
+    judged = size(V, 2) == size(V, 1) ? [argmin(energies)] : axes(V, 2)
     for (a, c) in enumerate(children)
         c isa PhaseGrid || continue
-        s = _edge_support(V, dims, a, c.order ÷ 2)
-        bad = findall(>(_EDGE_TOL), s)
+        s = _edge_support(view(V, :, judged), dims, a, c.order ÷ 2)
+        bad = judged[findall(>(_EDGE_TOL), s)]
         isempty(bad) || @warn "PhaseGrid on mode :$(node.children[a].first) is too small: kept states $bad have edge support up to $(maximum(s)) > $_EDGE_TOL; enlarge the grid" maxlog=10
     end
 

@@ -55,6 +55,15 @@ end
     P = port(sys, :phi_1, nport()); @test size(P) == (6, 6) && P ≈ P'
     @test_logs (:warn,) materialize(Node([:phi_1 => PhaseGrid(-2, 2, 41)]; keep=lowest(6)), spec, θ)      # too-small grid warns
 end
+@testset "edge warning of a leaf that keeps every state" begin
+    # its highest states fill any grid, so only the lowest one tells whether the grid is wide enough
+    spec = load_spec(fixture("fluxonium.json")); θ = (E_J=8.9, E_C=2.5, E_L=0.5, varphi_ext=π)
+    solve(L, keep) = materialize(Node([:phi_1 => PhaseGrid(-L, L, 121)]; solver=Dense(), keep=lowest(keep)), spec, θ)
+    @test_logs solve(6π, 121)
+    @test_logs (:warn, r"too small: kept states \[1\]") solve(1.5π, 121)
+    @test_logs (:warn, r"too small") solve(6π, 100)                 # any other number of kept states is checked in full
+end
+
 @testset "selection ports are rotated to the fixed phases" begin
     using KronFreeCircuits: connected, localop, dense
     b = ChargeBasis(10); spec = load_spec(fixture("transmon.json")); θ = (E_J=30.0, E_C=1.2, n_g=0.25)

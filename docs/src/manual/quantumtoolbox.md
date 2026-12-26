@@ -147,6 +147,52 @@ H, _ = drive_hamiltonian(sys, drives)
 The pulse here acts on one junction only.
 The right split of a changing flux between the junctions depends on the capacitances of the loop, and any other split needs a drive on the charge in proportion to `dx/dt`.
 
+### Enough kept states for a flux pulse
+
+A flux pulse moves the potential, while the kept states belong to the circuit at rest.
+When the pulse moves the phase far, it takes many of these states to describe the moved ones.
+A node that keeps too few gives a wrong result without an error.
+
+Here a flux pulse moves a fluxonium by about a radian and back, once with 8 kept states and once with 24.
+
+```@example flux
+using KronFreeCircuits, QuantumToolbox
+E_L, T = 1.0, 6.0
+δ(t) = 3.0 * sin(π * t / T)^2                                        # in rad
+spec = load_spec("fluxonium.json")
+
+function pulsed(keep)
+    leaf = Node([:phi_1 => PhaseGrid(-8π, 8π, 401)]; keep=lowest(keep), ports=[(:phi_1, phiport())])
+    sys = materialize(leaf, spec, (; E_J=4.0, E_C=1.0, E_L, varphi_ext=0.0))
+    H, _ = drive_hamiltonian(sys, [(:phi_1, phiport()) => (p, t) -> E_L * δ(t)]; frame=:interaction)
+    sol = sesolve(H, qt_ket(sys, 1), range(0, T, 201); reltol=1e-8, abstol=1e-10, progress_bar=Val(false))
+    return (ground=abs2(sol.states[end].data[1]), top_population=top_population(sys, sol.states))
+end
+pulsed(8), pulsed(24)
+```
+
+[`top_population`](@ref) is the largest population that the saved states have in the highest quarter of the kept states.
+With 8 states it is far from zero, and the final population of the ground state is wrong in the second digit.
+Save states during the pulse as here, since at its end this population is often small again.
+[`evolution_gradient`](@ref) keeps track of it on its own and warns above `1e-4`.
+
+The first cure is to keep more states, both in the node and in the child that holds the driven mode.
+The second is to let the basis follow the pulse.
+For a junction in a loop with an inductor, `E_L (φ + φ_ext + δ(t))²/2 − E_J cos(φ)`, the phase `φ + κ δ(t)` turns the flux pulse into four drives.
+
+| port | coefficient |
+|---|---|
+| `phiport()` | `E_L (1 − κ) δ(t)` |
+| `cosphi()` | `−E_J (cos(κ δ(t)) − 1)` |
+| `sinphi()` | `−E_J sin(κ δ(t))` |
+| `nport()` | `κ δ′(t) / 2π` |
+
+Here `δ` is in rad and its time derivative `δ′` in rad/ns.
+The states at the start and the end are unchanged if `δ` is zero there.
+Any number `κ` gives the same result once enough states are kept, so two values of `κ` also check the calculation.
+Choose it so that `κ δ` cancels the motion of the minimum.
+In a tunable coupler this reduced the states needed from 200 to 90, while for the fluxonium above it helps little.
+
 ## Noisy evolution
 
 `drive_liouvillian(sys, drives; c_ops, jumps, dephasing)` builds the Lindblad equation
@@ -240,6 +286,7 @@ The gate is a matrix, a list of Kraus operators, or a function that takes an inp
 
 [`logical_channel`](@ref) makes that function from a master equation.
 It evolves the logical states you name by their bare labels, and it returns only their block of the result.
+For a circuit that is a single leaf, name them by their numbers instead, as in `[1, 2]` for the two lowest states.
 
 Here two logical states sit for 1 ns while transmon 2 decays, and the target is to leave them alone.
 
@@ -342,6 +389,13 @@ end
     The gradient belongs to the circuit with the states the node keeps.
     Dropped states that hardly change the fidelity can still change its gradient a lot.
     Repeat the calculation with more kept states and compare the gradients themselves.
+
+The coefficients of the drives are held fixed in the derivatives along the circuit parameters.
+When a coefficient contains such a parameter itself, as `E_L δ(t)` does in a flux pulse, add that part by hand.
+
+```julia
+r.parameters.E_L + sum(r.drives[:, 1] .* δ.(r.times))                # the drive is E_L δ(t), and its slope in E_L is δ(t)
+```
 
 The loss sees amplitudes on the dressed states, and these states move with the circuit.
 A start state or a target that is fixed in the product basis adds a dependence that the gradient leaves out.

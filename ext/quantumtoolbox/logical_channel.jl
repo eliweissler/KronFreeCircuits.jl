@@ -27,7 +27,7 @@ function _logical_states(sys, node, frame, labels, N)
     isempty(labels) && throw(ArgumentError("there are no labels"))
     frame.basis === nothing && throw(ArgumentError("the frame has no basis. Pass the one that came with the object"))
     n = frame.basis === :dressed ? N : length(energies(sys, node))
-    idx = [_label_index(sys, node, Tuple(l), :dressed, n) for l in labels]
+    idx = [_label_index(sys, node, l, :dressed, n) for l in labels]
     allunique(idx) || throw(ArgumentError("two of the labels $labels stand for the same dressed state"))
     frame.basis === :dressed && return Matrix{ComplexF64}(I, N, N)[:, idx]
     V = eigenvectors(sys, node)

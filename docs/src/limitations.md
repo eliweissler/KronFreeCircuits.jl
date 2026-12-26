@@ -42,6 +42,10 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error, sometimes.** One object used by two tasks at once usually throws an `ArgumentError`.
   Two tasks that take turns, one updating the object's time while the other applies it, are not caught.
   Give each task its own `copy(L)`, and give a threaded `mcsolve` dense observables and collapse operators or run it with `ensemblealg=EnsembleSerial()`.
+- **No error.** A flux pulse can need many more kept states than the circuit at rest, and only `evolution_gradient` warns about it.
+  Check the saved states of any other solve with [`top_population`](@ref) (see [Enough kept states for a flux pulse](@ref)).
+- **No error.** `evolution_gradient` holds the coefficients of the drives fixed.
+  Where a coefficient contains a circuit parameter, its part of the derivative is added by hand.
 - **No error.** The gradient of [`evolution_gradient`](@ref) converges later than the fidelity when a node drops states, so compare gradients at two numbers of kept states.
 - The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 - Only the root and its direct children can be evolved.
@@ -75,6 +79,8 @@ Features whose interface may still change are on [Experimental](experimental.md)
   For one built from a `System`, use `energies(sys) .- real(sys.constant(sys.θ))`.
 - A `PhaseGrid` must hold every kept state.
   `materialize` warns when a kept state reaches the grid's edges, so widen the grid until the warning goes away.
+- **No error.** A leaf that keeps every state of its `PhaseGrid` is warned about only when its lowest state reaches the edges, since the highest ones always do.
+  Repeat the calculation on a wider grid to check the states in between.
 - A bare label names a dressed state only while that state is mostly one product state.
   `dressed_index` warns below an overlap of one half, so a sweep that reads states by label should skip a small window around each resonance.
 - On a `PeriodicGrid` at `n_g = ½`, the sweet-spot doublets are degenerate only to discretization error.

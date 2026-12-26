@@ -23,4 +23,5 @@ include("../helpers.jl")
     include("test_logical_channel.jl")
     include("test_evolution_gradient.jl")
     include("test_cosine_drives.jl")
+    include("test_kept_states.jl")
 end

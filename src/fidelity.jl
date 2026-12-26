@@ -81,8 +81,9 @@ _check_block(G, d) = size(G) == (d, d) || throw(DimensionMismatch(
 
 What an evolution from time 0 to `T` (in ns) does to a few logical states, ready for [`average_gate_fidelity`](@ref).
 
-`labels` lists the logical states by their bare labels, such as `[(1, 1), (1, 2), (2, 1), (2, 2)]` for two qubits. Each
-stands for the dressed state that [`dressed_index`](@ref) assigns to it, whatever the basis of the solve. Their order is
+`labels` lists the logical states by their bare labels, such as `[(1, 1), (1, 2), (2, 1), (2, 2)]` for two qubits, or
+by their numbers among the kept states, such as `[1, 2]` for a circuit that is a single leaf. A bare label stands for the
+dressed state that [`dressed_index`](@ref) assigns to it, whatever the basis of the solve. Their order is
 the order of the rows and columns of the result, which is in the lab frame. With `d` labels
 
 - `L` and `frame` from [`drive_liouvillian`](@ref) give a function `channel(ρ)`, which takes a `d×d` matrix to the

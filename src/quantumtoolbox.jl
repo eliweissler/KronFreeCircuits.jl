@@ -205,6 +205,7 @@ function qt_operator end
 """
     qt_ket(sys, label, node=root; basis=:dressed, n=nothing, on=Array)
     qt_ket(sys, labels::AbstractVector, node=root; basis=:dressed, n=nothing, on=Array)
+    qt_ket(sys, k::Integer, node=root; n=nothing, on=Array)
 
 The state of the bare label `label`, a tuple of child indices in each child's kept order as [`bare_labels`](@ref)
 gives them. With `basis = :dressed` it is the dressed state that [`dressed_index`](@ref) assigns to the label, which
@@ -218,8 +219,11 @@ one block (with `batch = true` in the bare basis). A state built by hand needs f
 When `node` keeps fewer states than its children's product, a label whose product state lies outside the kept space
 returns the kept state of largest overlap, which may have almost none, and several labels may return the same state.
 `dressed_index` warns when that overlap is below 0.5. A label with no weight on the kept states throws an
-`ArgumentError`. On a leaf the labels index the leaf's own basis, such as its charge states. The `k`-th kept state of
-any node is `basis(n, k - 1)` in QuantumToolbox's terms.
+`ArgumentError`.
+
+An integer `k`, alone or in the vector, is the `k`-th kept state itself, on any node. Use it for the eigenstates of a
+single leaf, as in `qt_ket(sys, [1, 2])`, since a label on a leaf is a state of the leaf's own basis, such as a charge
+or a grid point.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -430,9 +434,35 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function evolve_states end
 
 """
+    top_population(sys, ψ, node=root; density=nothing) -> Float64
+    top_population(sys, states::AbstractVector, node=root; density=nothing) -> Float64
+
+The population of `ψ` in the highest quarter, by energy, of the kept states of `node`. For a stack of kets or a vector
+of states, such as `sol.states`, it is the largest one. Use it to see whether a drive needs more states than `node`
+keeps. A flux pulse often does, since it moves the potential and the eigenstates at rest describe the moved states
+badly.
+
+```julia
+sol = sesolve(H, ψ0, range(0, T, 201))
+top_population(sys, sol.states)
+```
+
+Save states during the pulse, since the population is often back down at its end. In tests with a flux pulse on a
+coupler, gate errors were wrong by more than 1e-4 wherever this number was above 1e-4. It should be well below the error
+you want to resolve. It is a warning sign and no proof, so compare with more kept states as well.
+
+`ψ` is on the dressed states, in either frame. `density` tells an n×n density (`true`) from n kets (`false`), which have
+the same shape.
+
+$_QT_NODE
+Defined by the QuantumToolbox extension, so $_QT_HINT.
+"""
+function top_population end
+
+"""
     evolution_gradient(loss, sys, drives, ψ0, T, node=root; wrt=(), params, reltol=1e-6, abstol=reltol/10,
                        alg=DP5(), tstops=Float64[])
-        -> (; value, parameters, T, energies, ports, times, weights, drives)
+        -> (; value, parameters, T, energies, ports, times, weights, drives, top_population)
 
 The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise. One solve forward and
 one backward in time give the derivatives along every circuit and every pulse parameter at once (the adjoint method).
@@ -455,7 +485,9 @@ loss(ψ) = (s = dot(V, ψ); (1 - abs2(s) / m^2, -2s / m^2 .* V))
 The result is a named tuple.
 - `value` is `J`.
 - `parameters` has the total derivative along each circuit parameter named in `wrt`, for instance `wrt=(:E_J, :E_C)`.
-  They come from [`derivatives`](@ref), so `node` must form the port of every drive (its `ports` keyword).
+  They come from [`derivatives`](@ref), so `node` must form the port of every drive (its `ports` keyword). Every
+  `f(p, t)` is held fixed. Where a coefficient contains the parameter itself, as in `E_L δ(t)` for a flux pulse, add the
+  sum of `drives[j, k]` times the derivative of `f_k` along that parameter at `times[j]`.
 - `T` is `∂J/∂T` with every `f(p, t)` held fixed as a function of `t`. A pulse whose shape depends on its length has
   that dependence on top.
 - `drives[j, k]` belongs to drive `k` at `times[j]`, and has the quadrature weight `weights[j]` in it already. The
@@ -465,6 +497,8 @@ The result is a named tuple.
   in the order of `drives`. `parameters` is their contraction with the circuit's derivatives. When any of the ports is
   complex, all of `ports` are complex, in the convention `∂J/∂Re P + i ∂J/∂Im P` of the loss, and a change `dP` changes
   `J` by `real(dot(r.ports[k], dP))`.
+- `top_population` is the largest population that any start state has in the highest quarter of the kept states during
+  the evolution. Above 1e-4 there is a warning, since `node` may keep too few states (see [`top_population`](@ref)).
 
 Keywords
 - `params` goes to the coefficients as `p`.

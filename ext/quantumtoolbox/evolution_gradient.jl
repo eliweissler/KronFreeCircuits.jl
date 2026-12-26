@@ -41,6 +41,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
     x, y = similar(ψT), similar(ψT)
+    top = _top_states(E); reached = _top_population(ψT, top)
     squares = [abs2.(P) for P in ports]
     ω = abs.(frame.ω .- frame.ω')
     for step in backward
@@ -49,18 +50,22 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
         for (t, w) in _gauss_points(step.t, step.tprev, panels)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
+            reached = max(reached, _top_population(x, top))
             x .*= phase; y .*= scale .* phase
             _add_point!(integral, x, y, t, w, ports, [f(params, t) for f in fs])
         end
     end
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
 
+    reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
+        "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept states" maxlog=10
+
     dE, dP = integral.energies, integral.ports
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times = reverse(integral.times); weights = reverse(integral.weights)
     drive_cotangents = [d[k] for d in reverse(integral.drives), k in eachindex(fs)]
-    return (; value, parameters, T=dT, energies=dE, ports=dP, times, weights, drives=drive_cotangents)
+    return (; value, parameters, T=dT, energies=dE, ports=dP, times, weights, drives=drive_cotangents, top_population=reached)
 end
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
     _drives_form(drives)
