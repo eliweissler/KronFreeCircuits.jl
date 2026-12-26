@@ -141,7 +141,7 @@ drives = [(:phi_1, cosphi()) => (p, t) -> -θ.E_S * (cos(x(t)) - cos(θ.x0)),
           (:phi_1, sinphi()) => (p, t) -> -θ.E_S * (sin(x(t)) - sin(θ.x0))]
 H, _ = drive_hamiltonian(sys, drives)
 ψ = sesolve(H, basis(8, 0), [0.0, 2.0]; reltol=1e-8, abstol=1e-10, progress_bar=Val(false)).states[end]
-1 - abs2(ψ.data[1])                                                  # population that left the ground state
+1 - abs2(ψ.data[1])                                                  # population that left the ground state, small since 2 ns is slow
 ```
 
 The pulse here acts on one junction only.
