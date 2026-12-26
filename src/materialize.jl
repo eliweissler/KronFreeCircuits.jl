@@ -133,8 +133,8 @@ A term with two or more factors inside one child of a branch is applied through 
 These throw an `ArgumentError`.
 - A parameter missing from `θ`, or one whose value is not of a `Real` type (pass a complex amplitude as two real
   parameters).
-- A `PeriodicGrid` whose size is not divisible by a harmonic `k` of an `expiphi(k)` factor on its mode, or a `k` that
-  is not an integer.
+- A `PeriodicGrid` whose size is not divisible by a harmonic `k` of an `expiphi(k)`, `cosphi(k)` or `sinphi(k)` factor on
+  its mode, or a `k` that is not an integer.
 - A leaf basis that does not suit its mode's type. A compact mode (`:c`) needs a `ChargeBasis` or `PeriodicGrid`, an
   extended (`:e`) or harmonic (`:h`) mode a `PhaseGrid` or `FockBasis`.
 - A node with `arithmetic = :real` whose structure does not guarantee a real Hamiltonian.
@@ -204,18 +204,18 @@ function _add_keys!(needed::IdDict, needed_joint::IdDict, root::Node, keys::Vect
     return nothing
 end
 
-# Every `PeriodicGrid` child against the harmonics `k` of every `expiphi(k)` factor `(mode, port)` on its mode, over
-# the whole term list (the spec's cosines and any extra terms alike): each `k` must be an integer and divide
-# the grid size (`check_sectors`).
+# Every `PeriodicGrid` child against the harmonics `k` of every `expiphi(k)`, `cosphi(k)` or `sinphi(k)` factor
+# `(mode, port)` on its mode, over the whole term list (the spec's cosines and any extra terms alike): each `k` must be
+# an integer and divide the grid size (`check_sectors`).
 function _check_periodic_harmonics(root::Node, factors)
     for (mode, b) in _mode_leaves(root)
         b isa PeriodicGrid || continue
         harmonics = Int[]
         for (m, p) in factors
-            m === mode && p.kind === :expiphi || continue
+            m === mode && p.kind in _PHASE_KINDS || continue
             k = p.k
             abs(k - round(k)) <= 1e-12 ||
-                throw(ArgumentError("mode :$mode: a term has the factor expiphi($k), but a PeriodicGrid needs an " *
+                throw(ArgumentError("mode :$mode: a term has the factor $(_portname(p)), but a PeriodicGrid needs an " *
                                     "integer harmonic k (the grid is 2π-periodic)"))
             push!(harmonics, round(Int, k))
         end
@@ -946,12 +946,13 @@ function port(sys::System, key::AbstractVector{Tuple{Symbol,Port}}, node::Node=s
 end
 
 """
-    port(sys, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
+    port(sys, kind::Symbol, mode::Symbol, node=root; k) -> Matrix
 
 The spec-form spelling `port(sys, :n, :phi_2)`. `kind` is one of `:n, :n2, :phi, :phi2,
-:expiphi, :exp2pin`, and `k` the exponent coefficient of the exponential ports.
+:expiphi, :cosphi, :sinphi, :exp2pin`, and `k` the coefficient in the exponent, cosine or sine,
+by default 1 for `:cosphi` and `:sinphi` and 0 otherwise.
 """
-port(sys::System, kind::Symbol, mode::Symbol, node::Node=sys.root.node; k::Real=0.0) =
+port(sys::System, kind::Symbol, mode::Symbol, node::Node=sys.root.node; k::Real=_default_k(kind)) =
     port(sys, mode, port_of_kind(kind, k), node)
 
 """

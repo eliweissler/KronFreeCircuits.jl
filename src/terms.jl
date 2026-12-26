@@ -2,8 +2,8 @@
     Port(kind, k)
 
 A named single-mode operator, one of `:n` (charge), `:n2` (charge squared), `:phi`, `:phi2`,
-`:expiphi` (`exp(i k φ)`) or `:exp2pin` (`exp(2π i k n)`).
-`k` is the exponent coefficient (zero for the polynomial ports).
+`:expiphi` (`exp(i k φ)`), `:cosphi` (`cos(k φ)`), `:sinphi` (`sin(k φ)`) or `:exp2pin` (`exp(2π i k n)`).
+`k` is the coefficient in the exponent, cosine or sine (zero for the polynomial ports).
 """
 struct Port
     kind::Symbol
@@ -15,10 +15,12 @@ Base.:(==)(a::Port, b::Port) = a.kind === b.kind && a.k == b.k
 Base.hash(p::Port, h::UInt) = hash(p.k, hash(p.kind, hash(:Port, h)))
 
 """
-    nport(), n2port(), phiport(), phi2port(), expiphi(k), exp2pin(k) -> Port
+    nport(), n2port(), phiport(), phi2port(), expiphi(k), cosphi(k=1), sinphi(k=1), exp2pin(k) -> Port
 
-The single-mode ports are the charge `n`, `n²`, the phase `φ`, `φ²`, `exp(i k φ)` and `exp(2π i k n)`.
+The single-mode ports are the charge `n`, `n²`, the phase `φ`, `φ²`, `exp(i k φ)`, `cos(k φ)`, `sin(k φ)` and `exp(2π i k n)`.
 Which ports a mode serves depends on its basis. A compact mode in a `ChargeBasis` has no `φ`, for example.
+Every basis that serves `expiphi(k)` serves `cosphi(k)` and `sinphi(k)`.
+These two are Hermitian, so each can be a drive, as `cos(φ)` and `sin(φ)` are for the flux of a SQUID.
 """
 nport() = Port(:n, 0)
 "The port `n2port()`. See [`nport`](@ref)."
@@ -29,22 +31,29 @@ phiport() = Port(:phi, 0)
 phi2port() = Port(:phi2, 0)
 "The port `expiphi(k)`. See [`nport`](@ref)."
 expiphi(k::Real) = Port(:expiphi, k)
+"The port `cosphi(k=1)`. See [`nport`](@ref)."
+cosphi(k::Real=1) = Port(:cosphi, k)
+"The port `sinphi(k=1)`. See [`nport`](@ref)."
+sinphi(k::Real=1) = Port(:sinphi, k)
 "The port `exp2pin(k)`. See [`nport`](@ref)."
 exp2pin(k::Real) = Port(:exp2pin, k)
 
 """
-    port_of_kind(kind::Symbol, k=0.0) -> Port
+    port_of_kind(kind::Symbol, k) -> Port
 
-The `Port` named by `kind` (`:n, :n2, :phi, :phi2, :expiphi, :exp2pin`).
-`k` is the exponent coefficient of the exponential ports and must be zero for the others.
+The `Port` named by `kind` (`:n, :n2, :phi, :phi2, :expiphi, :cosphi, :sinphi, :exp2pin`).
+`k` is the coefficient in the exponent, cosine or sine and must be zero for the others.
+It defaults to 1 for `:cosphi` and `:sinphi`, as in `cosphi()`, and to 0 otherwise.
 """
-function port_of_kind(kind::Symbol, k::Real=0.0)
-    kind in (:n, :n2, :phi, :phi2, :expiphi, :exp2pin) ||
-        throw(ArgumentError("unknown port kind :$kind; expected :n, :n2, :phi, :phi2, :expiphi or :exp2pin"))
-    kind in (:expiphi, :exp2pin) || iszero(k) ||
+function port_of_kind(kind::Symbol, k::Real=_default_k(kind))
+    kind in (:n, :n2, :phi, :phi2, :expiphi, :cosphi, :sinphi, :exp2pin) ||
+        throw(ArgumentError("unknown port kind :$kind; expected :n, :n2, :phi, :phi2, :expiphi, :cosphi, :sinphi or :exp2pin"))
+    kind in (:expiphi, :cosphi, :sinphi, :exp2pin) || iszero(k) ||
         throw(ArgumentError("port kind :$kind takes no exponent, got k = $k"))
     return Port(kind, k)
 end
+# The `k` of a port named by its kind alone, the default of `cosphi()` and `sinphi()`
+_default_k(kind::Symbol) = kind in (:cosphi, :sinphi) ? 1.0 : 0.0
 
 """
     Factor(mode, port)

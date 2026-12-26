@@ -52,6 +52,8 @@ end
 # The expectation value of one port at the fixed phase `φ0`.
 function _pinned(p::Port, φ0::Float64)
     p.kind === :expiphi && return cis(p.k * φ0)
+    p.kind === :cosphi && return ComplexF64(cos(p.k * φ0))
+    p.kind === :sinphi && return ComplexF64(sin(p.k * φ0))
     p.kind === :phi && return ComplexF64(φ0)
     p.kind === :phi2 && return ComplexF64(φ0^2)
     p.kind === :exp2pin && return 1.0 + 0.0im
@@ -62,7 +64,7 @@ end
     pinned_expectations(keys, displacement) -> Expectations
 
 A starting table for a child that sits at the phases `displacement`, a `mode => φ⁰` dictionary in which an absent mode has `φ⁰ = 0`.
-A key's value is the product over its factors of `exp(i k φ⁰)` for `expiphi(k)`, `φ⁰` for `phi`, `φ⁰^2` for `phi2`, `0` for `n` and `n2`, and `1` for `exp2pin`.
+A key's value is the product over its factors of `exp(i k φ⁰)` for `expiphi(k)`, `cos(k φ⁰)` and `sin(k φ⁰)` for `cosphi(k)` and `sinphi(k)`, `φ⁰` for `phi`, `φ⁰^2` for `phi2`, `0` for `n` and `n2`, and `1` for `exp2pin`.
 """
 function pinned_expectations(keys::Vector{_FactorKey}, displacement::AbstractDict{Symbol,<:Real})
     return Expectations(K => prod(_pinned(p, Float64(get(displacement, m, 0.0))) for (m, p) in K; init=1.0 + 0.0im) for K in keys)

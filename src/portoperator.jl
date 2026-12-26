@@ -8,8 +8,8 @@ The port `key = (mode, p)`, or the joint port `key = [(mode, p), ...]` of factor
 the product basis of `node` (its children's kept states, axis 1 fastest), identity on the axes the key does not touch.
 Each factor is its child's operator, the child node's stored port or the basis operator of a leaf mode.
 It is real exactly when every factor's operator is real (a real child's real-character port), else complex, and
-Hermitian (`ishermitian`) exactly when every factor is, to rounding (`n`, `φ` and their squares, but not `e^{iφ}` or
-`e^{2πin·k}`, k ≠ 0).
+Hermitian (`ishermitian`) exactly when every factor is, to rounding (`n`, `φ`, their squares, `cos(kφ)` and `sin(kφ)`, but
+not `e^{ikφ}` or `e^{2πikn}`, k ≠ 0).
 `on` places it as a solver's `on` does (`CuArray` needs `using CUDA, cuTENSOR`).
 
 A factor whose port the child node did not form throws an `ArgumentError` (list the port in that child's `ports`). So do

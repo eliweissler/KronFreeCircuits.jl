@@ -66,7 +66,7 @@ end
 Keep `core` plus every state reachable from it through matrix elements of `port` on `mode`
 with modulus above `thresh`, iterated to closure, sorted.
 In the keyword form `port` is either `(mode::Symbol, p::Port)` or `(kind::Symbol, mode::Symbol)`
-with `kind` one of `:n, :n2, :phi, :phi2, :expiphi, :exp2pin`.
+with `kind` one of `:n, :n2, :phi, :phi2, :expiphi, :cosphi, :sinphi, :exp2pin`, at the default `k` of `port`.
 """
 connected(core::AbstractVector{<:Integer}, port::Tuple{Symbol,Port}, thresh::Real) =
     Connected(unique(Int.(core)), port, Float64(thresh))

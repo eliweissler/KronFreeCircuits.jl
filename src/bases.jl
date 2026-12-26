@@ -60,6 +60,7 @@ The basis serves these ports.
 | `nport()` | the cyclic central stencil of `-i ∂_φ` (imaginary, Hermitian) |
 | `n2port()` | the cyclic central stencil of `-∂_φ²` (real, symmetric) |
 | `expiphi(k)`, integer `k` | diagonal `e^{ikφ}` |
+| `cosphi(k)`, `sinphi(k)`, integer `k` | diagonal `cos(kφ)`, `sin(kφ)` (real) |
 
 Plane waves `e^{ikφ}` with integer `k` are exact eigenvectors of both stencils, with symbols
 `σ₁(k) = Σ_j w¹_j sin(jkΔ)/Δ ≈ k` and `σ₂(k) = -Σ_j w²_j cos(jkΔ)/Δ² ≈ k²`, so the free rotor's
@@ -146,8 +147,13 @@ function fd_weights(order::Int, derivative::Int)
     throw(ArgumentError("fd_weights: derivative must be 1 or 2, got $derivative"))
 end
 
+# e^{ikφ} and its two Hermitian parts, which each basis serves for the same k
+const _PHASE_KINDS = (:expiphi, :cosphi, :sinphi)
+# The port of one of these kinds from the operator `E` of e^{ikφ}, in a basis where φ is a real matrix
+_phase_part(kind::Symbol, E::LocalOp) = kind === :cosphi ? realpart(E) : kind === :sinphi ? imagpart(E) : E
+
 function _portname(p::Port)
-    p.kind in (:expiphi, :exp2pin) && return "$(p.kind)($(p.k))"
+    p.kind in (:exp2pin, _PHASE_KINDS...) && return "$(p.kind)($(p.k))"
     return string(p.kind)
 end
 _unavailable(b::Basis, p::Port) =
@@ -165,10 +171,14 @@ function localop(b::ChargeBasis, p::Port)
         return DiagonalOp(Float64.(n))
     elseif p.kind === :n2
         return DiagonalOp(Float64.(n .^ 2))
-    elseif p.kind === :expiphi
+    elseif p.kind in _PHASE_KINDS
         abs(p.k - round(p.k)) <= 1e-12 ||
-            throw(ArgumentError("ChargeBasis: port expiphi($(p.k)) needs an integer k"))
-        return ShiftOp(d, round(Int, p.k), 1.0)          # e^{ikφ}|n⟩ = |n+k⟩
+            throw(ArgumentError("ChargeBasis: port $(_portname(p)) needs an integer k"))
+        k = round(Int, p.k)
+        p.kind === :expiphi && return ShiftOp(d, k, 1.0)     # e^{ikφ}|n⟩ = |n+k⟩
+        w = p.kind === :cosphi ? 0.5 : -0.5im                # (e^{ikφ} + e^{-ikφ})/2 or (e^{ikφ} - e^{-ikφ})/2i
+        iszero(k) && return DiagonalOp(fill(w + conj(w), d))
+        return BandedOp(d, [-k, k], [fill(w, d), fill(conj(w), d)])
     elseif p.kind === :exp2pin
         return DiagonalOp(exp.(2π * im * p.k .* n))
     end
@@ -189,8 +199,8 @@ function localop(b::PhaseGrid, p::Port)
         return DiagonalOp(φ)
     elseif p.kind === :phi2
         return DiagonalOp(φ .^ 2)
-    elseif p.kind === :expiphi
-        return DiagonalOp(exp.(im * p.k .* φ))
+    elseif p.kind in _PHASE_KINDS
+        return _phase_part(p.kind, DiagonalOp(exp.(im * p.k .* φ)))
     elseif p.kind === :exp2pin
         # e^{2πik n̂} with n̂ = -i∂_φ: ψ(φ) -> ψ(φ + 2πk), i.e. Y[i] = X[i+s] = ShiftOp(N, -s, 1)
         s = 2π * p.k / Δ
@@ -202,8 +212,8 @@ function localop(b::PhaseGrid, p::Port)
 end
 
 const _PERIODIC_UNAVAILABLE = Dict(
-    :phi => "φ is multivalued on a circle; use expiphi(k) with integer k",
-    :phi2 => "φ is multivalued on a circle; use expiphi(k) with integer k",
+    :phi => "φ is multivalued on a circle; use expiphi(k), cosphi(k) or sinphi(k) with integer k",
+    :phi2 => "φ is multivalued on a circle; use expiphi(k), cosphi(k) or sinphi(k) with integer k",
     :exp2pin => "exp2pin on a periodic grid is not implemented yet",
 )
 
@@ -227,10 +237,10 @@ function localop(b::PeriodicGrid, p::Port)
         iszero(p.k) || throw(ArgumentError("PeriodicGrid: port $(p.kind) takes k = 0, got k = $(p.k)"))
         return p.kind === :n ? _cyclic_stencil(N, h, ComplexF64.(-im .* fd_weights(b.order, 1) ./ Δ)) :   # -i ∂_φ
                                _cyclic_stencil(N, h, -fd_weights(b.order, 2) ./ Δ^2)                       # -∂_φ²
-    elseif p.kind === :expiphi
+    elseif p.kind in _PHASE_KINDS
         abs(p.k - round(p.k)) <= 1e-12 ||
-            throw(ArgumentError("PeriodicGrid: port expiphi($(p.k)) needs an integer k on a 2π-periodic grid"))
-        return DiagonalOp(exp.(im * round(Int, p.k) .* coordinates(b)))
+            throw(ArgumentError("PeriodicGrid: port $(_portname(p)) needs an integer k on a 2π-periodic grid"))
+        return _phase_part(p.kind, DiagonalOp(exp.(im * round(Int, p.k) .* coordinates(b))))
     elseif haskey(_PERIODIC_UNAVAILABLE, p.kind)
         throw(ArgumentError("PeriodicGrid: port $(_portname(p)) is not available: $(_PERIODIC_UNAVAILABLE[p.kind])"))
     end
@@ -247,7 +257,7 @@ function check_sectors(b::PeriodicGrid, harmonics::AbstractVector{<:Integer}, mo
     for ω in harmonics
         iszero(ω) && continue
         b.N % ω == 0 || throw(ArgumentError("mode :$mode: PeriodicGrid N = $(b.N) is not divisible by the harmonic " *
-                                            "ω = $ω of a cosine (an expiphi(ω) factor) on this mode; choose N a multiple of $(abs(ω))"))
+                                            "ω = $ω of a cosine (an expiphi(ω), cosphi(ω) or sinphi(ω) factor) on this mode; choose N a multiple of $(abs(ω))"))
     end
     return nothing
 end
@@ -268,8 +278,8 @@ function localop(b::FockBasis, p::Port)
         return BandedOp(N, [0, 2, -2], [φz^2 .* diag2, φz^2 .* up2, φz^2 .* dn2])
     elseif p.kind === :n2                                    # n_zpf² (2a†a + 1) - n_zpf² (a² + a†²)
         return BandedOp(N, [0, 2, -2], [nz^2 .* diag2, -nz^2 .* up2, -nz^2 .* dn2])
-    elseif p.kind === :expiphi                               # e^{ikφ̂} = D(i k φ_zpf)
-        return DenseOp(displacement(N, im * p.k * φz))
+    elseif p.kind in _PHASE_KINDS                            # e^{ikφ̂} = D(i k φ_zpf)
+        return _phase_part(p.kind, DenseOp(displacement(N, im * p.k * φz)))
     elseif p.kind === :exp2pin                               # e^{2πik n̂} = D(-2π k n_zpf)
         return DenseOp(displacement(N, -2π * p.k * nz))
     end

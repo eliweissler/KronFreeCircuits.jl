@@ -30,13 +30,14 @@ A port the basis does not serve throws the same `ArgumentError` as `localop`.
 A `GivenSystem`'s character is read exactly from its stored operator.
 """
 function character(b::ChargeBasis, p::Port)
-    p.kind in (:n, :n2, :expiphi) && (localop(b, p); return _real_char(p))
+    p.kind in (:n, :n2, :expiphi, :cosphi) && (localop(b, p); return _real_char(p))
+    p.kind === :sinphi && (localop(b, p); return _imag_char(p))
     p.kind === :exp2pin && return _paired_char(p)
     throw(_unavailable(b, p))
 end
 
 function character(b::PhaseGrid, p::Port)
-    p.kind in (:n2, :phi, :phi2) && return _real_char(p)
+    p.kind in (:n2, :phi, :phi2, :cosphi, :sinphi) && return _real_char(p)
     p.kind === :n && return _imag_char(p)
     p.kind === :exp2pin && (localop(b, p); return _real_char(p))
     p.kind === :expiphi && return _paired_char(p)
@@ -45,13 +46,13 @@ end
 
 function character(b::PeriodicGrid, p::Port)
     localop(b, p)                                           # validates the port exactly as `localop` does
-    p.kind === :n2 && return _real_char(p)
+    p.kind in (:n2, :cosphi, :sinphi) && return _real_char(p)
     p.kind === :n && return _imag_char(p)
     return _paired_char(p)                                  # :expiphi, the only other served kind
 end
 
 function character(b::FockBasis, p::Port)
-    p.kind in (:phi, :phi2, :n2, :exp2pin) && return _real_char(p)
+    p.kind in (:phi, :phi2, :n2, :exp2pin, :cosphi, :sinphi) && return _real_char(p)
     p.kind === :n && return _imag_char(p)
     p.kind === :expiphi && return _paired_char(p)
     throw(_unavailable(b, p))

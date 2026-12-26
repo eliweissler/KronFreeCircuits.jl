@@ -723,13 +723,12 @@ port(d::Derivatives, x::Symbol, key::AbstractVector{Tuple{Symbol,Port}}, node::N
     _read_port(d, _root_data(d, x), key, node)
 
 """
-    port(d::Derivatives, x, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
+    port(d::Derivatives, x, kind::Symbol, mode::Symbol, node=root; k) -> Matrix
 
-The spec-form spelling `port(d, :E_J, :n, :phi_1)` of the first derivative along `x` of a port, as
-`port(sys, kind, mode, node; k)`. `kind` is one of `:n, :n2, :phi, :phi2, :expiphi, :exp2pin`, and `k` the exponent
-coefficient of the exponential ports.
+The spec-form spelling `port(d, :E_J, :n, :phi_1)` of the first derivative along `x` of a port, with `kind` and `k` as in
+`port(sys, kind, mode, node; k)`.
 """
-port(d::Derivatives, x::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=0.0) =
+port(d::Derivatives, x::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=_default_k(kind)) =
     port(d, x, mode, port_of_kind(kind, k), node)
 
 """
@@ -764,10 +763,10 @@ port(d::Derivatives, x::Symbol, λ::Symbol, key::AbstractVector{Tuple{Symbol,Por
     _read_port(d, _root_data(d, x, λ), key, node)
 
 """
-    port(d::Derivatives, x, λ, kind::Symbol, mode::Symbol, node=root; k=0.0) -> Matrix
+    port(d::Derivatives, x, λ, kind::Symbol, mode::Symbol, node=root; k) -> Matrix
 
 The spec-form spelling `port(d, :E_J, :E_J, :n, :phi_1)` of the second derivative along `(x, λ)` of a port, as
 `port(sys, kind, mode, node; k)`.
 """
-port(d::Derivatives, x::Symbol, λ::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=0.0) =
+port(d::Derivatives, x::Symbol, λ::Symbol, kind::Symbol, mode::Symbol, node::Node=d.sys.root.node; k::Real=_default_k(kind)) =
     port(d, x, λ, mode, port_of_kind(kind, k), node)

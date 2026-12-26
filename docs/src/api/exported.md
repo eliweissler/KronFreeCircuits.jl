@@ -20,6 +20,8 @@ n2port
 phiport
 phi2port
 expiphi
+cosphi
+sinphi
 exp2pin
 Factor
 Term
