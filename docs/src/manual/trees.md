@@ -102,7 +102,8 @@ Node([:phi_1 => ChargeBasis(30)]; compute=12, keep=connected([1, 2], (:phi_1, np
 
 ## Ports
 
-A port is an operator on one mode, such as `nport()` (charge), `n2port()`, `phiport()`, `phi2port()`, `expiphi(k)` (`e^{ikφ}`) and `exp2pin(k)` (`e^{2πikn}`).
+A port is an operator on one mode, such as `nport()` (charge), `n2port()`, `phiport()`, `phi2port()`, `expiphi(k)` (`e^{ikφ}`), `cosphi(k)` (`cos(kφ)`), `sinphi(k)` (`sin(kφ)`) and `exp2pin(k)` (`e^{2πikn}`).
+As drives, `cosphi()` and `sinphi()` serve a flux pulse on a SQUID (see [A flux pulse on a SQUID](@ref)).
 A node forms, in its kept eigenbasis, the ports its parent needs to build its Hamiltonian.
 `ports=[(mode, port), ...]` asks for more.
 `port(sys, mode, p)` reads one at the root and `port(sys, mode, p, node)` at a node.

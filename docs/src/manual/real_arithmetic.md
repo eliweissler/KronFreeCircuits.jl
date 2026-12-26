@@ -17,10 +17,10 @@ A circuit that is complex by structure but real at special parameter values (a c
 
     | Basis | real | imaginary | paired |
     |---|---|---|---|
-    | `ChargeBasis` | `n`, `n2`, `expiphi(k)` | | `exp2pin(k)` with `exp2pin(-k)` |
-    | `PhaseGrid` | `n2`, `phi`, `phi2`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
-    | `PeriodicGrid` | `n2` | `n` | `expiphi(k)` with `expiphi(-k)` |
-    | `FockBasis` | `phi`, `phi2`, `n2`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
+    | `ChargeBasis` | `n`, `n2`, `expiphi(k)`, `cosphi(k)` | `sinphi(k)` | `exp2pin(k)` with `exp2pin(-k)` |
+    | `PhaseGrid` | `n2`, `phi`, `phi2`, `cosphi(k)`, `sinphi(k)`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
+    | `PeriodicGrid` | `n2`, `cosphi(k)`, `sinphi(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
+    | `FockBasis` | `phi`, `phi2`, `n2`, `cosphi(k)`, `sinphi(k)`, `exp2pin(k)` | `n` | `expiphi(k)` with `expiphi(-k)` |
     | `GivenSystem` | operator with real data | operator with purely imaginary data | none (an operator with both real and imaginary parts nonzero is general and makes its node complex) |
 
 ## Inputs
@@ -47,4 +47,4 @@ arithmetic(sys), eltype(eigenvectors(sys))
 ## Outputs
 
 Outputs keep the node's type.
-A real node returns real eigenvectors and real ports, except imaginary or paired ports (a grid or Fock `n`, a grid's `expiphi`), which are complex.
+A real node returns real eigenvectors and real ports, except imaginary or paired ports (a grid or Fock `n`, a grid's `expiphi`, a charge-basis `sinphi`), which are complex.

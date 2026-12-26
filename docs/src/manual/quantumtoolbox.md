@@ -119,6 +119,34 @@ The charge from `e_ops` in the interaction frame is off by the amount under `rot
 The converted states match the lab-frame solve to the solver's tolerance.
 Converting in the wrong order gives amplitudes off by about their own size.
 
+### A flux pulse on a SQUID
+
+A changing flux through a SQUID changes the energies in front of `cos(φ)` and `sin(φ)`.
+The ports `cosphi()` and `sinphi()` are the drives for it, and each takes its own coefficient.
+
+Here a second junction of energy `E_S` closes a loop with the junction of a transmon, and the loop holds the reduced flux `x`.
+Its energy is `−E_S cos(φ − x)`, or `−E_S cos(x) cos(φ) − E_S sin(x) sin(φ)`.
+The circuit is solved at `x0`, and the drives are the change from there.
+
+```@example squid
+using KronFreeCircuits, QuantumToolbox
+T(c, p) = Term(Coefficient(c, [:E_S, :x0]), [Factor(:phi_1, p)])
+junction = [T("-E_S*cos(x0)", cosphi()), T("-E_S*sin(x0)", sinphi())]
+leaf = Node([:phi_1 => ChargeBasis(20)]; keep=lowest(8), ports=[(:phi_1, cosphi()), (:phi_1, sinphi())])
+θ = (E_J=12.0, E_C=0.3, n_g=0.0, E_S=8.0, x0=0.5)
+sys = materialize(leaf, load_spec("transmon.json"), θ; extra_terms=junction)
+
+x(t) = θ.x0 + 0.8 * sin(π * t / 2)^2                                 # up and back in 2 ns
+drives = [(:phi_1, cosphi()) => (p, t) -> -θ.E_S * (cos(x(t)) - cos(θ.x0)),
+          (:phi_1, sinphi()) => (p, t) -> -θ.E_S * (sin(x(t)) - sin(θ.x0))]
+H, _ = drive_hamiltonian(sys, drives)
+ψ = sesolve(H, basis(8, 0), [0.0, 2.0]; reltol=1e-8, abstol=1e-10, progress_bar=Val(false)).states[end]
+1 - abs2(ψ.data[1])                                                  # population that left the ground state
+```
+
+The pulse here acts on one junction only.
+The right split of a changing flux between the junctions depends on the capacitances of the loop, and any other split needs a drive on the charge in proportion to `dx/dt`.
+
 ## Noisy evolution
 
 `drive_liouvillian(sys, drives; c_ops, jumps, dephasing)` builds the Lindblad equation
