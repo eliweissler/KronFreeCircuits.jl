@@ -60,6 +60,30 @@ end
     end
 end
 
+@testset "cosphi and sinphi on the device equal host" begin
+    rng = MersenneTwister(65)
+    # each basis on the middle axis, alone and with both ports in one operator
+    for b in (ChargeBasis(5), PhaseGrid(-4π, 4π, 41), PeriodicGrid(12), FockBasis(9; phi_zpf=0.7))
+        d = KronFreeCircuits.dimension(b); C, S = localop(b, cosphi(2)), localop(b, sinphi())
+        for ts in ([AxisTerm(0.7, [(2, C)])], [AxisTerm(0.7, [(2, S)])], [AxisTerm(0.7, [(1, DiagonalOp(randn(rng, 3))), (2, C)]), AxisTerm(-0.4, [(2, S)])])
+            X = randn(rng, ComplexF64, 6d, 4); Hh, Hd = KronFreeOperator([3, d, 2], ts), KronFreeOperator([3, d, 2], ts; on=CuArray)
+            @test Array(mul!(CUDA.zeros(ComplexF64, 6d, 4), Hd, CuArray(X))) ≈ mul!(similar(X), Hh, X)
+        end
+    end
+    # a node solved on the device with cosine and sine terms, its ports and their derivatives
+    spec = load_spec(fixture("two_transmons.json")); θ = (two_transmons_params(g=0.3)..., E_S=5.0, x=0.7)
+    terms = [Term(Coefficient("-E_S*$f(x)", [:E_S, :x]), [Factor(:phi_1, p)]) for (f, p) in (("cos", cosphi()), ("sin", sinphi()))]
+    ks = [(:phi_1, cosphi()), (:phi_2, sinphi())]
+    node(solver) = Node([:phi_1 => ChargeBasis(8), :phi_2 => ChargeBasis(8)]; solver, compute=8, keep=lowest(4), ports=ks)
+    dg, dh = (derivatives(materialize(node(s), spec, θ; extra_terms=terms); wrt=:x) for s in (LOBPCG(tol=1e-11, on=CuArray), Dense()))
+    @test KronFreeCircuits.operator(dg.sys).on === CuArray
+    @test energies(dg.sys) ≈ energies(dh.sys) atol = 1e-9
+    for k in ks
+        @test port(dg.sys, k...) ≈ port(dh.sys, k...) atol = 1e-8
+        @test port(dg, :x, k...) ≈ port(dh, :x, k...) atol = 1e-6
+    end
+end
+
 @testset "fused diagonal expectation" begin
     rng = MersenneTwister(62)
     D = CuArray(randn(rng, 5000)); X = CuArray(randn(rng, ComplexF64, 5000, 7)); theta = CUDA.zeros(Float64, 7)
