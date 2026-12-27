@@ -35,11 +35,13 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
 
     ψT = lab(forward.u[end], T)
     value, cotangent = _checked_loss(loss(copy(ψT)), ψT)
-    scale = iszero(cotangent) ? 1.0 : norm(cotangent) / norm(ψT)           # the solver sees a y as large as the states
+    # the solver sees a y as large as the states, or its error control would miss a small one
+    size_y = iszero(cotangent) && noise !== nothing ? _source_size(noise, forward.u, T) : norm(cotangent)
+    scale = iszero(size_y) ? 1.0 : size_y / norm(ψT)
     integral = GradientIntegral{R}(n, length(drives))
     G = _overlap!(integral.G, cotangent, ψT)
     dT = 2π * (dot(E .- minimum(E), real(diag(G))) + sum(fs[k](params, T) * real(dot(ports[k], G)) for k in eachindex(fs); init=0.0))
-    noise === nothing || (dT += _add_noise!(noise, ψT, 0.0))
+    noise === nothing || (dT += _noise_rate(noise, ψT))
 
     x, y = similar(ψT), similar(ψT)
     adjoint = noise === nothing ? problem.f : SciMLBase.ODEFunction{true}() do dy, y, p, t
@@ -70,7 +72,8 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
         "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept states" maxlog=10
 
-    added = noise === nothing ? 0.0 : _total(noise)
+    dR, dg = noise === nothing ? (nothing, nothing) : _rate_derivatives(noise)
+    added = noise === nothing ? 0.0 : dot(noise.rates, dR) + dot(noise.g, dg)
     added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *
         "order in them. Use drive_liouvillian" maxlog=10
 
@@ -79,9 +82,8 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times = reverse(integral.times); weights = reverse(integral.weights)
     drive_cotangents = [d[k] for d in reverse(integral.drives), k in eachindex(fs)]
-    noisy = noise === nothing ? (; jumps=nothing, dephasing=nothing) : (; jumps=noise.dR, dephasing=noise.dg)
     return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
-            drives=drive_cotangents, noisy..., top_population=reached)
+            drives=drive_cotangents, jumps=dR, dephasing=dg, top_population=reached)
 end
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
     _drives_form(drives)
@@ -126,9 +128,12 @@ end
 
 # The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible
 function _transition_speed(y, x, P², ω)
-    weight = vec(sum(abs2, y; dims=2)) .* P² .* vec(sum(abs2, x; dims=2))'
-    small = 1e-4 * sum(weight)
-    return maximum(((w, ω),) -> w > small ? ω : 0.0, zip(weight, ω))
+    ya, xb = vec(sum(abs2, y; dims=2)), vec(sum(abs2, x; dims=2))
+    small = 1e-4 * dot(ya, P², xb); speed = 0.0
+    for b in eachindex(xb), a in eachindex(ya)
+        speed = ya[a] * P²[a, b] * xb[b] > small ? max(speed, ω[a, b]) : speed
+    end
+    return speed
 end
 
 # For each parameter of `wrt`, the derivatives of the energies and of the drives' ports

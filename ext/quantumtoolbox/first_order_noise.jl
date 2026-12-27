@@ -7,17 +7,26 @@
 #     n(ψ) = Σ_ij R_ij [s_j/m − c(|D_ij|² + s_i s_j)] + Σ_l 2g_l [s_l/m − 2c s_l²].
 # The integral of n over the evolution without noise is the added average gate infidelity. The cotangent y of the states
 # then obeys dy/dt = −iH y − ∂n/∂ψ. The phases of a frame drop out of n, so it is the same in both frames.
+#
+# D has rank m, so for a narrow stack it is never formed. With z_ab = conj(ψ_a) ∘ ψ_b for the states a and b, and B = R + Rᵀ,
+#     [(B∘D) ψ]_b = Σ_a ψ_a ∘ (B z_ab),    B s = Σ_a B z_aa,    |D_ij|² = Re Σ_ab conj(z_ab,i) z_ab,j.
+# These m² real columns cost one real product and one update of rank m². A wide stack is cheaper through D itself.
 
 struct FirstOrderNoise{A}
     rates::Matrix{Float64}                # R, zero diagonal
     both::Matrix{Float64}                 # R + Rᵀ
     linear::Vector{Float64}               # Σ_i R_il + 2g_l, the factor of s_l/m
     g::Vector{Float64}
-    ψ::A                                  # work space for the states and for ψψ†
-    D::Matrix{ComplexF64}
-    dR::Matrix{Float64}                   # ∂J/∂R and ∂J/∂g so far
-    dg::Vector{Float64}
+    ψ::A                                  # work space for the states
+    Q::Array{Float64,3}                   # Q[:, a, b] + i Q[:, b, a] = √2 z_ab for a < b, and Q[:, a, a] = z_aa. Empty for a wide stack
+    BQ::Array{Float64,3}
+    D::Matrix{ComplexF64}                 # ψψ†, empty for a narrow stack
+    squares::Matrix{Float64}              # Σ w (|D|² + s sᵀ) over the points so far, only the upper triangle
+    s::Vector{Float64}                    # Σ w s and Σ w s²
+    s²::Vector{Float64}
 end
+const NARROW = 6                          # states, timed on 9 to 300 levels
+_narrow(noise::FirstOrderNoise) = isempty(noise.D)
 
 function _first_order_noise(jumps, dephasing, ψ0)
     jumps === nothing && dephasing === nothing && return nothing
@@ -25,36 +34,79 @@ function _first_order_noise(jumps, dephasing, ψ0)
     _check_dressed_table(jumps, :jumps); _check_dressed_table(dephasing, :dephasing)
     R, damp = _rate_tables(jumps, dephasing, n)
     g = dephasing === nothing ? zeros(n) : Vector{Float64}(_real_rates(dephasing, "dephasing"))
-    X = reshape(ψ0.data, n, :)
+    X = reshape(ψ0.data, n, :); m = size(X, 2); narrow = m <= NARROW
     X' * X ≈ I || throw(ArgumentError("jumps and dephasing average the error over the space of the start states, so these must be orthonormal"))
-    return FirstOrderNoise(R, R .+ R', .-diag(damp) .+ 2 .* g, g, zeros(ComplexF64, size(ψ0.data)), zeros(ComplexF64, n, n), zeros(n, n), zeros(n))
+    Q() = zeros(n, narrow ? m : 0, narrow ? m : 0); d = narrow ? 0 : n
+    return FirstOrderNoise(R, R .+ R', .-diag(damp) .+ 2 .* g, g, zeros(ComplexF64, size(ψ0.data)), Q(), Q(), zeros(ComplexF64, d, d),
+                           zeros(n, n), zeros(n), zeros(n))
 end
+_stack_factors(ψ) = (m = size(ψ, 2); (1 / m, 1 / (m * (m + 1))))         # 1/m and c
 
-# D and s for the states ψ, and the factors 1/m and c
-function _spread!(noise::FirstOrderNoise, ψ)
-    m = size(ψ, 2)
-    mul!(noise.D, ψ, ψ')
-    return real.(diag(noise.D)), 1 / m, 1 / (m * (m + 1))
+# The columns Q of FirstOrderNoise for the states ψ, so that Q Qᵀ = |D|² entry by entry
+function _pairs!(Q, ψ)
+    for b in axes(ψ, 2), a in 1:b
+        xa, xb = view(ψ, :, a), view(ψ, :, b)
+        a == b && (Q[:, a, a] .= abs2.(xa); continue)
+        Q[:, a, b] .= sqrt(2) .* real.(conj.(xa) .* xb); Q[:, b, a] .= sqrt(2) .* imag.(conj.(xa) .* xb)
+    end
+    return Q
 end
+_diagonal_sum(Q) = sum(a -> view(Q, :, a, a), axes(Q, 2))
+_columns(Q) = reshape(Q, size(Q, 1), :)
 
 # dy .-= scale ∂n/∂ψ
 function _subtract_noise!(dy, noise::FirstOrderNoise, ψ, scale)
-    s, a, c = _spread!(noise, ψ)
-    ν = a .* noise.linear .- c .* (noise.both * s) .- 8c .* noise.g .* s
-    noise.D .*= noise.both
-    mul!(dy, noise.D, ψ, 2c * scale, true)
+    a, c = _stack_factors(ψ)
+    if _narrow(noise)
+        Q, BQ = _pairs!(noise.Q, ψ), noise.BQ
+        mul!(_columns(BQ), noise.both, _columns(Q))
+        s, Bs = _diagonal_sum(Q), _diagonal_sum(BQ)
+        for b in axes(ψ, 2), a in 1:b
+            ya, yb, xa, xb, re, im = view(dy, :, a), view(dy, :, b), view(ψ, :, a), view(ψ, :, b), view(BQ, :, a, b), view(BQ, :, b, a)
+            a == b && (yb .+= (2c * scale) .* re .* xb; continue)
+            yb .+= (sqrt(2) * c * scale) .* complex.(re, im) .* xa
+            ya .+= (sqrt(2) * c * scale) .* complex.(re, .-im) .* xb       # z_ba = conj(z_ab)
+        end
+    else
+        D = mul!(noise.D, ψ, ψ'); s = real.(diag(D)); Bs = noise.both * s
+        D .*= noise.both
+        mul!(dy, D, ψ, 2c * scale, true)
+    end
+    ν = a .* noise.linear .- c .* Bs .- 8c .* noise.g .* s
     dy .-= (2 * scale) .* ν .* ψ
     return dy
 end
 
-# n(ψ), and w times its derivatives along the rates added to the sums
-function _add_noise!(noise::FirstOrderNoise, ψ, w)
-    s, a, c = _spread!(noise, ψ)
-    along = a .* s' .- c .* (abs2.(noise.D) .+ s .* s')
-    along[diagind(along)] .= 0
-    alongg = 2 .* (a .* s .- 2c .* s .^ 2)
-    noise.dR .+= w .* along; noise.dg .+= w .* alongg
-    return dot(noise.rates, along) + dot(noise.g, alongg)
+# n(ψ)
+function _noise_rate(noise::FirstOrderNoise, ψ)
+    a, c = _stack_factors(ψ); D = ψ * ψ'; s = real.(diag(D))
+    return dot(noise.rates, a .* s' .- c .* (abs2.(D) .+ s .* s')) + dot(noise.g, 2 .* (a .* s .- 2c .* s .^ 2))
 end
-_total(noise::FirstOrderNoise) = dot(noise.rates, noise.dR) + dot(noise.g, noise.dg)
+
+# The states ψ with weight w, added to the sums that the derivatives along the rates need
+function _add_noise!(noise::FirstOrderNoise, ψ, w)
+    if _narrow(noise)
+        Q = _pairs!(noise.Q, ψ); s = _diagonal_sum(Q)
+        BLAS.syrk!('U', 'N', w, _columns(Q), 1.0, noise.squares)
+    else
+        D = mul!(noise.D, ψ, ψ'); s = real.(diag(D))
+        noise.squares .+= w .* abs2.(D)
+    end
+    BLAS.syr!('U', w, s, noise.squares)
+    noise.s .+= w .* s; noise.s² .+= w .* s .^ 2
+    return nothing
+end
+
+# ∂J/∂R and ∂J/∂g from the sums. J is linear in the rates, so its noise part is their product with the rates
+function _rate_derivatives(noise::FirstOrderNoise)
+    a, c = _stack_factors(noise.ψ)
+    dR = a .* noise.s' .- c .* Symmetric(noise.squares, :U)
+    dR[diagind(dR)] .= 0
+    return dR, 2 .* (a .* noise.s .- 2c .* noise.s²)
+end
+
+# A size for y when the loss gives none, T times the largest source over the states at the steps of the forward solve. One time
+# would not do, since the source is zero for a state that has no loss
+_source_size(noise::FirstOrderNoise, states, T) = T * maximum(ψ -> norm(_subtract_noise!(zero(ψ), noise, ψ, 1.0)), states)
+
 const FIRST_ORDER = 0.1                    # the second order is about the square
