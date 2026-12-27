@@ -377,7 +377,8 @@ ForwardDiff.gradient(q -> sum(r.drives[:, 1] .* pulse.(Ref(q), r.times)), p)
 ```
 
 The times in `r.times` are chosen for the frequencies that the pulse contains.
-A pulse with many tones can have some at zero amplitude, and the derivative along such an amplitude can be wrong without a warning.
+A pulse with many tones can have some that are weak or absent, and the derivative along the amplitude of such a tone can be wrong without a warning.
+At the default tolerance the error can reach a tenth of the largest derivative.
 Pass `tstops` with a time every quarter period of the fastest tone, for instance `tstops=0:0.025:Tp` for tones up to 10 GHz.
 
 Solving the circuit again at slightly different values of `E_J1`, with the pulse unchanged, confirms its derivative.
