@@ -46,6 +46,9 @@ Features whose interface may still change are on [Experimental](experimental.md)
   Check the saved states of any other solve with [`top_population`](@ref) (see [Enough kept states for a flux pulse](@ref)).
 - **No error.** `evolution_gradient` holds the coefficients of the drives fixed.
   Where a coefficient contains a circuit parameter, its part of the derivative is added by hand.
+  The same goes for the rates in `jumps` and `dephasing`.
+- **No error.** The rates of `evolution_gradient` count to first order, which is good for a gate close to its target.
+  It warns when they add more than 0.1 to the loss, but it cannot tell how far the gate is from its target.
 - **No error.** The gradient of [`evolution_gradient`](@ref) converges later than the fidelity when a node drops states, so compare gradients at two numbers of kept states.
 - The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 - Only the root and its direct children can be evolved.
@@ -56,7 +59,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
   - a driven Hamiltonian as an observable
   - rate tables from one basis in the other
   - `kernels=:fast` in the dressed basis
-  - `evolution_gradient` in the bare basis, with noise or on a GPU
+  - `evolution_gradient` in the bare basis, with noise beyond the first order or on a GPU
 - `sesolve_map` has not been tested on a GPU.
 
 ## Eigensolvers

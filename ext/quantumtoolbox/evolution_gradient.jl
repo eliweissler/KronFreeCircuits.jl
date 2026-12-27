@@ -9,10 +9,12 @@
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
 # panels in which the matrix elements that matter turn by at most PANEL_PHASE, with two Gauss points in each.
+#
+# Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
 
 function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
                             node::Node=sys.root.node; wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6,
-                            abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[])
+                            abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
     _check_node(sys, node)
     _check_drives(drives)
     E = energies(sys, node); n = length(E)
@@ -22,6 +24,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
     ports = Matrix{R}[P for P in ports]
     _check_start(ψ0, n, T)
+    noise = _first_order_noise(jumps, dephasing, ψ0)
     dcircuit = _circuit_derivatives(sys, wrt, portkeys, node)
 
     H, frame = drive_hamiltonian(sys, Pair[k => f for (k, f) in zip(portkeys, fs)], node; frame=:interaction)
@@ -36,11 +39,17 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     integral = GradientIntegral{R}(n, length(drives))
     G = _overlap!(integral.G, cotangent, ψT)
     dT = 2π * (dot(E .- minimum(E), real(diag(G))) + sum(fs[k](params, T) * real(dot(ports[k], G)) for k in eachindex(fs); init=0.0))
+    noise === nothing || (dT += _add_noise!(noise, ψT, 0.0))
 
-    # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
-    backward = SciMLBase.init(SciMLBase.remake(problem; u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
-                              save_everystep=false, dense=false, calck=true)
     x, y = similar(ψT), similar(ψT)
+    adjoint = noise === nothing ? problem.f : SciMLBase.ODEFunction{true}() do dy, y, p, t
+        problem.f(dy, y, p, t); forward(noise.ψ, t)                         # not x, a lazy interpolation calls this too
+        _subtract_noise!(dy, noise, noise.ψ, 1 / scale)
+        return nothing
+    end
+    # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
+    backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
+                              save_everystep=false, dense=false, calck=true)
     top = _top_states(E); reached = _top_population(ψT, top)
     squares = [abs2.(P) for P in ports]
     ω = abs.(frame.ω .- frame.ω')
@@ -51,6 +60,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
             reached = max(reached, _top_population(x, top))
+            noise === nothing || _add_noise!(noise, x, w)
             x .*= phase; y .*= scale .* phase
             _add_point!(integral, x, y, t, w, ports, [f(params, t) for f in fs])
         end
@@ -60,12 +70,18 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
         "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept states" maxlog=10
 
+    added = noise === nothing ? 0.0 : _total(noise)
+    added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *
+        "order in them. Use drive_liouvillian" maxlog=10
+
     dE, dP = integral.energies, integral.ports
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times = reverse(integral.times); weights = reverse(integral.weights)
     drive_cotangents = [d[k] for d in reverse(integral.drives), k in eachindex(fs)]
-    return (; value, parameters, T=dT, energies=dE, ports=dP, times, weights, drives=drive_cotangents, top_population=reached)
+    noisy = noise === nothing ? (; jumps=nothing, dephasing=nothing) : (; jumps=noise.dR, dephasing=noise.dg)
+    return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
+            drives=drive_cotangents, noisy..., top_population=reached)
 end
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
     _drives_form(drives)

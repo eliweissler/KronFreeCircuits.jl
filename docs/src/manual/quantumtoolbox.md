@@ -348,7 +348,8 @@ The second state has lost about 5% in 1 ns to the decay of transmon 2.
 ## Gradients of a gate
 
 [`evolution_gradient`](@ref) differentiates a loss of the final states with respect to the circuit parameters and the pulse.
-It solves once forward and once backward in time, whatever the number of parameters, and works in the dressed basis without noise.
+It solves once forward and once backward in time, whatever the number of parameters, and works in the dressed basis.
+Noise can be added to first order in its rates.
 
 This pulse swaps the two lowest states of transmon 1.
 The loss is the average probability of missing the other state, and it returns its derivative along the amplitudes next to its value.
@@ -399,6 +400,29 @@ r.parameters.E_L + sum(r.drives[:, 1] .* δ.(r.times))                # the driv
 
 The loss sees amplitudes on the dressed states, and these states move with the circuit.
 A start state or a target that is fixed in the product basis adds a dependence that the gradient leaves out.
+
+### Noise to first order
+
+The tables `jumps` and `dephasing` of [`drive_liouvillian`](@ref) add the infidelity that the noise causes, averaged over the space of the start states.
+It is the time spent in each state times the rates of that state, so no density has to be evolved.
+The loss should be the average gate infidelity too, so that the two parts add up.
+
+```@example qt
+using LinearAlgebra
+
+function infidelity(ψ)                                               # leakage counts, a phase on each state does not
+    M = swapped' * ψ; d = diag(M); s = sum(abs, d)
+    return 1 - (sum(abs2, M) + s^2) / 6, -swapped * (M + s * Diagonal(sign.(d))) ./ 3
+end
+R = [i < j ? 1e-4 : 0.0 for i in 1:36, j in 1:36]                    # decay into every lower state, in 1/ns
+r = evolution_gradient(infidelity, sys, [(:phi_1, nport()) => pulse], qt_ket(sys, qubit), Tp; params=p, jumps=R)
+(value=r.value, noise=r.noise)
+```
+
+The derivatives in `r` include the noise, and `r.jumps` holds the derivative along each rate.
+The first order is good when the rates add little and the gate is close to its target.
+Check the final pulse with [`drive_liouvillian`](@ref) and [`evolve_states`](@ref), which keep all orders.
+The rates are held fixed in the derivatives along the circuit parameters.
 
 ## Running on a GPU
 

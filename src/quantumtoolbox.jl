@@ -461,11 +461,12 @@ function top_population end
 
 """
     evolution_gradient(loss, sys, drives, ψ0, T, node=root; wrt=(), params, reltol=1e-6, abstol=reltol/10,
-                       alg=DP5(), tstops=Float64[])
-        -> (; value, parameters, T, energies, ports, times, weights, drives, top_population)
+                       alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+        -> (; value, noise, parameters, T, energies, ports, times, weights, drives, jumps, dephasing, top_population)
 
-The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise. One solve forward and
-one backward in time give the derivatives along every circuit and every pulse parameter at once (the adjoint method).
+The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise or with noise to first
+order in its rates. One solve forward and one backward in time give the derivatives along every circuit and every pulse
+parameter at once (the adjoint method).
 
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
   return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the
@@ -483,7 +484,8 @@ loss(ψ) = (s = dot(V, ψ); (1 - abs2(s) / m^2, -2s / m^2 .* V))
 ```
 
 The result is a named tuple.
-- `value` is `J`.
+- `value` is `J`, with the noise in it.
+- `noise` is the part of `value` that the rates add, zero without rates.
 - `parameters` has the total derivative along each circuit parameter named in `wrt`, for instance `wrt=(:E_J, :E_C)`.
   They come from [`derivatives`](@ref), so `node` must form the port of every drive (its `ports` keyword). Every
   `f(p, t)` is held fixed. Where a coefficient contains the parameter itself, as in `E_L δ(t)` for a flux pulse, add the
@@ -497,13 +499,32 @@ The result is a named tuple.
   in the order of `drives`. `parameters` is their contraction with the circuit's derivatives. When any of the ports is
   complex, all of `ports` are complex, in the convention `∂J/∂Re P + i ∂J/∂Im P` of the loss, and a change `dP` changes
   `J` by `real(dot(r.ports[k], dP))`.
+- `jumps` and `dephasing` are the derivatives of `J` along each rate, and `nothing` without rates.
 - `top_population` is the largest population that any start state has in the highest quarter of the kept states during
   the evolution. Above 1e-4 there is a warning, since `node` may keep too few states (see [`top_population`](@ref)).
 
 Keywords
 - `params` goes to the coefficients as `p`.
 - `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation.
+- `reltol` and `abstol` are for both solves. The default can be too loose for a good gate under a long pulse. On a 25 ns
+  gate with a 7 GHz drive it missed the infidelity by 6e-5.
 - `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks.
+- `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
+  the average gate infidelity that the noise causes to `J`, to first order in the rates.
+
+With rates, the noise acts on the states of the evolution without noise. This takes the time of a closed system, since
+no density is evolved. The infidelity is averaged over all states in the space of the start states, so these must be
+orthonormal. For one ket it is the infidelity of that state. The result is good when the rates add little and the gate
+without noise is close to its target, and there is a warning when they add more than 0.1. Check the final pulse with
+`drive_liouvillian` and [`evolve_states`](@ref). `loss` should be the average gate infidelity as well, so that the two
+parts add up. For `m` start states, a target `V` with one column per start, and leakage counted as an error, it is
+
+```julia
+loss(ψ) = (M = V' * ψ; s = tr(M); (1 - (sum(abs2, M) + abs2(s)) / (m * (m + 1)), -2 / (m * (m + 1)) .* V * (M + s * I)))
+```
+
+The rates are held fixed in `parameters`, `energies` and `ports`. Where they depend on the circuit, as `|P_ij|²` does,
+add the sum of `r.jumps` times the derivative of the rates, and the same for `r.dephasing`.
 
 The start state and the loss count as fixed amplitudes on the dressed states, which move with the circuit. A state or a
 target fixed in the product basis adds a dependence on the circuit that the gradient leaves out. A loss that depends on
@@ -514,7 +535,7 @@ the sign of a dressed state is not smooth in the circuit parameters.
     gradient a lot, so repeat the calculation with more kept states and compare the gradients themselves. In a
     three-qubit gate, 32 of 125 states gave `J` to 1e-6 and the gradient only to 2%.
 
-There is no `basis` keyword. The bare basis, noise and the GPU are not supported.
+There is no `basis` keyword. The bare basis, noise beyond the first order and the GPU are not supported.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.

@@ -958,6 +958,7 @@ _liouville_dims(n::Int) = QuantumToolbox.Dimensions(_liouville_space(n), _liouvi
 include("quantumtoolbox/evolve_states.jl")
 include("quantumtoolbox/logical_channel.jl")
 include("quantumtoolbox/top_population.jl")
+include("quantumtoolbox/first_order_noise.jl")
 include("quantumtoolbox/evolution_gradient.jl")
 
 end # module
