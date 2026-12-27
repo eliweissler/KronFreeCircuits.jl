@@ -4,6 +4,8 @@
 fn_jumps(n, r=1.0) = [i == j ? 7.0 : r * (1 + sin(3i + 5j)) for i in 1:n, j in 1:n]        # the diagonal is ignored
 fn_dephasing(n, r=1.0) = [r * (1 + cos(2l)) for l in 1:n]
 fn_quiet(ψ) = (0.0, zero(ψ))                                                              # leaves the noise alone
+fn_slopes(r, fs=(eg_f1, eg_f2), p=EG_P) =                                  # along each pulse parameter
+    [eg_fd(h -> sum(r.drives .* [f(p .+ h .* (eachindex(p) .== k), t) for t in r.times, f in fs]), 1e-4) for k in eachindex(p)]
 
 # 1 − the average over the space of the starts of ⟨ψ_c(T)| ρ_c(T) |ψ_c(T)⟩, with ψ_c without and ρ_c with the noise
 function fn_infidelity(sys, ψ0, R, g)
@@ -41,7 +43,7 @@ end
         pulse(p) = sum(r.drives .* [f(p, t) for t in r.times, f in (eg_f1, eg_f2)])
         for k in eachindex(EG_P)
             e = (1:5) .== k
-            @test eg_fd(h -> pulse(EG_P .+ h .* e), 1e-4) ≈ eg_fd(h -> run(; loss, p=EG_P .+ h .* e).value, 1e-4) atol = 1e-5
+            @test eg_fd(h -> pulse(EG_P .+ h .* e), 1e-4) ≈ eg_fd(h -> run(; loss, p=EG_P .+ h .* e).value, 1e-4) atol = 1e-8
         end
         # one rate at a time. The value is linear in the rates
         @test r.jumps[1, 2] ≈ (run(; loss, R=R .+ 1e-3 .* ((1:keep) .== 1) .* ((1:keep) .== 2)').value - r.value) / 1e-3 rtol = 1e-5
@@ -60,9 +62,8 @@ end
 # Vern7 evaluates the right-hand side again when it interpolates
 @testset "first-order noise with a solver that interpolates lazily" begin
     sys = eg_solve(eg_root(6)); ψ0 = qt_ket(sys, EG_LABELS[1:2])
-    slope(alg) = (r = evolution_gradient(fn_quiet, sys, eg_drives(), ψ0, EG_T; jumps=fn_jumps(6, 2e-3), alg, EG_TIGHT...);
-                  sum(r.drives[:, 1] .* [eg_f1([1.0; EG_P[2:5]], t) for t in r.times]))
-    @test slope(QuantumToolbox.Vern7()) ≈ slope(QuantumToolbox.DP5()) rtol = 1e-4
+    slopes(alg) = fn_slopes(evolution_gradient(fn_quiet, sys, eg_drives(), ψ0, EG_T; jumps=fn_jumps(6, 2e-3), alg, EG_TIGHT...))
+    @test slopes(QuantumToolbox.Vern7()) ≈ slopes(QuantumToolbox.DP5()) rtol = 1e-7
     @test ψ0.data == qt_ket(sys, EG_LABELS[1:2]).data                     # the caller's states are left alone
 end
 
@@ -84,7 +85,6 @@ end
 # ---- the noise term itself, and its accuracy
 
 const FN_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
-fn_slopes(r) = [eg_fd(h -> sum(r.drives .* [f(EG_P .+ h .* ((1:5) .== k), t) for t in r.times, f in (eg_f1, eg_f2)]), 1e-4) for k in 1:5]
 fn_off(a, b) = norm(a - b) / norm(b)
 
 # n(ψ) of first_order_noise.jl written out, as its factor of each R_ij and of each g_l
@@ -149,17 +149,53 @@ end
     @test r.dephasing ≈ EG_T .* dg rtol = 1e-10
 end
 
-@testset "the error of the noise follows the tolerance" begin
-    sys = eg_solve(eg_root(6)); ψ0 = qt_ket(sys, EG_LABELS[1:2]); R = fn_jumps(6, 2e-3); g = fn_dephasing(6, 1e-3)
-    run(; kw...) = evolution_gradient(eg_loss, sys, eg_drives(), ψ0, EG_T; jumps=R, dephasing=g, kw...)
-    exact = run(; reltol=1e-11); slopes = fn_slopes(exact)
-    for alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7()), reltol in (1e-4, 1e-6, 1e-8, 1e-10)
+# The solver and the points of the quadrature both have to follow the tolerance. The reference has a step every 0.002 ns, so
+# that its quadrature is right with any number of points.
+const FN_SOLVERS = (QuantumToolbox.DP5(), QuantumToolbox.Vern7(), parentmodule(typeof(QuantumToolbox.Vern7())).Vern9())
+fn_exact(run, T) = run(; reltol=1e-12, abstol=1e-14, tstops=0.002:0.002:T-0.001)
+fn_errors(a, b) = Dict(k => fn_off(getfield(a, k), getfield(b, k)) for k in (:noise, :energies, :ports, :jumps, :dephasing))
+
+@testset "every error follows the tolerance ($(nameof(typeof(alg))))" for alg in FN_SOLVERS
+    sys = eg_solve(eg_root(6)); ψ0 = qt_ket(sys, EG_LABELS[1:2]); R = fn_jumps(6, 2e-3); R[diagind(R)] .= 0; g = fn_dephasing(6, 1e-3)
+    p = copy(EG_P); p[2] = energies(sys)[dressed_index(sys, (2, 1))] - energies(sys)[dressed_index(sys, (1, 1))]     # resonant, 94 periods
+    run(; kw...) = evolution_gradient(eg_loss, sys, eg_drives(p), ψ0, EG_T; jumps=R, dephasing=g, kw...)
+    slopes(r) = fn_slopes(r, (eg_f1, eg_f2), p)
+    exact = fn_exact(run, EG_T); right = slopes(exact)
+    for reltol in (1e-6, 1e-8, 1e-10)
         r = run(; alg, reltol)
-        @test abs(r.noise - exact.noise) < 100reltol * exact.noise
-        @test fn_off(r.jumps, exact.jumps) < 100reltol
-        @test fn_off(r.dephasing, exact.dephasing) < 100reltol
-        reltol == 1e-10 && @test fn_off(fn_slopes(r), slopes) < 1e-5
+        for (k, off) in fn_errors(r, exact)
+            @test (k, off) < (k, 100reltol)
+        end
+        @test maximum(abs.(slopes(r) ./ right .- 1)) < 100reltol
+        @test issorted(r.times)
+        @test sum(r.weights) ≈ EG_T rtol = 1e-12
+        @test dot(R, r.jumps) + dot(g, r.dephasing) ≈ r.noise rtol = 1e-12
     end
+end
+
+# Two levels 0.03 GHz apart. The phase of the panels hardly turns, so the points alone have to resolve what a step does.
+const FN_TWO = materialize(Node([:phi_1 => PhaseGrid(-6π, 6π, 301)]; solver=Dense(), keep=lowest(2), ports=[EG_PHASE]), EG_FLUXONIUM,
+                           (E_C=1.0, E_J=8.0, E_L=0.5, varphi_ext=1.0π))
+fn_two_loss(ψ) = (abs2(ψ[1]) + 0.3 * real(ψ[1] * conj(ψ[2])), [2ψ[1] + 0.3ψ[2], 0.3ψ[1]])
+fn_two(f, p; kw...) = evolution_gradient(fn_two_loss, FN_TWO, [EG_PHASE => (_, t) -> f(p, t)], Qobj(ComplexF64[1, 0]; dims=2), 20.0;
+                                         jumps=[0 3e-4; 1e-4 0], dephasing=[0, 2e-4], kw...)
+
+@testset "a slow drive between two close levels, with a solver that takes long steps" begin
+    f(p, t) = p[1] + p[2] * t / 20; p = [0.05, 0.02]; run(; kw...) = fn_two(f, p; kw...)
+    exact = fn_exact(run, 20.0); r = run(; alg=FN_SOLVERS[3])
+    @test maximum(values(fn_errors(r, exact))) < 1e-6
+    @test fn_slopes(r, (f,), p) ≈ fn_slopes(exact, (f,), p) rtol = 1e-6
+end
+
+# A weak tone at 9 GHz, far above the transition, and one at 13 GHz that is off. A step resolves the first and not the second.
+@testset "the derivatives along a weak tone far off resonance" begin
+    f(p, t) = p[1] * sin(π * t / 20)^2 + p[2] * cos(2π * p[3] * t + p[4]) + p[5] * cos(2π * 13.0 * t); p = [0.05, 0.02, 9.0, 0.4, 0.0]
+    run(; kw...) = fn_two(f, p; kw...); slopes(r) = fn_slopes(r, (f,), p)
+    right = slopes(fn_exact(run, 20.0)); off(r) = abs.(slopes(r) ./ right .- 1)
+    @test maximum(off(run(; alg=FN_SOLVERS[2], reltol=1e-8))[1:4]) < 1e-5
+    quarters = 1/52:1/52:19.99                                             # as the docstring says. This slope is 3e-6 of the largest
+    @test off(run(; alg=FN_SOLVERS[2], reltol=1e-7, tstops=quarters))[5] < 1e-4
+    @test off(run(; tstops=quarters))[5] < 1e-2
 end
 
 # A slow drive and levels that lie close, so the solver takes long steps

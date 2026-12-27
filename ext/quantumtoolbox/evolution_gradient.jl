@@ -8,7 +8,8 @@
 # every port is real only the real part of G matters, and only that is formed.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
-# panels in which the matrix elements that matter turn by at most PANEL_PHASE, with two Gauss points in each.
+# panels in which the matrix elements that matter turn by at most PANEL_PHASE. Within a step the states also move as fast as
+# the solver can follow, so the number of Gauss points in each panel goes with the order of the solver.
 #
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
 
@@ -53,12 +54,12 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
     top = _top_states(E); reached = _top_population(ψT, top)
-    squares = [abs2.(P) for P in ports]
+    squares = [abs2.(P) for P in ports]; rule = _gauss_rule(_points_per_panel(alg))
     ω = abs.(frame.ω .- frame.ω')
     for step in backward
         speed = maximum(P² -> _transition_speed(step.u, forward(step.t), P², ω), squares; init=0.0)
         panels = max(1, ceil(Int, speed * (step.tprev - step.t) / PANEL_PHASE))
-        for (t, w) in _gauss_points(step.t, step.tprev, panels)
+        for (t, w) in _gauss_points(step.t, step.tprev, panels, rule)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
             reached = max(reached, _top_population(x, top))
@@ -120,10 +121,29 @@ end
 
 const PANEL_PHASE = 1.0                                                    # rad
 
-# The Gauss points of the interval from a to b cut into equal panels, latest first, and their weights
-function _gauss_points(a, b, panels)
+# Gauss points per panel. A solver of order p takes steps h ∝ reltol^(1/(p+1)), and with q points the error of an integral
+# goes as h^2q, so this q makes it fall at least as fast as reltol. A solver that does not state its order gets 5 points, and
+# so does one that says 1, as the solvers of variable order do.
+function _points_per_panel(alg)
+    p = try
+        SciMLBase.alg_order(alg)
+    catch e
+        e isa ErrorException || rethrow()                                  # what SciMLBase throws without an order
+        1
+    end
+    return p > 1 ? cld(p + 1, 2) : 5
+end
+
+# The q Gauss points on (-1/2, 1/2) and their weights
+function _gauss_rule(q)
+    s, V = eigen(SymTridiagonal(zeros(q), [k / sqrt(4k^2 - 1) for k in 1:q-1]))
+    return collect(zip(s ./ 2, V[1, :] .^ 2))
+end
+
+# The points of a Gauss rule in the interval from a to b cut into equal panels, latest first, and their weights
+function _gauss_points(a, b, panels, rule)
     h = (b - a) / panels
-    return ((b - h * (j - 1 / 2 + s / sqrt(12)), h / 2) for j in 1:panels for s in (-1, 1))
+    return ((b - h * (j - 1 / 2 + s), h * w) for j in 1:panels for (s, w) in rule)
 end
 
 # The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible

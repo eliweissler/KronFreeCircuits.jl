@@ -161,6 +161,24 @@ end
     @test p.parameters.g == r.parameters.g && p.drives == r.drives
 end
 
+# Solvers whose order is not known. The solvers of variable order say 1.
+const EG_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
+struct EGNoOrder <: EG_X.SciMLBase.AbstractODEAlgorithm end
+struct EGVariableOrder <: EG_X.SciMLBase.AbstractODEAlgorithm end
+EG_X.SciMLBase.alg_order(::EGVariableOrder) = 1
+
+@testset "the points of a panel follow the order of the solver" begin
+    V = parentmodule(typeof(QuantumToolbox.Vern7()))
+    @test EG_X._points_per_panel.((QuantumToolbox.DP5(), V.Vern6(), V.Vern7(), V.Vern8(), V.Vern9())) == (3, 4, 4, 5, 5)
+    @test EG_X._points_per_panel(EGNoOrder()) == EG_X._points_per_panel(EGVariableOrder()) == 5
+    @test_throws MethodError EG_X._points_per_panel("not a solver")        # only a missing order is passed over
+    for q in 2:5
+        points = collect(EG_X._gauss_points(0.5, 2.0, 3, EG_X._gauss_rule(q)))
+        @test length(points) == 3q && issorted(first.(points); rev=true)
+        @test sum(w * t^(2q - 1) for (t, w) in points) ≈ (2.0^2q - 0.5^2q) / 2q rtol = 1e-13
+    end
+end
+
 @testset "evolution_gradient refuses requests that would go wrong" begin
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); d = eg_drives()
     grad(loss=eg_loss, sys=sys, d=d, ψ0=ψ0, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; kw...)

@@ -508,7 +508,9 @@ Keywords
 - `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation.
 - `reltol` and `abstol` are for both solves. The default can be too loose for a good gate under a long pulse. On a 25 ns
   gate with a 7 GHz drive it missed the infidelity by 6e-5.
-- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks.
+- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. The steps, and with them
+  `times`, are chosen for the frequencies in the pulse. The derivative along a tone that the pulse does not contain, such as
+  one with zero amplitude, can be wrong without a warning. Give a time every quarter period of the fastest such tone.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 
