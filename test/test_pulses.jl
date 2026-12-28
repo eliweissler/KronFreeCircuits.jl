@@ -56,7 +56,8 @@ end
     n = length(w.coefficients); ts = range(0, T; length=8 * 2 * 15 + 1)             # the highest sine is k = 15 = 2T * 1.25, so m = 30
     A = reduce(hcat, [KronFreeCircuits.TimeEvolution._with_parameters(w, (), 1.0 .* (1:n .== i)).(ts) for i in 1:n])
     @test w.coefficients ≈ A \ f.(ts) rtol = 1e-10
-    @test w.misfit ≈ norm(A * w.coefficients - f.(ts)) / norm(f.(ts)) rtol = 1e-10
+    onthegrid = norm(A * w.coefficients - f.(ts)) / norm(f.(ts))
+    @test w.misfit >= onthegrid * (1 - 1e-10) && isapprox(w.misfit, onthegrid; rtol=0.05)
     @test w.band == band && w(nothing, 2.2) == w(2.2) && w(-0.1) == 0
 end
 
@@ -83,7 +84,7 @@ end
     p = TonePulse(T; frequencies=[-2.0, 1.0], cosine=[amplitudes; 0.1]); w = WaveformPulse(p, T; band=(0, 4))
     @test p isa Function && w isa Function                                # QuantumToolbox takes no other coefficient
     @test p.shape.sigma == T / 4                                          # the default is filled in
-    @test KronFreeCircuits.TimeEvolution._top_frequency(p) == 2 && KronFreeCircuits.TimeEvolution._top_frequency(w) == 4
+    @test KronFreeCircuits.TimeEvolution._top_frequency(p) == 2 + 4 / T && KronFreeCircuits.TimeEvolution._top_frequency(w) == 4
     @test (@inferred p(3.0)) isa Float64 && (@inferred p(11)) === 0.0 && (@inferred w(3.0)) isa Float64 && (@inferred w(-1)) === 0.0
     cosine = [0.3, 0.1]; q = TonePulse(T; frequencies=[-2.0, 1.0], cosine); cosine[1] = 9
     @test q(3.0) == p(3.0)                                                # the pulse keeps its own numbers
@@ -101,4 +102,49 @@ end
         @test KronFreeCircuits.TimeEvolution._pull(p, free, ts, d) ≈
               [(J(x + 1e-5e) - J(x - 1e-5e)) / 2e-5 for e in ([1, 0], [0, 1])] rtol = 1e-6
     end
+end
+
+@testset "the misfit sees content that folds into the band" begin
+    T = 25.0; folds(f, band) = @test_logs (:warn, r"band") WaveformPulse(f, T; band)
+    difference(w, f) = (ts = range(0, T; length=100_003); norm(w.(ts) - f.(ts)) / norm(f.(ts)))
+    single = TonePulse(T; frequencies=[7.0], cosine=[0.3])                # the fit grid of this band has 7.04 points per ns
+    full = WaveformPulse(TonePulse(T; frequencies=[0.1, 7.0], cosine=[0.3, 0.2]), T; band=(0, 10))
+    for f in (single, full)
+        w = folds(f, (0, 0.22))
+        @test w.misfit ≈ difference(w, f) rtol = 0.2
+    end
+    for n in (1, 2, 8, 13, 25, 50, 100, 1000)                             # multiples of that rate, also those that a fixed offset misses
+        @test folds(t -> sinpi(t / T) * cospi(2 * (7.04n + 0.1) * t), (0, 0.22)).misfit > 0.3
+    end
+    @test_throws "finite" WaveformPulse(t -> 7.04t ≈ round(7.04t) ? 0.0 : NaN, T; band=(0, 0.22))
+end
+
+@testset "a ramp of zero length" begin
+    T = 10.0; ts = collect(range(0, T; length=11)); flat = TonePulse(T; frequencies=[0.3], cosine=[0.5], sine=[0.2], envelope=:flat)
+    @test_throws "ramp above zero" KronFreeCircuits.TimeEvolution._parameters(flat, (:cosine, :ramp))
+    @test_throws "ramp above zero" KronFreeCircuits.TimeEvolution._pull(flat, (:cosine, :ramp), ts, ones(11))
+    @test KronFreeCircuits.TimeEvolution._pull(flat, (:cosine, :sine), ts, ones(11)) ≈ [sum(cospi.(0.6 .* ts)), sum(sinpi.(0.6 .* ts))]
+    @test all(isfinite, KronFreeCircuits.TimeEvolution._pull(flat, (:cosine, :sine, :frequencies), ts, ones(11)))
+    @test all(t -> isfinite(ForwardDiff.derivative(flat, t)), (0.0, 5.0, T))
+end
+
+@testset "a pulse as data" begin
+    T = 25.0; tone = TonePulse(T; frequencies=[0.5, 7.0], cosine=[0.3, 0.2]); w = WaveformPulse(tone, T; band=(0, 10))
+    @test_throws Exception w.coefficients .*= 2                           # the spline would not follow
+    @test_throws Exception w.coefficients[1] = 2.0
+    x = copy(w.coefficients); x .*= 2
+    @test x isa Vector{Float64} && x ≈ 2 .* w.coefficients && length(w.coefficients) == 500
+    @test isnan(KronFreeCircuits.TimeEvolution._with_parameters(w, (), x).misfit)
+    for f in (tone, w)
+        @test_throws "longer than T" WaveformPulse(f, T - 1; band=(0, 10))
+    end
+    for name in (:cosine, :sine, :frequencies)
+        @test_throws "names" TonePulse(T; frequencies=[1.0], cosine=[1.0], envelope=(t, T, s) -> 1.0, shape=(; name => 1.0))
+    end
+    @test KronFreeCircuits.TimeEvolution._top_frequency(WaveformPulse(t -> 0.0, 95.6; band=(14.9, 15.0))) ≈ 15    # 15 is k/2T up to rounding
+    ramped = TonePulse(T; frequencies=[1.0], cosine=[1.0], envelope=:flat, shape=(ramp=2.0,))
+    own = TonePulse(T; frequencies=[1.0], cosine=[1.0], envelope=(t, T, s) -> 1.0)
+    @test KronFreeCircuits.TimeEvolution._top_frequency.((ramped, own, TonePulse(T; frequencies=[1.0], cosine=[1.0], envelope=:flat))) == (1.5, 1.0, 1.0)
+    @test repr(tone) == repr("text/plain", tone) == "TonePulse(25.0 ns, 2 tones, envelope :gaussian)"
+    @test repr(w) == repr("text/plain", w) == "WaveformPulse(25.0 ns, 500 coefficients, band [(0.0, 10.0)])"
 end

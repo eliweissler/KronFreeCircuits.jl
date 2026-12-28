@@ -61,6 +61,8 @@ function _full_shape(envelope, shape, T)
     shape isa NamedTuple || throw(ArgumentError("shape must be a NamedTuple such as (sigma=5.0,) with the comma, got $(repr(shape))"))
     for (name, x) in pairs(shape)
         x isa Real && isfinite(x) || throw(ArgumentError("shape must hold finite real numbers, got $name = $(repr(x))"))
+        name in (:cosine, :sine, :frequencies) && throw(ArgumentError(
+            "shape holds $name, but cosine, sine and frequencies are names of the tones. Use another name"))
     end
     envelope isa Symbol || return shape
     default = envelope === :gaussian ? (; sigma=T / 4) : envelope === :flat ? (; ramp=zero(T)) : throw(ArgumentError(
@@ -85,7 +87,7 @@ function _gaussian(t, T, σ)
 end
 function _flat(t, T, ramp)
     s = min(t, T - t)                               # the time to the nearer end
-    return s < ramp ? sinpi(s / 2ramp)^2 : one(s / ramp)
+    return iszero(ramp) || s >= ramp ? one(s) : sinpi(s / 2ramp)^2
 end
 
 function (f::TonePulse{R})(t) where {R}
@@ -98,6 +100,16 @@ function (f::TonePulse{R})(t) where {R}
     return _envelope(f.envelope, t, f.T, f.shape) * total
 end
 (f::TonePulse)(p, t) = f(t)
+
+Base.show(io::IO, f::TonePulse) = print(io, "TonePulse(", f.T, " ns, ", length(f.frequencies), " tones, envelope ", repr(f.envelope), ")")
+
+# The coefficients of a waveform. Without `setindex!` a write throws, since `spline` would not follow it.
+struct _ReadOnly <: AbstractVector{Float64}
+    data::Vector{Float64}
+end
+Base.size(x::_ReadOnly) = size(x.data)
+Base.getindex(x::_ReadOnly, i::Int) = x.data[i]
+Base.IndexStyle(::Type{_ReadOnly}) = IndexLinear()
 
 """
     WaveformPulse(f, T; band)
@@ -113,7 +125,11 @@ the band, and their amplitudes `pulse.coefficients` are the parameters of the pu
 `pulse.misfit` is the root-mean-square difference from `f`, relative to that of `f` itself. Above 1 % there is a warning.
 What gets lost is content of `f` outside the band and a value at the ends that is not zero.
 
-Call it as `pulse(t)`, or pass `port => pulse` as a drive.
+The band is not perfectly strict. A cubic spline is only close to a sine, so each sine has weak images above the band.
+For `(0, 10)` the 10 GHz sine has 1.2 % of its amplitude at 30 GHz, and lower ones have less.
+
+Call it as `pulse(t)`, or pass `port => pulse` as a drive. The coefficients are read-only. Make another waveform with the
+constructor. A waveform that comes from an optimizer was not fitted, so its `misfit` is `NaN`.
 
 ```julia
 rough = TonePulse(25.0; frequencies=[0.5, 7.0], cosine=[0.3, 0.2])
@@ -121,12 +137,12 @@ full = WaveformPulse(rough, 25.0; band=(0, 10))                       # 500 coef
 narrow = WaveformPulse(rough, 25.0; band=[(0.2, 0.8), (6.5, 7.5)])    # 82 coefficients
 ```
 
-A band that contains none of the frequencies `k/2T` throws an `ArgumentError`.
+A band that contains none of the frequencies `k/2T`, or a pulse `f` that is longer than `T`, throws an `ArgumentError`.
 """
 struct WaveformPulse <: Function
     T::Float64
     band::Vector{Tuple{Float64,Float64}}
-    coefficients::Vector{Float64}
+    coefficients::_ReadOnly
     misfit::Float64
     sines::Vector{Int}                               # internal, the k of each coefficient
     spline::Vector{Float64}                          # internal, the spline coefficients c_j for j = -1 … m+1
@@ -137,24 +153,40 @@ function WaveformPulse(f, T::Real; band)
     pairs = band isa Tuple{Real,Real} ? [band] : band
     pairs isa AbstractVector && !isempty(pairs) && all(b -> b isa Tuple{Real,Real} && 0 <= b[1] <= b[2] < Inf, pairs) ||
         throw(ArgumentError("band must be (low, high) in GHz with 0 ≤ low ≤ high, or a vector of such pairs, got $band"))
-    ks = [k for k in 1:ceil(Int, 2T * maximum(last, pairs)) if any(b -> b[1] <= k / 2T <= b[2], pairs)]
+    f isa Union{TonePulse,WaveformPulse} && f.T > T && throw(ArgumentError(
+        "f is a pulse of $(f.T) ns, longer than T = $T ns, and would be cut. Give a T of at least its length"))
+    inside(ν) = any(b -> b[1] * (1 - 1e-12) <= ν <= b[2] * (1 + 1e-12), pairs)      # an edge of the band is not lost to rounding
+    ks = [k for k in 1:ceil(Int, 2T * maximum(last, pairs)) if inside(k / 2T)]
     isempty(ks) && throw(ArgumentError("band = $band contains no multiple of 1/2T = $(1 / 2T) GHz, so there is no sine " *
                                        "to build the waveform from. Widen the band or make T longer"))
     m = max(8, 2 * last(ks))                         # the number of spline pieces
     ts = range(0, T; length=8m + 1)
-    values = Float64[f(t) for t in ts]
-    all(isfinite, values) || throw(ArgumentError("f must be finite on [0, T], got $(values[findfirst(!isfinite, values)]) " *
-                                                 "at t = $(ts[findfirst(!isfinite, values)])"))
+    values = _samples(f, ts)
     # The splines of two different sines are orthogonal on this grid, so least squares is a projection on each of them.
     S = _sines(ks, m)
     x = S' * _to_spline(ts, values, T, m) ./ [sum(t -> abs2(_spline(c, t, T)), ts) for c in eachcol(S)]
     spline = S * x
-    total = norm(values)
-    misfit = total == 0 ? 0.0 : norm(_spline(spline, t, T) - v for (t, v) in zip(ts, values)) / total
+    # Content near a multiple of the grid's own rate looks like content in the band there. Points between those of the
+    # grid tell the two apart. They follow the golden ratio, since a fixed offset would have blind spots of its own.
+    between = [(n + mod(n * (√5 - 1) / 2, 1)) * step(ts) for n in 0:8m-1]
+    misfit = max(_misfit(spline, ts, values, T), _misfit(spline, between, _samples(f, between), T))
     misfit > 0.01 && @warn "WaveformPulse: the waveform differs from the function by $(round(100misfit; sigdigits=2)) %. " *
                            "Content outside the band $band is lost, and so is a value at 0 or T that is not zero. Widen " *
                            "the band, or let the function go to zero at both ends"
-    return WaveformPulse(T, pairs, x, misfit, ks, spline)
+    return WaveformPulse(T, pairs, _ReadOnly(x), misfit, ks, spline)
+end
+
+function _samples(f, ts)
+    values = Float64[f(t) for t in ts]
+    bad = findfirst(!isfinite, values)
+    bad === nothing || throw(ArgumentError("f must be finite on [0, T], got $(values[bad]) at t = $(ts[bad])"))
+    return values
+end
+
+# the relative root-mean-square difference of the spline from the values of the function
+function _misfit(spline, ts, values, T)
+    total = norm(values)
+    return total == 0 ? 0.0 : norm(_spline(spline, t, T) - v for (t, v) in zip(ts, values)) / total
 end
 
 # the map from the amplitudes of the sines to the spline coefficients, c_j = Σ_k x_k sin(π k j/m)
@@ -193,6 +225,9 @@ function (f::WaveformPulse)(t)
 end
 (f::WaveformPulse)(p, t) = f(t)
 
+Base.show(io::IO, f::WaveformPulse) = print(io, "WaveformPulse(", f.T, " ns, ", length(f.coefficients), " coefficients, band ", f.band, ")")
+Base.show(io::IO, ::MIME"text/plain", f::Union{TonePulse,WaveformPulse}) = show(io, f)      # not the text of a function
+
 # ---- the parameters of a pulse as one vector
 
 _named(f::TonePulse, name) =
@@ -202,7 +237,11 @@ _named(f::TonePulse, name) =
                         join((:cosine, :sine, :frequencies, keys(f.shape)...), ", ")))
 
 # the free parameters in the order of the names
-_parameters(f::TonePulse, free) = Float64[x for name in free for x in _named(f, name)]
+function _parameters(f::TonePulse, free)
+    f.envelope === :flat && :ramp in free && iszero(f.shape.ramp) && throw(ArgumentError(
+        "free holds :ramp, but a ramp of zero has no derivative. Start from a ramp above zero, such as shape=(ramp=1.0,)"))
+    return Float64[x for name in free for x in _named(f, name)]
+end
 _parameters(f::WaveformPulse, free) = copy(f.coefficients)
 
 # the same pulse with other values of the free parameters
@@ -224,13 +263,16 @@ end
 function _with_parameters(f::WaveformPulse, free, x)
     _check_count(x, length(f.sines))
     # It was not fitted to a function, so it has no misfit.
-    return WaveformPulse(f.T, f.band, collect(x), NaN, f.sines, _sines(f.sines, length(f.spline) - 3) * x)
+    return WaveformPulse(f.T, f.band, _ReadOnly(collect(x)), NaN, f.sines, _sines(f.sines, length(f.spline) - 3) * x)
 end
 _check_count(x, n) = length(x) == n || throw(DimensionMismatch("the pulse has $n free parameters, got $(length(x)) values"))
 
 # Σ_n d[n] ∂f(ts[n])/∂x along each free parameter x. The method for a TonePulse is in the ForwardDiff extension.
 _pull(f::WaveformPulse, free, ts, d) = _sines(f.sines, length(f.spline) - 3)' * _to_spline(ts, d, f.T, length(f.spline) - 3)
 
-# the highest frequency in GHz, for grids that must resolve the pulse
-_top_frequency(f::TonePulse) = Float64(maximum(abs, f.frequencies; init=0.0))
+# The highest frequency in GHz, for grids that must resolve the pulse. The envelope of a TonePulse widens its tones by
+# about 1/sigma or 1/ramp. The width of an envelope of the user is not known and adds nothing.
+_top_frequency(f::TonePulse) = Float64(maximum(abs, f.frequencies; init=0.0) + _width(f.envelope, f.shape))
+_width(envelope, shape) = 0.0
+_width(name::Symbol, shape) = name === :gaussian ? 1 / shape.sigma : iszero(shape.ramp) ? 0.0 : 1 / shape.ramp
 _top_frequency(f::WaveformPulse) = last(f.sines) / 2f.T
