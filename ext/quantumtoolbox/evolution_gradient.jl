@@ -16,6 +16,7 @@
 function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
                             node::Node=sys.root.node; shortest_feature=nothing, wrt=(), params=QuantumToolbox.NullParameters(),
                             reltol=1e-6, abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+    loss isa TimeEvolution.GateLoss && throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
     _check_node(sys, node)
     _check_drives(drives)
     E = energies(sys, node); n = length(E)
