@@ -429,8 +429,10 @@ ForwardDiff.gradient(q -> sum(r.drives[:, 1] .* pulse.(Ref(q), r.times)), p)
 
 The times in `r.times` are dense enough for every transition that the states use.
 So the derivative along the amplitude of a tone at such a transition is right even when that tone is weak or absent in the pulse.
-A tone that is absent and faster than all of these transitions is not resolved, and its derivative can be wrong by a tenth of the largest one without a warning.
-Pass half a period of the fastest such tone as `shortest_feature`, for instance `shortest_feature=0.05` for tones up to 10 GHz.
+A tone that is faster than all of these transitions needs denser times.
+A `TonePulse` or a `WaveformPulse` gets them by itself, and so does [`optimize_pulse`](@ref).
+With a function of your own like the one here, the derivative along a fast tone that is absent from it can be wrong by as much as the largest derivative, without a warning.
+Pass half a period of the fastest such tone as `shortest_feature` then, for instance `shortest_feature=0.05` for tones up to 10 GHz.
 
 Solving the circuit again at slightly different values of `E_J1`, with the pulse unchanged, confirms its derivative.
 

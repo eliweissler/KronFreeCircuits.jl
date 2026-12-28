@@ -21,11 +21,11 @@ function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs
 
     u .*= cis.(H.Ω .* T)                                                   # back into the frame of the solve
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=copy(u), tspan=(T, 0.0)), alg; save_everystep=false, dense=false, calck=true)
-    factors = [_factors(P, on) for P in ports]; q = _points_per_panel(alg); rule = _gauss_rule(q)
+    factors = [_factors(P, on) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
     times, weights, along = Float64[], Float64[], Vector{Float64}[]
     for step in backward
         size_u = abs.(step.u); size_x, size_y = view(size_u, :, 1:m), view(size_u, :, m+1:2m)
-        speed = maximum(P -> _panel_speed(_product_speeds(P, size_y, size_x, children, minimum(reltol)), q), factors; init=0.0)
+        speed = maximum(_panel_speed(_product_speeds(P, size_y, size_x, children, minimum(reltol)), q, tone) for (P, tone) in zip(factors, tones); init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             step(u, t); u .*= cis.(-H.Ω .* t)                              # both states at t, in the lab frame
             push!(times, t); push!(weights, w); push!(along, [w * scale * slope(P) for P in ports])

@@ -100,6 +100,18 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     end
 end
 
+# A state that sits still under pulses that are off. The derivative along the drive is then constant, and only the pulses hold fast
+# tones. The circuit is that of test_evolution_gradient.jl. A waveform is a cubic spline, so its error is the largest, about 1e-5.
+@testset "the gradient resolves the highest tone of a pulse ($basis, $name)" for basis in (:dressed, :bare), (name, drive) in (
+        ("tones", TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0])), ("waveform", WaveformPulse(t -> 0.0, 3.0; band=(0, 60))),
+        ("map", (TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0]), (x, θ) -> θ.E_J1 * x)))
+    sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
+    moving, parts = OP_X._moving([EG_COS[1] => drive], 0.4, (:cosine, :sine), (;), false)
+    gradient(; kw...) = OP_X._evaluate(OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false, true,
+        (; basis, reltol=1e-8, abstol=1e-9, alg=QuantumToolbox.Vern7(), kw...)), zeros(length(moving[1].parameters))).gradient
+    @test gradient() ≈ gradient(; shortest_feature=1 / 480) rtol = 1e-4
+end
+
 @testset "optimize_pulse simulates each point once, on a child of the root and with rates" begin
     for solver in (nothing, SimulatedAnnealing())                        # the second goes back to a point that it left
         seen = Any[]; counted = ψ -> (push!(seen, copy(ψ)); eg_loss(ψ))

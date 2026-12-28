@@ -507,10 +507,12 @@ The result is a named tuple.
   any tool differentiates `p -> sum(r.drives[j, k] * f[k](p, t) for (j, t) in enumerate(r.times), k in eachindex(f))`.
 - `times` follow the steps of the solver and the transitions of the circuit. They are dense enough for every transition
   that the states use above `reltol` of the largest one. So the derivative along a tone at such a transition is right
-  also when that tone is weak or absent in the pulse. In tests its error stayed below 1e-4 of its own size. Two cases
-  stay open. A transition that the states use below `reltol` is not seen, so tighten `reltol` for it. A tone that is
-  faster than every transition in use and absent from the pulse is not resolved. Its derivative can then be wrong by a
-  tenth of the largest derivative, without a warning. Give half a period of the fastest such tone as `shortest_feature`.
+  also when that tone is weak or absent in the pulse. In tests its error stayed below 1e-4 of its own size. A
+  transition that the states use below `reltol` is not seen, so tighten `reltol` for it. A tone that is faster than every
+  transition in use needs denser times. A [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) given as the drive tells its
+  highest frequency and gets them. For a function of yours, also one that calls a pulse, that frequency is not known. The
+  derivative along a tone that is absent from it can then be wrong by as much as the largest derivative, without a
+  warning. Give half a period of the fastest such tone as `shortest_feature`.
 - `energies` and `ports` are the derivatives of `J` along each kept energy of `node` and each entry of the drives' ports,
   in the order of `drives`. `parameters` is their contraction with the circuit's derivatives. When any of the ports is
   complex, all of `ports` are complex, in the convention `∂J/∂Re P + i ∂J/∂Im P` of the loss, and a change `dP` changes

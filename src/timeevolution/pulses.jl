@@ -276,3 +276,4 @@ _top_frequency(f::TonePulse) = Float64(maximum(abs, f.frequencies; init=0.0) + _
 _width(envelope, shape) = 0.0
 _width(name::Symbol, shape) = name === :gaussian ? 1 / shape.sigma : iszero(shape.ramp) ? 0.0 : 1 / shape.ramp
 _top_frequency(f::WaveformPulse) = last(f.sines) / 2f.T
+_top_frequency(f) = 0.0                                                    # not known for other functions

@@ -9,8 +9,8 @@ using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
 using KronFreeCircuits: System, Node
 using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, evolution_gradient, _loss_value, _numbered,
-                                      _parameters, _with_parameters, _pull, _top_frequency
-import KronFreeCircuits.TimeEvolution: optimize_pulse
+                                      _parameters, _with_parameters, _pull
+import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency
 
 const OptimizationBase = OptimizationOptimJL.OptimizationBase
 const SciMLBase = OptimizationOptimJL.SciMLBase
@@ -206,13 +206,22 @@ struct PulseProblem{L,S<:Tuple,K<:NamedTuple}
     kwargs::K                              # of evolution_gradient
 end
 
+# A drive with a map. evolution_gradient asks each drive for the highest frequency of its pulse, to resolve the derivatives along it.
+struct MappedPulse{F,G,Θ}
+    pulse::F
+    map::G
+    θ::Θ
+end
+(d::MappedPulse)(p, t) = d.map(d.pulse(p, t), d.θ)
+_top_frequency(d::MappedPulse) = _top_frequency(d.pulse)
+
 # The drives as port => f(p, t), with other pulses in place of those of the start
 function _drives_at(problem, pulses)
     θ = problem.sys.θ
     return map(eachindex(problem.ports)) do k
         i = findfirst(m -> k in m.drives, problem.moving); fixed, g = problem.parts[k]
         f = i === nothing ? fixed : pulses[i]
-        problem.ports[k] => (g === nothing ? f : (p, t) -> g(f(p, t), θ))
+        problem.ports[k] => (g === nothing ? f : MappedPulse(f, g, θ))
     end
 end
 

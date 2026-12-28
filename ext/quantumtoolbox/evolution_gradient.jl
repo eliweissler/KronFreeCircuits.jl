@@ -51,11 +51,11 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
     top = _top_states(E); reached = _top_population(ψT, top)
-    squares = [abs2.(P) for P in ports]; q = _points_per_panel(alg); rule = _gauss_rule(q)
+    squares = [abs2.(P) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
     ω = abs.(frame.ω .- frame.ω'); M² = zeros(n, n)
     for step in backward
         mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
-        speed = maximum(P² -> _panel_speed(_term_speeds(M², P², ω, minimum(reltol)), q), squares; init=0.0)
+        speed = maximum(_panel_speed(_term_speeds(M², P², ω, minimum(reltol)), q, tone) for (P², tone) in zip(squares, tones); init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
@@ -240,8 +240,13 @@ end
 _panels(speed, h) = max(1, ceil(Int, speed * h / PANEL_PHASE))
 
 # The frequency that sets the panels. Where a term turns by θ in a panel of q points its error is c_q θ^2q, and c_q falls fast
-# with q. So the weaker terms may turn by q − 1 rad, which leaves an error of about 1e-5 of their own size.
-_panel_speed((large, all), q) = max(large, all * PANEL_PHASE / max(q - 1, 1))
+# with q. So the weaker terms may turn by q − 1 rad, which leaves an error of about 1e-5 of their own size. The derivative along
+# a parameter of a pulse has the derivative of the pulse as a factor, which turns as fast as its highest `tone`. The product of
+# both with a large term turns at the sum of the two and gets q − 1 rad too, or the large term would leak into that derivative.
+_panel_speed((large, all), q, tone) = max(large, max(all, large + tone) * PANEL_PHASE / max(q - 1, 1))
+
+# The highest frequency in rad/ns in each drive, as far as the drive tells it
+_tones(drives) = [2π * TimeEvolution._top_frequency(f) for (_, f) in drives]
 
 # The highest frequency |ω_ab|, in rad/ns, among the large terms conj(y_a) P_ab x_b of ⟨y|P|x⟩, and among all terms above `reltol`.
 # M² holds the squares of M_ab = Σ |y_a| |x_b|, summed over the columns of a stack. Only y and x of the same column meet in
