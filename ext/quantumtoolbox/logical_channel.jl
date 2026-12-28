@@ -25,13 +25,19 @@ end
 
 # The dressed states of `labels`, as columns in the basis of the solve.
 function _logical_states(sys, node, frame, labels, N)
-    isempty(labels) && throw(ArgumentError("there are no labels"))
     frame.basis === nothing && throw(ArgumentError("the frame has no basis. Pass the one that came with the object"))
     n = frame.basis === :dressed ? N : length(energies(sys, node))
-    idx = [_label_index(sys, node, l, :dressed, n) for l in labels]
-    allunique(idx) || throw(ArgumentError("two of the labels $labels stand for the same dressed state"))
+    idx = _logical_indices(sys, node, labels, n)
     frame.basis === :dressed && return Matrix{ComplexF64}(I, N, N)[:, idx]
     V = eigenvectors(sys, node)
     size(V, 1) == N || throw(DimensionMismatch("the operator acts on $N states and the node has $(size(V, 1)) product states"))
     return Matrix{ComplexF64}(V[:, idx])
+end
+
+# The numbers of the dressed states of `labels` among the lowest n
+function _logical_indices(sys, node, labels, n)
+    isempty(labels) && throw(ArgumentError("there are no labels"))
+    idx = [_label_index(sys, node, l, :dressed, n) for l in labels]
+    allunique(idx) || throw(ArgumentError("two of the labels $labels stand for the same dressed state"))
+    return idx
 end

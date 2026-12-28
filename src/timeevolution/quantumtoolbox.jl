@@ -468,11 +468,15 @@ function top_population end
 """
     evolution_gradient(loss, sys, drives, ψ0, T, node=root; shortest_feature=nothing, wrt=(), params, reltol=1e-6,
                        abstol=reltol/10, alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+    evolution_gradient(gate_loss(target, labels), sys, drives, T, node=root; kwargs...)
         -> (; value, noise, parameters, T, energies, ports, times, weights, drives, jumps, dephasing, top_population)
 
 The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise or with noise to first
 order in its rates. One solve forward and one backward in time give the derivatives along every circuit and every pulse
 parameter at once (the adjoint method).
+
+For the average infidelity of a gate use the second form. [`gate_loss`](@ref) supplies the loss and the start states, and
+the keywords and the result are the same. The first form takes a loss of your own.
 
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
   return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the

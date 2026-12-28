@@ -90,6 +90,18 @@ end
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
     _drives_form(drives)
 
+# A gate loss sees the block of the final states on its labels, and the evolution starts from the same dressed states.
+function evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...)
+    _check_node(sys, node)
+    idx = _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
+    function on_states(ψ)
+        J, B = TimeEvolution._gate_cotangent(loss, ψ[idx, :])
+        y = zero(ψ); y[idx, :] = B
+        return J, y
+    end
+    return evolution_gradient(on_states, sys, drives, qt_ket(sys, loss.labels, node), T, node; kwargs...)
+end
+
 # The integrals over the points visited so far, and the overlap matrix G of the last one
 struct GradientIntegral{R}
     G::Matrix{R}
