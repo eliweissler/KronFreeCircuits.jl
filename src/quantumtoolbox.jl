@@ -306,7 +306,8 @@ overlaps another throws an `ArgumentError`, and `copy(H)` gives a task its own, 
     In the interaction frame `e_ops` see `ψ_I`, so only populations of the frame's own basis come out right. Solve
     with `frame = :lab`, or save the states (`saveat = tlist` with `e_ops`) and call `expect` on
     `to_lab.(Ref(frame), sol.states, sol.times_states)`. `mesolve(H, ρ0, tlist, c_ops)` with an interaction-frame
-    `H` does not rotate the collapse operators, so give them to [`drive_liouvillian`](@ref). See
+    `H` does not rotate the collapse operators, so give them to [`drive_liouvillian`](@ref). `sesolve` can step over a
+    pulse that follows an idle time, so pass it [`skipped_pulse_check`](@ref) as a callback. See
     [Limitations and pitfalls](@ref).
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -384,6 +385,7 @@ own, as `mesolve_map` does per trajectory.
     two-time correlation functions return wrong numbers with these objects. Collapse operators given to `mesolve`
     instead of here are not rotated into the interaction frame, and `mesolve(L, ρ0, tlist, c_ops)` adds them on top of
     the dissipators already in `L`. Per-child tables are local noise, a different model from the dressed tables.
+    `mesolve` can step over a pulse that follows an idle time, so pass it [`skipped_pulse_check`](@ref) as a callback.
     [Limitations and pitfalls](@ref) gives each of these with its way out.
 
 Defined by the QuantumToolbox extension, so $_QT_HINT.
@@ -391,8 +393,8 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function drive_liouvillian end
 
 """
-    evolve_states(L, states, T; threads, stack, reltol=1e-8, abstol=1e-10, kwargs...) -> Vector{Qobj}
-    evolve_states(H, states, T; threads, stack, reltol=1e-8, abstol=1e-10, kwargs...) -> Vector{Qobj}
+    evolve_states(L, states, T; shortest_feature=nothing, threads, stack, reltol=1e-8, abstol=1e-10, kwargs...) -> Vector{Qobj}
+    evolve_states(H, states, T; shortest_feature=nothing, threads, stack, reltol=1e-8, abstol=1e-10, kwargs...) -> Vector{Qobj}
 
 Evolve many initial states under the same drive from time 0 to `T` (in ns), and return the state at `T` of each, in the
 same order.
@@ -404,6 +406,10 @@ the results stay there.
 
 The noise is part of `L`, so every form that `drive_liouvillian` takes works here, in either basis. These are
 `jumps`, `dephasing` and `c_ops`. A `liouvillian(H, c_ops)` of QuantumToolbox itself, from a lab-frame dressed `H`, works too.
+
+`shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
+parts that are short compared with `T`. Without it a pulse that the solver steps over throws an error, unless the pulse
+is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).
 
 There are two ways to divide the work.
 - `stack = false` gives every state a solve of its own and runs `threads` of them at a time, each thread with its own
@@ -460,8 +466,8 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function top_population end
 
 """
-    evolution_gradient(loss, sys, drives, ψ0, T, node=root; wrt=(), params, reltol=1e-6, abstol=reltol/10,
-                       alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+    evolution_gradient(loss, sys, drives, ψ0, T, node=root; shortest_feature=nothing, wrt=(), params, reltol=1e-6,
+                       abstol=reltol/10, alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
         -> (; value, noise, parameters, T, energies, ports, times, weights, drives, jumps, dephasing, top_population)
 
 The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise or with noise to first
@@ -504,6 +510,9 @@ The result is a named tuple.
   the evolution. Above 1e-4 there is a warning, since `node` may keep too few states (see [`top_population`](@ref)).
 
 Keywords
+- `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
+  parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
+  is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).
 - `params` goes to the coefficients as `p`.
 - `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation.
 - `reltol` and `abstol` are for both solves. The default can be too loose for a good gate under a long pulse. On a 25 ns
@@ -512,8 +521,8 @@ Keywords
   28% off at `reltol=1e-7`, 4.5% at 1e-8 and 1% at 1e-9. Tighten both for the last stretch of an optimization.
 - `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. The steps, and with them
   `times`, are chosen for the frequencies in the pulse. The derivative along a tone that is weak or absent in the pulse can
-  be wrong without a warning. At the default tolerance the error can reach a tenth of the largest derivative. Give a time
-  every quarter period of the fastest such tone.
+  be wrong without a warning. At the default tolerance the error can reach a tenth of the largest derivative. Give half
+  a period of the fastest such tone as `shortest_feature`, or a time every quarter period here.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 
@@ -546,3 +555,38 @@ $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
 """
 function evolution_gradient end
+
+"""
+    skipped_pulse_check(H; shortest_feature=nothing) -> callback
+    skipped_pulse_check(L; shortest_feature=nothing) -> callback
+
+A callback for `sesolve` and `mesolve` that throws an error when the solver may have stepped over a pulse. `H` or `L` is
+the object to solve, from [`drive_hamiltonian`](@ref), [`drive_liouvillian`](@ref) or QuantumToolbox's `liouvillian`.
+[`evolve_states`](@ref), [`logical_channel`](@ref) and [`evolution_gradient`](@ref) use it on their own.
+
+```julia
+H, frame = drive_hamiltonian(sys, drives; frame=:interaction)
+sol = sesolve(H, ψ0, tlist; callback=skipped_pulse_check(H; shortest_feature=0.5))
+```
+
+While a drive is zero the state may not move at all, and the steps then grow so long that the solver misses the next
+pulse. No tolerance prevents this. After each step the check compares every drive with the smooth curve that the solver
+can follow. It throws when the difference could turn the state by more than 1e-3 rad, or `100 reltol` rad if that is
+more. The error names the drive and the time.
+
+`shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. With it no step is longer than a
+third of that length, so the solve does not miss the pulse in the first place. The other cure is `tstops` at both edges
+of every pulse. The start alone is not enough.
+
+These cases stay silent
+- a pulse shorter than about `T / 10000` without `shortest_feature`, where `T` is the length of the solve
+- a pulse much shorter than a given `shortest_feature`
+- a solve of your own without this callback.
+
+To use it next to a callback of your own, pass `CallbackSet(skipped_pulse_check(H), yours)`. One callback serves several
+solves at the same time, as long as the coefficients of the drives do not change data of their own. An object whose
+drives cannot be read throws an `ArgumentError`.
+
+Defined by the QuantumToolbox extension, so $_QT_HINT.
+"""
+function skipped_pulse_check end

@@ -1,21 +1,23 @@
 # Many initial states under one operator, in one solve or on several threads (docstring in src/quantumtoolbox.jl).
 
-function evolve_states(L::AbstractQuantumObject, states::AbstractVector{<:QuantumObject}, T::Real; threads=nothing,
-                       stack::Bool=threads === nothing && _on_device(L), reltol=1e-8, abstol=1e-10,
-                       progress_bar=Val(false), kwargs...)
+function evolve_states(L::AbstractQuantumObject, states::AbstractVector{<:QuantumObject}, T::Real; shortest_feature=nothing,
+                       threads=nothing, stack::Bool=threads === nothing && _on_device(L), reltol=1e-8, abstol=1e-10,
+                       progress_bar=Val(false), callback=nothing, kwargs...)
     threads === nothing || threads isa Integer && threads >= 1 ||
         throw(ArgumentError("threads must be a positive integer, got $(repr(threads))"))
     stack && something(threads, 1) > 1 &&
         throw(ArgumentError("a stack is one solve, so threads = $threads needs stack = false"))
     states = _start_states(L, states)
     solver = issuper(L) ? mesolve : sesolve
-    final(A, X) = solver(A, X, [0.0, T]; reltol, abstol, progress_bar, kwargs...).states[end]
-    stack && length(states) > 1 && return _unstacked(final(L, _stacked(L, states)), states)
+    check = skipped_pulse_check(L; shortest_feature)
+    final((A, check), X) = solver(A, X, [0.0, T]; reltol, abstol, progress_bar, kwargs...,
+                                  callback=SciMLBase.CallbackSet(check, callback)).states[end]
+    stack && length(states) > 1 && return _unstacked(final((L, check), _stacked(L, states)), states)
     ntasks = min(something(threads, Threads.nthreads()), length(states))
-    ntasks == 1 && return [final(L, ψ) for ψ in states]
+    ntasks == 1 && return [final((L, check), ψ) for ψ in states]
     results = Vector{Any}(undef, length(states))
     next = Threads.Atomic{Int}(1)
-    copies = [deepcopy(L) for _ in 1:ntasks]                                    # all made before any task runs
+    copies = [deepcopy((L, check)) for _ in 1:ntasks]                           # all made before any task runs
     Threads.@sync for A in copies
         Threads.@spawn while (k = Threads.atomic_add!(next, 1)) <= length(states)
             results[k] = final(A, states[k])

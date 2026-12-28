@@ -76,8 +76,8 @@ _check_block(G, d) = size(G) == (d, d) || throw(DimensionMismatch(
     "the target acts on $d states, but the gate gives a matrix of size $(size(G)). Pass the block on the target's states"))
 
 """
-    logical_channel(sys, L, frame, labels, T, node=root; threads, stack, kwargs...) -> channel
-    logical_channel(sys, H, frame, labels, T, node=root; threads, stack, kwargs...) -> U
+    logical_channel(sys, L, frame, labels, T, node=root; shortest_feature, threads, stack, kwargs...) -> channel
+    logical_channel(sys, H, frame, labels, T, node=root; shortest_feature, threads, stack, kwargs...) -> U
 
 What an evolution from time 0 to `T` (in ns) does to a few logical states, ready for [`average_gate_fidelity`](@ref).
 
@@ -100,7 +100,7 @@ average_gate_fidelity(channel, target; correction)
 ```
 
 The start states, `d²` densities for `L` and `d` kets for `H`, go through [`evolve_states`](@ref), which takes the
-keywords. By default they evolve one per Julia thread on the CPU and in one stacked solve on a GPU, and `threads` and
+keywords, `shortest_feature` for short pulses among them. By default they evolve one per Julia thread on the CPU and in one stacked solve on a GPU, and `threads` and
 `stack` change that. A bare `H` must be built with `batch=true` for a stack. `reltol`, `abstol` and other keywords of
 QuantumToolbox's `mesolve` or `sesolve` go there too.
 

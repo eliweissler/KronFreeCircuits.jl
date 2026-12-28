@@ -42,6 +42,8 @@ Features whose interface may still change are on [Experimental](experimental.md)
 - **No error, sometimes.** One object used by two tasks at once usually throws an `ArgumentError`.
   Two tasks that take turns, one updating the object's time while the other applies it, are not caught.
   Give each task its own `copy(L)`, and give a threaded `mcsolve` dense observables and collapse operators or run it with `ensemblealg=EnsembleSerial()`.
+- **No error.** A solver can step over a pulse that follows an idle time, and a solve of your own notices it only with the callback of [`skipped_pulse_check`](@ref).
+  The functions that solve for you throw an error, except for a pulse shorter than about a ten thousandth of the evolution (see [Short pulses and idle times](@ref)).
 - **No error.** A flux pulse can need many more kept states than the circuit at rest, and only `evolution_gradient` warns about it.
   Check the saved states of any other solve with [`top_population`](@ref) (see [Enough kept states for a flux pulse](@ref)).
 - **No error.** `evolution_gradient` holds the coefficients of the drives fixed.

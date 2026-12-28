@@ -14,8 +14,8 @@
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
 
 function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
-                            node::Node=sys.root.node; wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6,
-                            abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+                            node::Node=sys.root.node; shortest_feature=nothing, wrt=(), params=QuantumToolbox.NullParameters(),
+                            reltol=1e-6, abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
     _check_node(sys, node)
     _check_drives(drives)
     E = energies(sys, node); n = length(E)
@@ -30,7 +30,8 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
 
     H, frame = drive_hamiltonian(sys, Pair[k => f for (k, f) in zip(portkeys, fs)], node; frame=:interaction)
     lab(ψ, t) = to_lab(frame, ψ, t; density=false)
-    problem = sesolveProblem(H, ψ0, [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false)).prob
+    problem = sesolveProblem(H, ψ0, [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
+                             callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
     forward = SciMLBase.solve(problem, alg; save_everystep=true, dense=true)
     SciMLBase.successful_retcode(forward) || error("the solve forward in time stopped with $(forward.retcode)")
 
@@ -122,16 +123,17 @@ end
 const PANEL_PHASE = 1.0                                                    # rad
 
 # Gauss points per panel. A solver of order p takes steps h ∝ reltol^(1/(p+1)), and with q points the error of an integral
-# goes as h^2q, so this q makes it fall at least as fast as reltol. A solver that does not state its order gets 5 points, and
-# so does one that says 1, as the solvers of variable order do.
-function _points_per_panel(alg)
-    p = try
-        SciMLBase.alg_order(alg)
+# goes as h^2q, so this q makes it fall at least as fast as reltol. A solver of unknown order gets 5 points.
+_points_per_panel(alg) = (p = _solver_order(alg); p > 1 ? cld(p + 1, 2) : 5)
+
+# The order of a solver, and 1 where it is not known, which the solvers of variable order also say
+function _solver_order(alg)
+    try
+        return SciMLBase.alg_order(alg)
     catch e
         e isa ErrorException || rethrow()                                  # what SciMLBase throws without an order
-        1
+        return 1
     end
-    return p > 1 ? cld(p + 1, 2) : 5
 end
 
 # The q Gauss points on (-1/2, 1/2) and their weights

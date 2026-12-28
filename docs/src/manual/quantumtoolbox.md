@@ -279,6 +279,56 @@ The default is the simpler code that `:fast` is tested against, and the dressed 
 Per-child tables are local noise, a different model from dressed tables even without coupling (see [Limitations and pitfalls](@ref "Time evolution")).
 Their dressed equivalent is one dressed `c_op` `V' * kron(…) * V` per entry of the table, with axis 1 last in `kron`.
 
+## Short pulses and idle times
+
+While every drive is zero the state may not move at all.
+This is so in the interaction frame of the dressed basis, and in the lab frame for the ground state.
+The solver then sees no error and makes its steps longer and longer, and it can step over the next pulse without noticing.
+No tolerance prevents this.
+
+Here a pulse of 2 ns comes after 15 ns of waiting.
+
+```@example qt
+late(p, t) = 15 < t < 17 ? 0.5 * sin(π * (t - 15) / 2)^2 * cos(2π * (E[2] - E[1]) * t) : 0.0
+Hs, _ = drive_hamiltonian(sys, [(:phi_1, nport()) => late]; frame=:interaction)
+ground(; kw...) = abs2(sesolve(Hs, qt_ket(sys, 1), [0.0, 30.0]; tol..., progress_bar=Val(false), kw...).states[end].data[1])
+(plain=ground(), stops=ground(tstops=[15.0, 17.0]))
+```
+
+The plain solve leaves the ground state fully populated, as if there were no pulse.
+[`skipped_pulse_check`](@ref) gives a callback that turns this into an error.
+
+```@example qt
+try
+    ground(callback=skipped_pulse_check(Hs))
+catch e
+    println(e.msg)
+end
+```
+
+After each step the check samples every drive and compares it with the smooth curve that the solver can follow within one step.
+What is left over, times the size of the drive's port, is the angle by which the state could be off.
+The check throws when this angle is above 1e-3 rad, or above `100 reltol` rad if that is more.
+
+There are two cures.
+
+- `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives.
+  No step is then longer than a third of it.
+- `tstops` takes the edges of the pulses, and the solver steps exactly on them.
+  Give both edges of every pulse, since after the start alone the next step can still jump over the rest.
+
+```@example qt
+ground(callback=skipped_pulse_check(Hs; shortest_feature=2.0))
+```
+
+[`evolve_states`](@ref), [`logical_channel`](@ref) and [`evolution_gradient`](@ref) make this check on their own and take `shortest_feature` as a keyword.
+A `sesolve` or `mesolve` of your own is checked only with the callback.
+
+Two cases stay silent.
+
+- Without `shortest_feature` the check samples the drives 20 000 times over the whole solve, so it can miss a pulse shorter than about a ten thousandth of it.
+- With `shortest_feature` it trusts your number, so a pulse much shorter than that can be missed.
+
 ## Gate fidelity
 
 [`average_gate_fidelity`](@ref) compares a gate with a target unitary, averaged over all pure input states, and counts leakage as an error.
@@ -379,7 +429,7 @@ ForwardDiff.gradient(q -> sum(r.drives[:, 1] .* pulse.(Ref(q), r.times)), p)
 The times in `r.times` are chosen for the frequencies that the pulse contains.
 A pulse with many tones can have some that are weak or absent, and the derivative along the amplitude of such a tone can be wrong without a warning.
 At the default tolerance the error can reach a tenth of the largest derivative.
-Pass `tstops` with a time every quarter period of the fastest tone, for instance `tstops=0:0.025:Tp` for tones up to 10 GHz.
+Pass half a period of the fastest tone as `shortest_feature`, for instance `shortest_feature=0.05` for tones up to 10 GHz.
 
 Solving the circuit again at slightly different values of `E_J1`, with the pulse unchanged, confirms its derivative.
 

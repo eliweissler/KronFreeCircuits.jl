@@ -11,7 +11,7 @@ using KronFreeCircuits
 using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
                         _on_storage, adapt
 import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
-                         logical_channel, evolve_states, evolution_gradient, top_population
+                         logical_channel, evolve_states, evolution_gradient, skipped_pulse_check, top_population
 
 const SMO = QuantumToolbox.SciMLOperators
 const SciMLBase = QuantumToolbox.SciMLBase
@@ -960,5 +960,6 @@ include("quantumtoolbox/logical_channel.jl")
 include("quantumtoolbox/top_population.jl")
 include("quantumtoolbox/first_order_noise.jl")
 include("quantumtoolbox/evolution_gradient.jl")
+include("quantumtoolbox/skipped_pulse_check.jl")
 
 end # module
