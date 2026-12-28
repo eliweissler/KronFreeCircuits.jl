@@ -217,6 +217,17 @@ EG_X.SciMLBase.alg_order(::EGVariableOrder) = 1
     end
 end
 
+# A block may end with the evolution or be cut short by it
+@testset "each point of the quadrature is in one block ($n points)" for n in (1, 15, 16, 17, 32)
+    block = EG_X.PointBlock(zeros(ComplexF64, 3)); sums = zeros(2); d = Float64[]
+    add_block() = (sums .+= (sum(block.weights), sum(real(block.states[1]) * block.weights)); append!(d, block.weights))
+    foreach(k -> EG_X._add_point!(add_block, block, ((ψ, t) -> ψ .= t,), 1.0k, 0.1k), 1:n)
+    add_block()
+    @test sums ≈ [0.1sum(1:n), 0.3sum(abs2, 1:n)]
+    times, weights, drives = EG_X._in_order(block, [d])
+    @test times == n:-1:1 && weights ≈ 0.1 .* times && vec(drives) == weights
+end
+
 @testset "evolution_gradient refuses requests that would go wrong" begin
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); d = eg_drives()
     grad(loss=eg_loss, sys=sys, d=d, ψ0=ψ0, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; kw...)

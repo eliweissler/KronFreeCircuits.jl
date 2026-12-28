@@ -5,7 +5,8 @@
 # where y(t) solves the same Schrödinger equation backwards from y(T). All that enters is the matrix G_ab = i y_a conj(x_b),
 # summed over the states of a stack, since Im ⟨y|dP|x⟩ = Re Σ_ab conj(G_ab) dP_ab. The derivatives of J are the time
 # integrals of 2π Re G_aa for the energy E_a, of 2π f_k G for P_k, and 2π Re Σ_ab conj(P_ab) G_ab for f_k(t) itself. When
-# every port is real only the real part of G matters, and only that is formed.
+# every port is real only the real part of G matters, and only that is formed. The points of the integrals are collected and
+# added in blocks, with one product of matrices for each block.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
 # panels in which no matrix element above `reltol` turns far, and the large ones by at most PANEL_PHASE. Within a step the
@@ -27,7 +28,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
     (; E, fs, ports, noise, problem, frame) =
         _forward_problem(sys, drives, ψ0, T, node; shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
-    n = length(E); R = eltype(eltype(ports))
+    n = length(E)
     lab(ψ, t) = to_lab(frame, ψ, t; density=false)
     forward = _solve_forward(problem, alg; dense=true)
 
@@ -36,12 +37,11 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     # the solver sees a y as large as the states, or its error control would miss a small one
     size_y = iszero(cotangent) && noise !== nothing ? _source_size(noise, forward.u, T) : norm(cotangent)
     scale = iszero(size_y) ? 1.0 : size_y / norm(ψT)
-    integral = GradientIntegral{R}(n, length(drives))
-    G = _overlap!(integral.G, cotangent, ψT)
-    dT = 2π * (dot(E .- minimum(E), real(diag(G))) + sum(fs[k](params, T) * real(dot(ports[k], G)) for k in eachindex(fs); init=0.0))
+    slope(Pψ) = 2π * imag(dot(cotangent, Pψ))                               # 2π Im ⟨y|P|x⟩ at the time T
+    dT = slope((E .- minimum(E)) .* ψT) + sum(fs[k](params, T) * slope(ports[k] * ψT) for k in eachindex(fs); init=0.0)
     noise === nothing || (dT += _noise_rate(noise, ψT))
 
-    x, y = similar(ψT), similar(ψT)
+    block = PointBlock(ψT, ψT); integral = GradientIntegral(ports, frame.ω, block)
     adjoint = noise === nothing ? problem.f : SciMLBase.ODEFunction{true}() do dy, y, p, t
         problem.f(dy, y, p, t); forward(noise.ψ, t)                         # not x, a lazy interpolation calls this too
         _subtract_noise!(dy, noise, noise.ψ, 1 / scale)
@@ -53,29 +53,29 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     top = _top_states(E); reached = _top_population(ψT, top)
     squares = [abs2.(P) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
     ω = abs.(frame.ω .- frame.ω'); M² = zeros(n, n)
+    function add_block()
+        reached = max(reached, _top_population(block.states[1], top))
+        noise === nothing || _add_noise!(noise, block.states[1], block.weights)     # before the phases, which it does not need
+        _add_block!(integral, block, fs, params, scale)
+    end
     for step in backward
         mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
         speed = maximum(_panel_speed(_term_speeds(M², P², ω, minimum(reltol)), q, tone) for (P², tone) in zip(squares, tones); init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
-            phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
-            forward(x, t); step(y, t)
-            reached = max(reached, _top_population(x, top))
-            noise === nothing || _add_noise!(noise, x, w)
-            x .*= phase; y .*= scale .* phase
-            _add_point!(integral, x, y, t, w, ports, [f(params, t) for f in fs])
+            _add_point!(add_block, block, (forward, step), t, w)
         end
     end
+    add_block()
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
 
     dR, dg = noise === nothing ? (nothing, nothing) : _rate_derivatives(noise)
     added = noise === nothing ? 0.0 : dot(noise.rates, dR) + dot(noise.g, dg)
     _warn_unreliable(reached, added, n)
 
-    dE, dP = integral.energies, integral.ports
+    dE, dP = integral.energies, integral.port_sums
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
-    times = reverse(integral.times); weights = reverse(integral.weights)
-    drive_cotangents = [d[k] for d in reverse(integral.drives), k in eachindex(fs)]
+    times, weights, drive_cotangents = _in_order(block, integral.drives)
     return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
             drives=drive_cotangents, jumps=dR, dephasing=dg, top_population=reached)
 end
@@ -177,35 +177,81 @@ function _warn_unreliable(reached, added, n; maxlog=10)
     return nothing
 end
 
-# The integrals over the points visited so far, and the overlap matrix G of the last one
-struct GradientIntegral{R}
-    G::Matrix{R}
-    energies::Vector{Float64}
-    ports::Vector{Matrix{R}}
+# The points of the quadrature, collected so that each integral takes one product of matrices for many of them
+struct PointBlock{S<:Tuple}
+    states::S                             # those of each solution at the points, which are the last dimension
     times::Vector{Float64}
-    weights::Vector{Float64}
-    drives::Vector{Vector{Float64}}       # per point, its weight times ∂J/∂f_k(t)
+    weights::Vector{Float64}              # zero where a block has no new point
+    all_times::Vector{Float64}            # of every point so far
+    all_weights::Vector{Float64}
 end
-GradientIntegral{R}(n, K) where {R} =
-    GradientIntegral{R}(zeros(R, n, n), zeros(n), [zeros(R, n, n) for _ in 1:K], Float64[], Float64[], Vector{Float64}[])
-
-# G_ab = i Σ_j y_aj conj(x_bj), or its real part Im(conj(y_aj) x_bj) for real ports
-_overlap!(G::Matrix{ComplexF64}, y, x) = mul!(G, y, x', im, false)
-function _overlap!(G::Matrix{Float64}, y, x)
-    mul!(G, real.(y), transpose(imag.(x)))
-    return mul!(G, imag.(y), transpose(real.(x)), -1, 1)
+const BLOCK_POINTS = 16
+const BLOCK_ENTRIES = 2^22                # in the states of one solution, 64 MB. Many large states take fewer points
+function PointBlock(states...)
+    K = clamp(BLOCK_ENTRIES ÷ length(first(states)), 1, BLOCK_POINTS)
+    return PointBlock(map(ψ -> fill!(similar(ψ, size(ψ)..., K), 0), states), zeros(K), zeros(K), Float64[], Float64[])
 end
 
-function _add_point!(integral, x, y, t, w, ports, f)
-    G = _overlap!(integral.G, y, x)
-    integral.energies .+= 2π * w .* real.(view(G, diagind(G)))
-    for k in eachindex(ports)
-        integral.ports[k] .+= (2π * w * f[k]) .* G
-    end
-    push!(integral.times, t); push!(integral.weights, w)
-    push!(integral.drives, [2π * w * real(dot(P, G)) for P in ports])
+# The point t with weight w, where `solutions` give the states. A full block goes to `add_block()`, which the caller also
+# runs after the last point.
+function _add_point!(add_block, block::PointBlock, solutions, t, w)
+    K = length(block.times); k = length(block.all_times) % K + 1
+    map((solution, ψ) -> solution(selectdim(ψ, ndims(ψ), k), t), solutions, block.states)
+    block.times[k] = t; block.weights[k] = w
+    push!(block.all_times, t); push!(block.all_weights, w)
+    k == K && (add_block(); fill!(block.weights, 0))                       # the run after the last point adds no point twice
     return nothing
 end
+
+# Numbers for each point, to multiply the states of a block
+_along(on, v) = adapt(on, reshape(v, 1, 1, :))
+
+# The times, the weights and the derivatives along each drive, earliest first. `drives` holds these for whole blocks.
+function _in_order(block::PointBlock, drives)
+    order = reverse(eachindex(block.all_times))
+    return block.all_times[order], block.all_weights[order], [d[j] for j in order, d in drives]
+end
+
+# The integrals over the points so far. With r = −ix a point has G = Σ_j y_j r_j† = [y | −iy] [Re r | Im r]ᵀ, and for real
+# ports the real part of the left factor gives the real part of G. The right factor is always real, so all products are real.
+struct GradientIntegral{T,A,V}
+    ports::Vector{A}                      # P_k, the entries of type T
+    ω::V                                  # rad/ns, the frame of the states
+    left::A                               # 2π w [y | −iy] for every point of a block, side by side
+    right::Matrix{Float64}
+    product::A
+    energies::Vector{Float64}
+    port_sums::Vector{A}
+    drives::Vector{Vector{Float64}}       # per drive, the weight of each point times ∂J/∂f_k(t)
+end
+function GradientIntegral(ports::Vector{<:AbstractMatrix{T}}, ω, block) where {T}
+    n = length(ω); columns = 2length(first(block.states)) ÷ n
+    return GradientIntegral{T,Matrix{T},typeof(ω)}(ports, ω, zeros(T, n, columns), zeros(n, columns), zeros(T, n, columns), zeros(n),
+                                                   [zeros(T, n, n) for _ in ports], [Float64[] for _ in ports])
+end
+
+# The points of a block added to the integrals. This turns the states of the block into the lab frame.
+function _add_block!(integral::GradientIntegral{T}, block, fs, params, scale) where {T}
+    (; ports, ω, left, right, product, energies, port_sums, drives) = integral
+    n, K = length(ω), length(block.times); blocks(A) = reshape(A, n, :, K)
+    x, y = blocks.(block.states); L, R, m = blocks(left), blocks(right), size(x, 2)
+    phase = cis.(-ω .* _along(Array, block.times)); part = T <: Real ? real : identity
+    x .*= phase; y .*= (2π * scale) .* _along(Array, block.weights) .* phase
+    L[:, 1:m, :] .= part.(y); L[:, m+1:2m, :] .= part.(-im .* y)
+    R[:, 1:m, :] .= imag.(x); R[:, m+1:2m, :] .= .-real.(x)
+    product .= left .* right
+    energies .+= real.(vec(sum(product; dims=2)))
+    for (P, f, d, total) in zip(ports, fs, drives, port_sums)
+        mul!(_real_rows(product), _real_rows(P), right)
+        product .= conj.(product) .* left
+        append!(d, real.(vec(sum(blocks(product); dims=(1, 2)))))
+        blocks(product) .= L .* _along(Array, [f(params, t) for t in block.times])
+        mul!(_real_rows(total), _real_rows(product), transpose(right), true, true)
+    end
+    return nothing
+end
+_real_rows(A::AbstractMatrix{Float64}) = A
+_real_rows(A::AbstractMatrix{ComplexF64}) = reinterpret(Float64, A)       # Re and Im of a row become two rows
 
 const PANEL_PHASE = 1.0                                                    # rad, for the terms above LARGE_TERM
 const LARGE_TERM = 0.01                                                    # of the root of the sum of the squares of all terms

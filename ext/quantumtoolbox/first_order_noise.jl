@@ -10,7 +10,9 @@
 #
 # D has rank m, so for a narrow stack it is never formed. With z_ab = conj(ψ_a) ∘ ψ_b for the states a and b, and B = R + Rᵀ,
 #     [(B∘D) ψ]_b = Σ_a ψ_a ∘ (B z_ab),    B s = Σ_a B z_aa,    |D_ij|² = Re Σ_ab conj(z_ab,i) z_ab,j.
-# These m² real columns cost one real product and one update of rank m². A wide stack is cheaper through D itself.
+# As Re z_ab is symmetric in a and b and Im z_ab is antisymmetric, the m² real columns Q_ab = Re z_ab − Im z_ab have it all,
+#     |D|² = Q Qᵀ entry by entry,    z_ab = [(1 − i) Q_ab + (1 + i) Q_ba]/2,    Q_aa = z_aa.
+# They cost one real product and one update of rank m². A wide stack is cheaper through D itself.
 
 struct FirstOrderNoise{A}
     rates::Matrix{Float64}                # R, zero diagonal
@@ -18,10 +20,10 @@ struct FirstOrderNoise{A}
     linear::Vector{Float64}               # Σ_i R_il + 2g_l, the factor of s_l/m
     g::Vector{Float64}
     ψ::A                                  # work space for the states
-    Q::Array{Float64,3}                   # Q[:, a, b] + i Q[:, b, a] = √2 z_ab for a < b, and Q[:, a, a] = z_aa. Empty for a wide stack
+    Q::Array{Float64,3}                   # Q[:, a, b] = Q_ab, empty for a wide stack
     BQ::Array{Float64,3}
     D::Matrix{ComplexF64}                 # ψψ†, empty for a narrow stack
-    squares::Matrix{Float64}              # Σ w (|D|² + s sᵀ) over the points so far, only the upper triangle
+    squares::Matrix{Float64}              # Σ w (|D|² + s sᵀ) over the points so far
     s::Vector{Float64}                    # Σ w s and Σ w s²
     s²::Vector{Float64}
 end
@@ -42,17 +44,15 @@ function _first_order_noise(jumps, dephasing, ψ0)
 end
 _stack_factors(ψ) = (m = size(ψ, 2); (1 / m, 1 / (m * (m + 1))))         # 1/m and c
 
-# The columns Q of FirstOrderNoise for the states ψ, so that Q Qᵀ = |D|² entry by entry
+# The columns Q_ab of each point, where ψ is n×m or n×m×K for K points
 function _pairs!(Q, ψ)
-    for b in axes(ψ, 2), a in 1:b
-        xa, xb = view(ψ, :, a), view(ψ, :, b)
-        a == b && (Q[:, a, a] .= abs2.(xa); continue)
-        Q[:, a, b] .= sqrt(2) .* real.(conj.(xa) .* xb); Q[:, b, a] .= sqrt(2) .* imag.(conj.(xa) .* xb)
-    end
+    n, m = size(ψ, 1), size(ψ, 2)
+    Q .= _pair.(reshape(ψ, n, m, 1, :), reshape(ψ, n, 1, m, :))
     return Q
 end
-_diagonal_sum(Q) = sum(a -> view(Q, :, a, a), axes(Q, 2))
+_pair(a, b) = (z = conj(a) * b; real(z) - imag(z))
 _columns(Q) = reshape(Q, size(Q, 1), :)
+_diagonal_sum(Q) = vec(sum(view(_columns(Q), :, 1:size(Q, 2)+1:size(Q, 2)^2); dims=2))      # Σ_a Q_aa
 
 # dy .-= scale ∂n/∂ψ
 function _subtract_noise!(dy, noise::FirstOrderNoise, ψ, scale)
@@ -61,11 +61,8 @@ function _subtract_noise!(dy, noise::FirstOrderNoise, ψ, scale)
         Q, BQ = _pairs!(noise.Q, ψ), noise.BQ
         mul!(_columns(BQ), noise.both, _columns(Q))
         s, Bs = _diagonal_sum(Q), _diagonal_sum(BQ)
-        for b in axes(ψ, 2), a in 1:b
-            ya, yb, xa, xb, re, im = view(dy, :, a), view(dy, :, b), view(ψ, :, a), view(ψ, :, b), view(BQ, :, a, b), view(BQ, :, b, a)
-            a == b && (yb .+= (2c * scale) .* re .* xb; continue)
-            yb .+= (sqrt(2) * c * scale) .* complex.(re, im) .* xa
-            ya .+= (sqrt(2) * c * scale) .* complex.(re, .-im) .* xb       # z_ba = conj(z_ab)
+        for a in axes(ψ, 2)
+            dy .+= (c * scale) .* ((1 - im) .* view(BQ, :, a, :) .+ (1 + im) .* view(BQ, :, :, a)) .* view(ψ, :, a)
         end
     else
         D = mul!(noise.D, ψ, ψ'); s = real.(diag(D)); Bs = noise.both * s
@@ -83,24 +80,28 @@ function _noise_rate(noise::FirstOrderNoise, ψ)
     return dot(noise.rates, a .* s' .- c .* (abs2.(D) .+ s .* s')) + dot(noise.g, 2 .* (a .* s .- 2c .* s .^ 2))
 end
 
-# The states ψ with weight w, added to the sums that the derivatives along the rates need
+# The states at K points, n×m×K, with the weights w, added to the sums that the derivatives along the rates need
 function _add_noise!(noise::FirstOrderNoise, ψ, w)
+    n, m = size(noise.ψ, 1), size(noise.ψ, 2); ψ = reshape(ψ, n, m, :); K = size(ψ, 3)
+    s = reshape(sum(abs2, ψ; dims=2), n, K)
     if _narrow(noise)
-        Q = _pairs!(noise.Q, ψ); s = _diagonal_sum(Q)
-        BLAS.syrk!('U', 'N', w, _columns(Q), 1.0, noise.squares)
+        weighed(A) = reshape(reshape(A, :, K) .* sqrt.(transpose(w)), n, :)
+        columns = hcat(weighed(_pairs!(similar(s, n, m, m, K), ψ)), weighed(s))
+        mul!(noise.squares, columns, transpose(columns), true, true)
     else
-        D = mul!(noise.D, ψ, ψ'); s = real.(diag(D))
-        noise.squares .+= w .* abs2.(D)
+        for k in 1:K
+            D = mul!(noise.D, view(ψ, :, :, k), view(ψ, :, :, k)')
+            noise.squares .+= w[k] .* (abs2.(D) .+ view(s, :, k) .* view(s, :, k)')
+        end
     end
-    BLAS.syr!('U', w, s, noise.squares)
-    noise.s .+= w .* s; noise.s² .+= w .* s .^ 2
+    noise.s .+= vec(sum(s .* transpose(w); dims=2)); noise.s² .+= vec(sum(s .^ 2 .* transpose(w); dims=2))
     return nothing
 end
 
 # ∂J/∂R and ∂J/∂g from the sums. J is linear in the rates, so its noise part is their product with the rates
 function _rate_derivatives(noise::FirstOrderNoise)
     a, c = _stack_factors(noise.ψ)
-    dR = a .* noise.s' .- c .* Symmetric(noise.squares, :U)
+    dR = a .* noise.s' .- c .* noise.squares
     dR[diagind(dR)] .= 0
     return dR, 2 .* (a .* noise.s .- 2c .* noise.s²)
 end

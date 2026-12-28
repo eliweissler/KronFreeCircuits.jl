@@ -13,29 +13,39 @@ function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs
     scale = iszero(cotangent) ? 1.0 : norm(cotangent) / norm(ψT)
 
     N, m = size(uT, 1), size(uT, 2)
-    ports = [KronFreeApply(P.H, P.scale, P.shift) for P in H.ops]          # 2π O_k, with buffers for m columns and not 2m
-    u = similar(uT, N, 2m); x, y = view(u, :, 1:m), view(u, :, m+1:2m); Ax = similar(x)
-    slope(A) = imag(dot(y, _apply!(A, Ax, x, true, false)))                # Im ⟨y|A|x⟩
-    copyto!(u, Matrix{ComplexF64}(hcat(ψT, cotangent ./ scale)))
+    ports = [KronFreeApply(P.H, P.scale, P.shift) for P in H.ops]          # 2π O_k, with buffers of their own for a block
+    u = copyto!(similar(uT, N, 2m), Matrix{ComplexF64}(hcat(ψT, cotangent ./ scale)))
+    x, y = view(u, :, 1:m), view(u, :, m+1:2m)
+    slope(A) = imag(dot(y, _apply!(A, similar(x), x, true, false)))        # Im ⟨y|A|x⟩
     dT = scale * (slope(H.H0) + sum(fs[k](problem.p, T) * slope(ports[k]) for k in eachindex(fs); init=0.0))
 
     u .*= cis.(H.Ω .* T)                                                   # back into the frame of the solve
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=copy(u), tspan=(T, 0.0)), alg; save_everystep=false, dense=false, calck=true)
     factors = [_factors(P, on) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
-    times, weights, along = Float64[], Float64[], Vector{Float64}[]
+    block = PointBlock(u); K = length(block.times); along = [Float64[] for _ in ports]
+    X = similar(u, N, m, K); AX = similar(X)
+    function add_block()
+        U = only(block.states); phase = cis.(-H.Ω .* _along(on, block.times))             # both states in the lab frame
+        X .= phase .* view(U, :, 1:m, :)
+        for (P, d) in zip(ports, along)
+            _apply!(P, AX, X, true, false)
+            AX .*= conj.(phase .* view(U, :, m+1:2m, :))
+            append!(d, scale .* block.weights .* imag.(vec(Array(sum(AX; dims=(1, 2))))))
+        end
+    end
     for step in backward
         size_u = abs.(step.u); size_x, size_y = view(size_u, :, 1:m), view(size_u, :, m+1:2m)
         speed = maximum(_panel_speed(_product_speeds(P, size_y, size_x, children, minimum(reltol)), q, tone) for (P, tone) in zip(factors, tones); init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
-            step(u, t); u .*= cis.(-H.Ω .* t)                              # both states at t, in the lab frame
-            push!(times, t); push!(weights, w); push!(along, [w * scale * slope(P) for P in ports])
+            _add_point!(add_block, block, (step,), t, w)
         end
     end
+    add_block()
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
 
     _warn_children(reached, children)
-    drive_cotangents = [d[k] for d in reverse(along), k in eachindex(fs)]
-    return (; value, noise=0.0, parameters=(;), T=dT, energies=nothing, ports=nothing, times=reverse(times), weights=reverse(weights),
+    times, weights, drive_cotangents = _in_order(block, along)
+    return (; value, noise=0.0, parameters=(;), T=dT, energies=nothing, ports=nothing, times, weights,
             drives=drive_cotangents, jumps=nothing, dephasing=nothing, top_population=maximum(reached))
 end
 
