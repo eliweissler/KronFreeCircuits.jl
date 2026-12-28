@@ -91,18 +91,16 @@ bg_trig(i) = [(Symbol("phi_$i"), cosphi()), (Symbol("phi_$i"), sinphi())]
     end
 end
 
-# As for the stack in test_evolution_gradient.jl, here with elements that no state of the other child uses. In the joint port both
-# children move at once, and x and y never share a state of either child in one column.
-@testset "the bare gradient sees a fast term that is small next to elements that do not occur ($name)" for (name, key, fast, starts, cotangent) in (
+# As in test_evolution_gradient.jl. In the joint port both children move at once.
+@testset "the bare gradient sees a fast term that is small next to the others ($name)" for (name, key, fast, starts, cotangent) in (
         ("one child", EG_COS[1], (3, 1), [[(1, 1) => 1]], δ -> [[(1, 2) => 1, (3, 1) => δ]]),
-        ("a joint port", EG_COS, (3, 3), [[(1, 1) => 1], [(2, 2) => 1]], δ -> [[(3, 3) => δ], [(1, 1) => 1]]))
-    sys = eg_still(); X = eg_columns(starts...); T = 3.0
-    Ω = drive_hamiltonian(sys, []; basis=:bare, frame=:interaction)[2].ω; ν = Ω[LinearIndices((6, 6))[fast...]] / 2π
+        ("one child, next to a diagonal element", EG_COS[1], (3, 1), [[(1, 1) => 1]], δ -> [[(1, 1) => 1, (3, 1) => δ]]),
+        ("a joint port", EG_COS, (3, 3), [[(1, 1) => 1], [(2, 2) => 1]], δ -> [[(3, 3) => δ], [(1, 1) => 1]]),
+        ("a joint port, next to a diagonal element", EG_COS, (3, 3), [[(1, 1) => 1]], δ -> [[(1, 1) => 1, (3, 3) => δ]]))
+    sys = eg_still(); Ω = drive_hamiltonian(sys, []; basis=:bare, frame=:interaction)[2].ω
     O = port_operator(sys, key) * Matrix{ComplexF64}(I, 36, 36)
     for δ in (0.1, 0.02)
-        C = eg_columns(cotangent(δ)...)
-        r = evolution_gradient(ψ -> (real(dot(C, ψ)), copy(C)), sys, [key => (p, t) -> 0.0], Qobj(X; dims=((36,), (size(X, 2),))), T; basis=:bare)
-        @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ eg_hidden(Ω, O, X, C, ν, T) rtol = 1e-4
+        eg_check_hidden(sys, key, Ω, O, eg_columns(starts...), eg_columns(cotangent(δ)...), [Ω[LinearIndices((6, 6))[fast...]] / 2π]; basis=:bare)
     end
 end
 

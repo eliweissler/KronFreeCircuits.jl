@@ -8,8 +8,8 @@
 # every port is real only the real part of G matters, and only that is formed.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
-# panels in which the matrix elements that matter turn by at most PANEL_PHASE. Within a step the states also move as fast as
-# the solver can follow, so the number of Gauss points in each panel goes with the order of the solver.
+# panels in which no matrix element above `reltol` turns far, and the large ones by at most PANEL_PHASE. Within a step the
+# states also move as fast as the solver can follow, so the number of Gauss points in each panel goes with its order.
 #
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
 # The bare basis has no matrix G and stores no states, see bare_gradient.jl.
@@ -51,11 +51,11 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
     top = _top_states(E); reached = _top_population(ψT, top)
-    squares = [abs2.(P) for P in ports]; rule = _gauss_rule(_points_per_panel(alg))
+    squares = [abs2.(P) for P in ports]; q = _points_per_panel(alg); rule = _gauss_rule(q)
     ω = abs.(frame.ω .- frame.ω'); M² = zeros(n, n)
     for step in backward
         mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
-        speed = maximum(P² -> _transition_speed(M², P², ω), squares; init=0.0)
+        speed = maximum(P² -> _panel_speed(_term_speeds(M², P², ω, minimum(reltol)), q), squares; init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
@@ -207,7 +207,8 @@ function _add_point!(integral, x, y, t, w, ports, f)
     return nothing
 end
 
-const PANEL_PHASE = 1.0                                                    # rad
+const PANEL_PHASE = 1.0                                                    # rad, for the terms above LARGE_TERM
+const LARGE_TERM = 0.01                                                    # of the root of the sum of the squares of all terms
 
 # Gauss points per panel. A solver of order p takes steps h ∝ reltol^(1/(p+1)), and with q points the error of an integral
 # goes as h^2q, so this q makes it fall at least as fast as reltol. A solver of unknown order gets 5 points.
@@ -235,18 +236,25 @@ function _gauss_points(a, b, panels, rule)
     return ((b - h * (j - 1 / 2 + s), h * w) for j in 1:panels for (s, w) in rule)
 end
 
-# The panels of a step of length h in which the matrix elements that matter turn at most at the frequency `speed`
+# The panels of a step of length h, each of them for PANEL_PHASE at the frequency `speed`
 _panels(speed, h) = max(1, ceil(Int, speed * h / PANEL_PHASE))
 
-# The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible. M² holds the
-# squares of M_ab = Σ |y_a| |x_b|, summed over the columns of a stack. Only y and x of the same column meet in ⟨y|P|x⟩, so the
-# populations of the whole stack would count terms that do not occur, and these can hide the ones that do.
-function _transition_speed(M², P², ω)
-    small = 1e-4 * dot(M², P²); speed = 0.0
+# The frequency that sets the panels. Where a term turns by θ in a panel of q points its error is c_q θ^2q, and c_q falls fast
+# with q. So the weaker terms may turn by q − 1 rad, which leaves an error of about 1e-5 of their own size.
+_panel_speed((large, all), q) = max(large, all * PANEL_PHASE / max(q - 1, 1))
+
+# The highest frequency |ω_ab|, in rad/ns, among the large terms conj(y_a) P_ab x_b of ⟨y|P|x⟩, and among all terms above `reltol`.
+# M² holds the squares of M_ab = Σ |y_a| |x_b|, summed over the columns of a stack. Only y and x of the same column meet in
+# ⟨y|P|x⟩, so the populations of the whole stack would count terms that do not occur. The sizes are those before any two terms
+# cancel. A weak term counts too, since a pulse at its frequency picks it out from under larger slow ones.
+function _term_speeds(M², P², ω, reltol)
+    total = dot(M², P²); large = all = 0.0
     for k in eachindex(M², P², ω)
-        speed = M²[k] * P²[k] > small ? max(speed, ω[k]) : speed
+        size² = M²[k] * P²[k]
+        large = size² > LARGE_TERM^2 * total ? max(large, ω[k]) : large
+        all = size² > reltol^2 * total ? max(all, ω[k]) : all
     end
-    return speed
+    return large, all
 end
 
 # For each parameter of `wrt`, the derivatives of the energies and of the drives' ports

@@ -505,6 +505,12 @@ The result is a named tuple.
 - `drives[j, k]` belongs to drive `k` at `times[j]`, and has the quadrature weight `weights[j]` in it already. The
   derivative along a parameter of the pulses is the sum of `drives[j, k]` times the derivative of `f_k(p, times[j])`, so
   any tool differentiates `p -> sum(r.drives[j, k] * f[k](p, t) for (j, t) in enumerate(r.times), k in eachindex(f))`.
+- `times` follow the steps of the solver and the transitions of the circuit. They are dense enough for every transition
+  that the states use above `reltol` of the largest one. So the derivative along a tone at such a transition is right
+  also when that tone is weak or absent in the pulse. In tests its error stayed below 1e-4 of its own size. Two cases
+  stay open. A transition that the states use below `reltol` is not seen, so tighten `reltol` for it. A tone that is
+  faster than every transition in use and absent from the pulse is not resolved. Its derivative can then be wrong by a
+  tenth of the largest derivative, without a warning. Give half a period of the fastest such tone as `shortest_feature`.
 - `energies` and `ports` are the derivatives of `J` along each kept energy of `node` and each entry of the drives' ports,
   in the order of `drives`. `parameters` is their contraction with the circuit's derivatives. When any of the ports is
   complex, all of `ports` are complex, in the convention `∂J/∂Re P + i ∂J/∂Im P` of the loss, and a change `dP` changes
@@ -527,10 +533,7 @@ Keywords
   gate with a 7 GHz drive it missed the infidelity by 6e-5. Near an optimum the gradient itself is small, so the same
   tolerance leaves a large relative error in it. At the best pulse of that gate the default was useless, and `Vern7` was
   28% off at `reltol=1e-7`, 4.5% at 1e-8 and 1% at 1e-9. Tighten both for the last stretch of an optimization.
-- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. The steps, and with them
-  `times`, are chosen for the frequencies in the pulse. The derivative along a tone that is weak or absent in the pulse can
-  be wrong without a warning. At the default tolerance the error can reach a tenth of the largest derivative. Give half
-  a period of the fastest such tone as `shortest_feature`, or a time every quarter period here.
+- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 

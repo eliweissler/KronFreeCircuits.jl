@@ -17,6 +17,9 @@ const OP_SYS = eg_solve(OP_ROOT)
     @test r.value ≈ minimum(r.history) rtol = 0.1
     @test maximum(t -> abs(r.pulses[1](t)), 0:0.01:12) <= 0.4 * 1.01
     @test r.value ≈ evolution_gradient(loss, sys, r.drives, 12.0; reltol=1e-9).value atol = 1e-7       # ready to use again
+    # the weak transitions need few more points than the strong ones alone, which take 5022 and 8224
+    points(; kw...) = length(evolution_gradient(loss, sys, [key => start], 12.0; kw...).times)
+    @test points() < 7000 && points(; reltol=1e-8, alg=QuantumToolbox.Vern7()) < 9500
     w = optimize_pulse(loss, sys, [key => WaveformPulse(r.pulses[1], 12.0; band=(0, 20))]; max_amplitude=0.4, maxiters=20)
     @test w.value <= r.value * 1.05
 
@@ -142,7 +145,8 @@ end
     d = @test_logs (:warn, r"hundred times tighter") match_mode = :any run(drifting; callback=at_once)
     @test d.check ≈ 1.2d.value rtol = 1e-3
     n = Ref(0); stopped = ψ -> ((n[] += 1) > 3 && throw(InterruptException()); eg_loss(ψ))
-    s = @test_logs (:warn, r"stopped by an error") run(stopped)
+    logs, s = Test.collect_test_logs(() -> run(stopped))
+    @test occursin("stopped by an error", only(logs).message) && first(only(logs).kwargs[:exception]) isa InterruptException
     @test length(s.history) == 3 && isnan(s.check) && s.solution === nothing && string(s.retcode) == "Failure"
     n = Ref(0); fragile = ψ -> ((n[] += 1) > 1 && error("tight"); eg_loss(ψ))
     c = @test_logs (:warn, r"stopped by an error") run(fragile; callback=at_once)

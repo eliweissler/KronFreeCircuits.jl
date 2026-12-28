@@ -427,10 +427,10 @@ Contracting it with the pulse gives the gradient of the pulse parameters, here w
 ForwardDiff.gradient(q -> sum(r.drives[:, 1] .* pulse.(Ref(q), r.times)), p)
 ```
 
-The times in `r.times` are chosen for the frequencies that the pulse contains.
-A pulse with many tones can have some that are weak or absent, and the derivative along the amplitude of such a tone can be wrong without a warning.
-At the default tolerance the error can reach a tenth of the largest derivative.
-Pass half a period of the fastest tone as `shortest_feature`, for instance `shortest_feature=0.05` for tones up to 10 GHz.
+The times in `r.times` are dense enough for every transition that the states use.
+So the derivative along the amplitude of a tone at such a transition is right even when that tone is weak or absent in the pulse.
+A tone that is absent and faster than all of these transitions is not resolved, and its derivative can be wrong by a tenth of the largest one without a warning.
+Pass half a period of the fastest such tone as `shortest_feature`, for instance `shortest_feature=0.05` for tones up to 10 GHz.
 
 Solving the circuit again at slightly different values of `E_J1`, with the pulse unchanged, confirms its derivative.
 

@@ -137,28 +137,41 @@ end
     end
 end
 
-# A state that sits still in a circuit without coupling, so that the solver takes long steps and the panels alone follow the
-# derivative along a drive that is off. With X at time 0, a loss Re⟨C|ψ(T)⟩ and levels Ω it is 2π Im Σ conj(y_ac) O_ab x_bc, and
-# `exact` integrates it with cos and sin at the frequency of one element. The largest elements of cos φ are its diagonal ones,
-# which C and X do not use, while the only term is small and fast.
+# States that sit still in a circuit, so that the solver takes long steps and the panels alone follow the derivative along a drive
+# that is off. With X at time 0, a loss Re⟨C|ψ(T)⟩ and levels Ω it is 2π Im Σ conj(y_ac) O_ab x_bc, and `eg_exact` integrates it
+# with cos and sin at a frequency ν. In each case a small fast term hides behind larger slow ones.
 const EG_COS = [(:phi_1, cosphi()), (:phi_2, cosphi())]
 eg_cos_leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; solver=Dense(), keep=lowest(6), ports=[EG_COS[i]])
-eg_still() = eg_solve(Node([eg_cos_leaf(1), eg_cos_leaf(2)]; solver=Dense(), keep=lowest(36), ports=EG_COS), merge(EG_θ, (; g=0.0)))
+eg_still(; θ...) = eg_solve(Node([eg_cos_leaf(1), eg_cos_leaf(2)]; solver=Dense(), keep=lowest(36), ports=EG_COS), merge(EG_θ, (; g=0.0, θ...)))
 eg_columns(columns...) = (C = zeros(ComplexF64, 36, length(columns)); for (j, c) in enumerate(columns), (l, v) in c; C[LinearIndices((6, 6))[l...], j] = v; end; C)
-function eg_hidden(Ω, O, X, C, ν, T; n=30_000)
+function eg_exact(Ω, O, X, C, ν, T; n=30_000)
     density(t) = 2π * imag(dot(cis.(-Ω .* (t - T)) .* C, O * (cis.(-Ω .* t) .* X)))
     ts = T / n .* ((1:n) .- 0.5); d = density.(ts)
     return [sum(d .* f.(2π * ν .* ts)) * T / n for f in (cos, sin)]
 end
+function eg_check_hidden(sys, key, Ω, O, X, C, νs; T=3.0, kw...)
+    ψ0 = size(X, 2) == 1 ? Qobj(vec(X); dims=36) : Qobj(X; dims=((36,), (size(X, 2),)))
+    r = evolution_gradient(ψ -> (real(dot(vec(C), vec(ψ))), reshape(copy(C), size(ψ))), sys, [key => (p, t) -> 0.0], ψ0, T; kw...)
+    for ν in νs
+        @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ eg_exact(Ω, O, X, C, ν, T) rtol = 1e-4
+    end
+end
 
-@testset "evolution_gradient sees a fast term that is small next to elements no column of a stack uses" begin
-    sys = eg_still(); V = Matrix{ComplexF64}(eigenvectors(sys)); Ω = 2π .* (energies(sys) .- minimum(energies(sys))); T = 3.0
-    X = V' * eg_columns([(1, 1) => 1], [(1, 2) => 1])
-    for δ in (0.1, 0.02)
-        C = V' * eg_columns([(1, 2) => 1, (3, 1) => δ], [(1, 1) => 1])
-        ν = Ω[dressed_index(sys, (3, 1))] / 2π
-        r = evolution_gradient(φ -> (real(dot(C, φ)), copy(C)), sys, [EG_COS[1] => (p, t) -> 0.0], Qobj(X; dims=((36,), (2,))), T)
-        @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ eg_hidden(Ω, port(sys, EG_COS[1]...), X, C, ν, T) rtol = 1e-4
+@testset "evolution_gradient sees a fast term that is small next to the others" begin
+    sys = eg_still(); V = Matrix{ComplexF64}(eigenvectors(sys)); Ω = 2π .* (energies(sys) .- minimum(energies(sys)))
+    check(X, C; kw...) = eg_check_hidden(sys, EG_COS[1], Ω, port(sys, EG_COS[1]...), V' * X, V' * C, [Ω[dressed_index(sys, (3, 1))] / 2π]; kw...)
+    @testset "next to elements that no column uses" for δ in (0.1, 0.02)
+        check(eg_columns([(1, 1) => 1], [(1, 2) => 1]), eg_columns([(1, 2) => 1, (3, 1) => δ], [(1, 1) => 1]))
+    end
+    V9 = parentmodule(typeof(QuantumToolbox.Vern7())).Vern9
+    @testset "next to a diagonal element, which gives nothing" for δ in (0.02, 0.001), alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7(), V9())
+        check(eg_columns([(1, 1) => 1]), eg_columns([(1, 1) => 1, (3, 1) => δ]); alg)
+    end
+    # states 2 and 3 are 81 MHz apart here, and state 7 is 27 GHz above them
+    sys2 = eg_still(; g=0.05, E_J2=30.0, E_C2=1.2); E = energies(sys2); X, C = zeros(ComplexF64, 36, 1), zeros(ComplexF64, 36, 1)
+    @testset "next to a slow doublet" for δ in (0.005, 0.001), alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7(), V9())
+        X[2] = 1; C[3] = cis(0.7); C[7] = δ * cis(0.3)
+        eg_check_hidden(sys2, EG_COS[1], 2π .* (E .- minimum(E)), port(sys2, EG_COS[1]...), X, C, [E[3] - E[2], E[7] - E[2]]; alg)
     end
 end
 
