@@ -137,6 +137,31 @@ end
     end
 end
 
+# A state that sits still in a circuit without coupling, so that the solver takes long steps and the panels alone follow the
+# derivative along a drive that is off. With X at time 0, a loss Re⟨C|ψ(T)⟩ and levels Ω it is 2π Im Σ conj(y_ac) O_ab x_bc, and
+# `exact` integrates it with cos and sin at the frequency of one element. The largest elements of cos φ are its diagonal ones,
+# which C and X do not use, while the only term is small and fast.
+const EG_COS = [(:phi_1, cosphi()), (:phi_2, cosphi())]
+eg_cos_leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; solver=Dense(), keep=lowest(6), ports=[EG_COS[i]])
+eg_still() = eg_solve(Node([eg_cos_leaf(1), eg_cos_leaf(2)]; solver=Dense(), keep=lowest(36), ports=EG_COS), merge(EG_θ, (; g=0.0)))
+eg_columns(columns...) = (C = zeros(ComplexF64, 36, length(columns)); for (j, c) in enumerate(columns), (l, v) in c; C[LinearIndices((6, 6))[l...], j] = v; end; C)
+function eg_hidden(Ω, O, X, C, ν, T; n=30_000)
+    density(t) = 2π * imag(dot(cis.(-Ω .* (t - T)) .* C, O * (cis.(-Ω .* t) .* X)))
+    ts = T / n .* ((1:n) .- 0.5); d = density.(ts)
+    return [sum(d .* f.(2π * ν .* ts)) * T / n for f in (cos, sin)]
+end
+
+@testset "evolution_gradient sees a fast term that is small next to elements no column of a stack uses" begin
+    sys = eg_still(); V = Matrix{ComplexF64}(eigenvectors(sys)); Ω = 2π .* (energies(sys) .- minimum(energies(sys))); T = 3.0
+    X = V' * eg_columns([(1, 1) => 1], [(1, 2) => 1])
+    for δ in (0.1, 0.02)
+        C = V' * eg_columns([(1, 2) => 1, (3, 1) => δ], [(1, 1) => 1])
+        ν = Ω[dressed_index(sys, (3, 1))] / 2π
+        r = evolution_gradient(φ -> (real(dot(C, φ)), copy(C)), sys, [EG_COS[1] => (p, t) -> 0.0], Qobj(X; dims=((36,), (2,))), T)
+        @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ eg_hidden(Ω, port(sys, EG_COS[1]...), X, C, ν, T) rtol = 1e-4
+    end
+end
+
 @testset "evolution_gradient of a piecewise constant pulse, with tstops at its edges" begin
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); edges = [2.0, 4.0]
     steps(p) = [EG_KEYS[1] => (_, t) -> p[searchsortedlast(edges, t)+1]]

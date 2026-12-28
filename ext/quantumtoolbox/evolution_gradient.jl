@@ -52,10 +52,10 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
                               save_everystep=false, dense=false, calck=true)
     top = _top_states(E); reached = _top_population(ψT, top)
     squares = [abs2.(P) for P in ports]; rule = _gauss_rule(_points_per_panel(alg))
-    ω = abs.(frame.ω .- frame.ω')
+    ω = abs.(frame.ω .- frame.ω'); M² = zeros(n, n)
     for step in backward
-        ya, xb = _populations(step.u), _populations(forward(step.t))
-        speed = maximum(P² -> _transition_speed(ya, xb, P², ω), squares; init=0.0)
+        mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
+        speed = maximum(P² -> _transition_speed(M², P², ω), squares; init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
@@ -238,14 +238,13 @@ end
 # The panels of a step of length h in which the matrix elements that matter turn at most at the frequency `speed`
 _panels(speed, h) = max(1, ceil(Int, speed * h / PANEL_PHASE))
 
-_populations(ψ) = vec(sum(abs2, ψ; dims=2))                                # of each state, summed over a stack
-
-# The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible, from the
-# populations ya and xb of y and x
-function _transition_speed(ya, xb, P², ω)
-    small = 1e-4 * dot(ya, P², xb); speed = 0.0
-    for b in eachindex(xb), a in eachindex(ya)
-        speed = ya[a] * P²[a, b] * xb[b] > small ? max(speed, ω[a, b]) : speed
+# The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible. M² holds the
+# squares of M_ab = Σ |y_a| |x_b|, summed over the columns of a stack. Only y and x of the same column meet in ⟨y|P|x⟩, so the
+# populations of the whole stack would count terms that do not occur, and these can hide the ones that do.
+function _transition_speed(M², P², ω)
+    small = 1e-4 * dot(M², P²); speed = 0.0
+    for k in eachindex(M², P², ω)
+        speed = M²[k] * P²[k] > small ? max(speed, ω[k]) : speed
     end
     return speed
 end

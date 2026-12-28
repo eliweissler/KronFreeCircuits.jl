@@ -4,8 +4,8 @@
 # f_k(t) is 2π Im ⟨y(t)|O_k|x(t)⟩, taken here from the states themselves. The forward states are not stored. The solve
 # backward carries x next to y, as one stack [x y] of 2m kets under the same H.
 
-function _bare_gradient(loss, sys, drives, ψ0, T, node; alg, kwargs...)
-    (; problem, H, fs, ω, children) = _bare_problem(sys, drives, ψ0, T, node; kwargs...)
+function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, kwargs...)
+    (; problem, H, fs, ω, children) = _bare_problem(sys, drives, ψ0, T, node; on, kwargs...)
     uT, reached = _bare_forward(problem, alg, children)
     ψT = TimeEvolution._rotate_back(ω, Array(uT), T, false)
     value, cotangent = _checked_loss(loss(copy(ψT)), ψT)
@@ -21,11 +21,11 @@ function _bare_gradient(loss, sys, drives, ψ0, T, node; alg, kwargs...)
 
     u .*= cis.(H.Ω .* T)                                                   # back into the frame of the solve
     backward = SciMLBase.init(SciMLBase.remake(problem; u0=copy(u), tspan=(T, 0.0)), alg; save_everystep=false, dense=false, calck=true)
-    factors = map(_squared_factors, ports); rule = _gauss_rule(_points_per_panel(alg))
+    factors = [_factors(P, on) for P in ports]; rule = _gauss_rule(_points_per_panel(alg))
     times, weights, along = Float64[], Float64[], Vector{Float64}[]
     for step in backward
-        populations = [_child_populations(step.u, c) for c in children]
-        speed = maximum(P² -> _product_speed(P², populations, children, m), factors; init=0.0)
+        size_u = abs.(step.u); size_x, size_y = view(size_u, :, 1:m), view(size_u, :, m+1:2m)
+        speed = maximum(P -> _product_speed(P, size_y, size_x, children), factors; init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             step(u, t); u .*= cis.(-H.Ω .* t)                              # both states at t, in the lab frame
             push!(times, t); push!(weights, w); push!(along, [w * scale * slope(P) for P in ports])
@@ -96,17 +96,25 @@ end
 # The population of each state of one child, for each column of a block on the product basis, on the host
 _child_populations(ψ, c) = Array(reshape(sum(abs2, reshape(ψ, c.left, c.n, :, size(ψ, 2)); dims=(1, 3)), c.n, size(ψ, 2)))
 
-# The factors of a port as pairs of a child's number and the squared matrix elements there
-_squared_factors(P) = [(a, abs2.(Array(KronFreeCircuits.dense(op)))) for t in KronFreeCircuits._axis_terms(P.H) for (a, op) in t.factors]
+# The factors P of a port, each with the number of its child, |P| where the states live and |P|² on the host
+function _factors(port, on)
+    ops = [(a, abs.(Array(KronFreeCircuits.dense(op)))) for t in KronFreeCircuits._axis_terms(port.H) for (a, op) in t.factors]
+    return [(; a, P=adapt(on, P), P²=abs2.(P)) for (a, P) in ops]
+end
 
-# The highest frequency of ⟨y|O|x⟩ in rad/ns, where a joint port adds those of its factors. The other children do not turn a
-# matrix element of one child, so the populations summed over them bound its size. x has the first m columns and y the others.
-function _product_speed(P², populations, children, m)
-    return sum(P²; init=0.0) do (a, p²)
-        x, y = view(populations[a], :, 1:m), view(populations[a], :, m+1:2m)
-        _transition_speed(vec(sum(y; dims=2)), vec(sum(x; dims=2)), p², children[a].turns)
+# The highest frequency of ⟨y|O|x⟩ in rad/ns from the sizes |y| and |x|, where a joint port adds those of its factors. The term
+# of the elements i and j of one factor has the size |P_ij| M_ij with M_ij = Σ |y_i| (|Q| |x|)_j, summed over the other children
+# and the columns. Q are the other factors, which move their children in the same term.
+function _product_speed(factors, y, x, children)
+    return sum(factors; init=0.0) do (; a, P²)
+        moved = foldl((v, q) -> q.a == a ? v : _on_child(q.P, v, children[q.a]), factors; init=x)
+        M = Array(_by_child(y, children[a]) * _by_child(moved, children[a])')
+        _transition_speed(M .* M, P², children[a].turns)
     end
 end
+# A block on the product basis with the states of one child as its rows, and a matrix applied to that child
+_by_child(v, c) = reshape(permutedims(reshape(v, c.left, c.n, :), (2, 1, 3)), c.n, :)
+_on_child(P, v, c) = reshape(permutedims(reshape(P * _by_child(v, c), c.n, c.left, :), (2, 1, 3)), size(v))
 
 function _warn_children(reached, children; maxlog=10)
     for (p, c) in zip(reached, children)

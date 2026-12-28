@@ -86,6 +86,21 @@ bg_leaf(i, keep, b=ChargeBasis(8); ports=[(Symbol("phi_$i"), nport())]) = Node([
     end
 end
 
+# As for the stack in test_evolution_gradient.jl, here with elements that no state of the other child uses. In the joint port both
+# children move at once, and x and y never share a state of either child in one column.
+@testset "the bare gradient sees a fast term that is small next to elements that do not occur ($name)" for (name, key, fast, starts, cotangent) in (
+        ("one child", EG_COS[1], (3, 1), [[(1, 1) => 1]], δ -> [[(1, 2) => 1, (3, 1) => δ]]),
+        ("a joint port", EG_COS, (3, 3), [[(1, 1) => 1], [(2, 2) => 1]], δ -> [[(3, 3) => δ], [(1, 1) => 1]]))
+    sys = eg_still(); X = eg_columns(starts...); T = 3.0
+    Ω = drive_hamiltonian(sys, []; basis=:bare, frame=:interaction)[2].ω; ν = Ω[LinearIndices((6, 6))[fast...]] / 2π
+    O = port_operator(sys, key) * Matrix{ComplexF64}(I, 36, 36)
+    for δ in (0.1, 0.02)
+        C = eg_columns(cotangent(δ)...)
+        r = evolution_gradient(ψ -> (real(dot(C, ψ)), copy(C)), sys, [key => (p, t) -> 0.0], Qobj(X; dims=((36,), (size(X, 2),))), T; basis=:bare)
+        @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ eg_hidden(Ω, O, X, C, ν, T) rtol = 1e-4
+    end
+end
+
 @testset "a phase correction gives the same loss in both bases, at the default tolerances" begin
     X = [0 1; 1 0]; loss = gate_loss(X, [(1, 1), (2, 1)]; correction=U -> Diagonal(cis.(-angle.(diag(U * X')))))
     sys = eg_solve(eg_root(9)); d = eg_drives([0.3, 16.0, 0.3, 0.05, 12.0])
