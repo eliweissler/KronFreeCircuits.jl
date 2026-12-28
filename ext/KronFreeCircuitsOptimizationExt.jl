@@ -206,14 +206,16 @@ struct PulseProblem{L,S<:Tuple,K<:NamedTuple}
     kwargs::K                              # of evolution_gradient
 end
 
-# A drive with a map. evolution_gradient asks each drive for the highest frequency of its pulse, to resolve the derivatives along it.
-struct MappedPulse{F,G,Θ}
+# A drive with a map, which goes to QuantumToolbox as it is and so must be a Function. evolution_gradient asks each drive for its
+# highest frequency, to resolve the derivatives along the pulse. A map that is not linear adds harmonics. Up to the third one counts
+# here, which brings a sine whose argument swings by ±3 to an error below 1e-5.
+struct MappedPulse{F,G,Θ} <: Function
     pulse::F
     map::G
     θ::Θ
 end
 (d::MappedPulse)(p, t) = d.map(d.pulse(p, t), d.θ)
-_top_frequency(d::MappedPulse) = _top_frequency(d.pulse)
+_top_frequency(d::MappedPulse) = 3 * _top_frequency(d.pulse)
 
 # The drives as port => f(p, t), with other pulses in place of those of the start
 function _drives_at(problem, pulses)

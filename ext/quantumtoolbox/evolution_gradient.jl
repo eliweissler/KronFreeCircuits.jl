@@ -211,7 +211,8 @@ const PANEL_PHASE = 1.0                                                    # rad
 const LARGE_TERM = 0.01                                                    # of the root of the sum of the squares of all terms
 
 # Gauss points per panel. A solver of order p takes steps h ∝ reltol^(1/(p+1)), and with q points the error of an integral
-# goes as h^2q, so this q makes it fall at least as fast as reltol. A solver of unknown order gets 5 points.
+# goes as h^2q, so this q makes it fall at least as fast as reltol where the steps set the panels. On a still circuit the panels are
+# shorter than the steps, and their error does not depend on reltol. A solver of unknown order gets 5 points.
 _points_per_panel(alg) = (p = _solver_order(alg); p > 1 ? cld(p + 1, 2) : 5)
 
 # The order of a solver, and 1 where it is not known, which the solvers of variable order also say

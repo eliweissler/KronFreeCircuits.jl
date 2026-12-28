@@ -100,16 +100,35 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     end
 end
 
-# A state that sits still under pulses that are off. The derivative along the drive is then constant, and only the pulses hold fast
-# tones. The circuit is that of test_evolution_gradient.jl. A waveform is a cubic spline, so its error is the largest, about 1e-5.
+# A state that sits still under a drive that is off or very weak. The derivative along the drive is then constant, and only the pulse
+# and its map hold fast tones. The circuit is that of test_evolution_gradient.jl.
+function op_still_gradient(drive, basis; reltol=1e-8, abstol=reltol / 10, alg=QuantumToolbox.Vern7(), kw...)
+    sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
+    moving, parts = OP_X._moving([EG_COS[1] => drive], 4.0, (:cosine, :sine), (;), false)
+    problem = OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false, true,
+                                (; basis, reltol, abstol, alg, kw...))
+    return OP_X._evaluate(problem, zeros(length(moving[1].parameters))).gradient
+end
+# a waveform is a cubic spline, so its error is the largest here, about 1e-5
 @testset "the gradient resolves the highest tone of a pulse ($basis, $name)" for basis in (:dressed, :bare), (name, drive) in (
         ("tones", TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0])), ("waveform", WaveformPulse(t -> 0.0, 3.0; band=(0, 60))),
         ("map", (TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0]), (x, θ) -> θ.E_J1 * x)))
-    sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
-    moving, parts = OP_X._moving([EG_COS[1] => drive], 0.4, (:cosine, :sine), (;), false)
-    gradient(; kw...) = OP_X._evaluate(OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false, true,
-        (; basis, reltol=1e-8, abstol=1e-9, alg=QuantumToolbox.Vern7(), kw...)), zeros(length(moving[1].parameters))).gradient
-    @test gradient() ≈ gradient(; shortest_feature=1 / 480) rtol = 1e-4
+    @test op_still_gradient(drive, basis) ≈ op_still_gradient(drive, basis; shortest_feature=1 / 480) rtol = 1e-4
+end
+# the map turns one tone into many, and the pulse swings through half a period of the sine and more
+@testset "the gradient resolves the harmonics of a map ($basis)" for basis in (:dressed, :bare)
+    drive = (TonePulse(3.0; frequencies=[20.0], cosine=[3.0], envelope=:flat), (x, θ) -> 1e-6 * sin(x + 0.5))
+    exact = op_still_gradient(drive, basis; shortest_feature=1 / 1920)
+    @test op_still_gradient(drive, basis) ≈ exact rtol = 1e-4
+    @test op_still_gradient(drive, basis; reltol=1e-6, alg=QuantumToolbox.DP5()) ≈ exact rtol = 1e-4
+end
+
+@testset "the drives that optimize_pulse returns go to drive_hamiltonian, also at a complex port" begin
+    sys = materialize(eg_grid(EG_CHARGE), EG_FLUXONIUM, EG_FLUX_θ); pulse = TonePulse(2.0; frequencies=[1.7], cosine=[0.1])
+    r = optimize_pulse(eg_pop, sys, [EG_CHARGE => (pulse, (x, θ) -> θ.E_C * x)], EG_TWO; max_amplitude=0.4, maxiters=1, logarithm=false)
+    H, _ = drive_hamiltonian(sys, r.drives)                               # dressed basis, lab frame
+    ψ = sesolve(H, EG_TWO, [0.0, 2.0]; reltol=1e-11, abstol=1e-13, progress_bar=Val(false)).states[end].data
+    @test eg_pop(ψ)[1] ≈ r.check atol = 1e-8
 end
 
 @testset "optimize_pulse simulates each point once, on a child of the root and with rates" begin
