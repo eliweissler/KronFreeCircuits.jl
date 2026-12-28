@@ -1,4 +1,4 @@
-using Test, LinearAlgebra, SparseArrays, KronFreeCircuits
+using Test, LinearAlgebra, SparseArrays, KronFreeCircuits, KronFreeCircuits.TimeEvolution
 # the public, unexported names the tests use
 using KronFreeCircuits: LocalOp, DenseOp, DiagonalOp, BandedOp, ShiftOp, localop, apply_axis!, dense, diagonal, realpart,
                         imagpart, KronFreeOperator, infnorm, Solver, gershgorin_bound, separable_eigenbases, product_seed,

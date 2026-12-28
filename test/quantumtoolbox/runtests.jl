@@ -1,7 +1,7 @@
 using Test, LinearAlgebra
 using CUDA, cuTENSOR
 using QuantumToolbox
-using KronFreeCircuits
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution
 
 include("../helpers.jl")
 

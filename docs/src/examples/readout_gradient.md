@@ -13,7 +13,7 @@ In the dressed basis the evolution depends on the circuit only through its energ
 [`derivatives`](@ref) gives the derivatives of both, and ForwardDiff carries them through QuantumToolbox's `mesolve`.
 
 ```@example rg
-using KronFreeCircuits, QuantumToolbox, ForwardDiff, Optim, SpecialFunctions, SparseArrays, CairoMakie
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox, ForwardDiff, Optim, SpecialFunctions, SparseArrays, CairoMakie
 CairoMakie.activate!(type="png") # hide
 figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "examples")) # hide
 

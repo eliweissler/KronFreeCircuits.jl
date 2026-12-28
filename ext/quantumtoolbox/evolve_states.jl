@@ -1,4 +1,5 @@
-# Many initial states under one operator, in one solve or on several threads (docstring in src/quantumtoolbox.jl).
+# Many initial states under one operator, in one solve or on several threads (docstring in
+# src/timeevolution/quantumtoolbox.jl).
 
 function evolve_states(L::AbstractQuantumObject, states::AbstractVector{<:QuantumObject}, T::Real; shortest_feature=nothing,
                        threads=nothing, stack::Bool=threads === nothing && _on_device(L), reltol=1e-8, abstol=1e-10,

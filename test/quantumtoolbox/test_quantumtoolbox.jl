@@ -39,7 +39,7 @@ end
     @test_logs (:info, _REMINDER) to_lab.(Ref(Frame(ω, false, :bare)), [ψ, ψ, ψ], [0.1, 0.2, 0.3])
     @test_logs to_lab(Frame(ω, true, :bare), Qobj(ρ; dims=3), 0.3)                       # once per session
     # a refused call, whatever it throws, leaves the reminder for the first call that succeeds
-    KronFreeCircuits._REMINDED[] = false
+    KronFreeCircuits.TimeEvolution._REMINDED[] = false
     fb = Frame(ω, false, :bare); fbd = Frame(ω, true, :bare)
     @test_logs @test_throws DimensionMismatch to_lab(fb, ComplexF64[1, 2], 0.1)          # wrong length
     @test_logs @test_throws DimensionMismatch to_lab(fbd, ψ, 0.1)                        # a density frame on a ket
@@ -47,9 +47,9 @@ end
     @test_logs @test_throws DimensionMismatch to_lab(fb, Qobj(ψ; type=Ket(), dims=3), 0.1; density=true)
     @test_logs @test_throws ArgumentError to_lab(fb, ψ, 0.1; density=1)
     @test_logs @test_throws ArgumentError to_lab(fb, [ψ, ψ], 0.1)
-    @test !KronFreeCircuits._REMINDED[]
+    @test !KronFreeCircuits.TimeEvolution._REMINDED[]
     @test_logs (:info, _REMINDER) to_lab(fb, Qobj(ψ; type=Ket(), dims=3), 0.1)
-    @test KronFreeCircuits._REMINDED[]
+    @test KronFreeCircuits.TimeEvolution._REMINDED[]
     @test_logs to_lab(fb, ψ, 0.1)
 end
 

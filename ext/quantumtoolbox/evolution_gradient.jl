@@ -1,4 +1,4 @@
-# The gradient of a loss of the final states by the adjoint method (docstring in src/quantumtoolbox.jl).
+# The gradient of a loss of the final states by the adjoint method (docstring in src/timeevolution/quantumtoolbox.jl).
 #
 # With J a function of the final states x(T) and y(T) its cotangent, a change dH(t) of the Hamiltonian changes J by
 #     dJ = ∫ Im ⟨y(t)| dH(t) |x(t)⟩ dt,     H = 2π [E − E₀ + Σ_k f_k(t) P_k],

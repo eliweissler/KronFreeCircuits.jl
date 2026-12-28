@@ -23,7 +23,7 @@
 #
 #   julia --project=test/quantumtoolbox -t 8 bench/master_equation/hermiticity.jl [--out FILE] [--tend NS]
 using LinearAlgebra, Dates, UUIDs
-using QuantumToolbox, KronFreeCircuits
+using QuantumToolbox, KronFreeCircuits, KronFreeCircuits.TimeEvolution
 import JSON3
 
 # SciMLBase (solve, DiscreteCallback) and OrdinaryDiffEqVerner (Vern9) are dependencies of QuantumToolbox, in the

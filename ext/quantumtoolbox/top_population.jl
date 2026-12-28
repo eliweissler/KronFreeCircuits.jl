@@ -1,11 +1,11 @@
-# The population in the highest quarter of the kept states (docstring in src/quantumtoolbox.jl), the sign that a node keeps
-# too few of them. The last few states alone can miss it, since a drive may not couple to them by symmetry.
+# The population in the highest quarter of the kept states (docstring in src/timeevolution/quantumtoolbox.jl), the
+# sign that a node keeps too few of them. The last few states alone can miss it, since a drive may not couple to them by symmetry.
 
 const TOP_POPULATION = 1e-4                                                # evolution_gradient warns above this
 
 function top_population(sys::System, ψ::QuantumObject, node::Node=sys.root.node; density=nothing)
     _check_node(sys, node)
-    KronFreeCircuits._check_density_kw(density)
+    TimeEvolution._check_density_kw(density)
     _check_state_type(ψ, "top_population")
     n = size(ψ.data, 1); E = energies(sys, node)
     n <= length(E) || throw(DimensionMismatch("top_population takes states on the $(length(E)) kept dressed states, " *

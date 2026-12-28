@@ -1,17 +1,20 @@
 module KronFreeCircuitsQuantumToolboxExt
 
-# QuantumToolbox objects from a materialized System (conventions in src/quantumtoolbox.jl). Dressed objects are plain
-# `Qobj`s; bare-basis ones, the dressed interaction picture and the Liouvillians are `KronFreeSciMLOperator`s over a
-# matrix-free callable (such as a `KronFreeOperator` apply and its drives), inside a `QobjEvo`.
+# QuantumToolbox objects from a materialized System (conventions in src/timeevolution/quantumtoolbox.jl). Dressed
+# objects are plain `Qobj`s; bare-basis ones, the dressed interaction picture and the Liouvillians are
+# `KronFreeSciMLOperator`s over a matrix-free callable (such as a `KronFreeOperator` apply and its drives), inside a
+# `QobjEvo`.
 
 using LinearAlgebra
 using QuantumToolbox
 using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backend
 using KronFreeCircuits
-using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Frame, diagonal, operator, materialized,
+using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, TimeEvolution, diagonal, operator, materialized,
                         _on_storage, adapt
-import KronFreeCircuits: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab,
-                         logical_channel, evolve_states, evolution_gradient, skipped_pulse_check, top_population
+using KronFreeCircuits.TimeEvolution: Frame
+import KronFreeCircuits.TimeEvolution: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian,
+                                       to_lab, logical_channel, evolve_states, evolution_gradient, skipped_pulse_check,
+                                       top_population
 
 const SMO = QuantumToolbox.SciMLOperators
 const SciMLBase = QuantumToolbox.SciMLBase
@@ -442,7 +445,7 @@ end
 # V† ρ V, `density = false` gives V† X for any block, N kets included.
 function to_dressed(sys::System, ψ::QuantumObject, node::Node=sys.root.node; n=nothing, density=nothing)
     _check_node(sys, node)
-    KronFreeCircuits._check_density_kw(density)
+    TimeEvolution._check_density_kw(density)
     _check_state_type(ψ, "to_dressed")
     n = _check_request(sys, node, :dressed, n, Array)
     V = eigenvectors(sys, node)

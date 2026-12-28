@@ -1,4 +1,5 @@
-# The evolution cut to a few dressed states (docstring in src/fidelity.jl), from the final states of `evolve_states`.
+# The evolution cut to a few dressed states (docstring in src/timeevolution/fidelity.jl), from the final states of
+# `evolve_states`.
 
 function logical_channel(sys::System, L::AbstractQuantumObject, frame::Frame, labels::AbstractVector, T::Real,
                          node::Node=sys.root.node; kwargs...)
@@ -13,7 +14,7 @@ function logical_channel(sys::System, L::AbstractQuantumObject, frame::Frame, la
         ψs = evolve_states(L, [Qobj(W[:, k]; dims=N) for k in 1:d], T; kwargs...)
         return W' * reduce(hcat, lab.(ψs))
     end
-    basis = KronFreeCircuits._hermitian_basis(d)
+    basis = TimeEvolution._hermitian_basis(d)
     ρs = evolve_states(L, [Qobj(W * B * W'; dims=N) for B in basis], T; kwargs...)
     S = sum(vec(W' * lab(ρ) * W) * vec(B)' for (ρ, B) in zip(ρs, basis))                   # the map on vec(ρ)
     return function channel(ρ::AbstractMatrix)

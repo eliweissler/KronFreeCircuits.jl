@@ -8,7 +8,7 @@ Each transmon keeps its five lowest states, and the root keeps all 25 product st
 Time is in ns and frequencies in GHz.
 
 ```@example te
-using KronFreeCircuits, QuantumToolbox, LinearAlgebra, CairoMakie
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox, LinearAlgebra, CairoMakie
 CairoMakie.activate!(type="png") # hide
 figdir = mkpath(joinpath(pkgdir(KronFreeCircuits), "docs", "build", "examples")) # hide
 

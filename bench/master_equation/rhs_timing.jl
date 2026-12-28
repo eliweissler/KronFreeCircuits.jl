@@ -19,7 +19,7 @@
 # cases have one set and ignore it.
 # --smoke shrinks every case (K = 40, K = 20 with 2 and 5 operators, 6 states per child) to check the script.
 using LinearAlgebra, Serialization, Statistics, Random, Dates
-using QuantumToolbox, KronFreeCircuits
+using QuantumToolbox, KronFreeCircuits, KronFreeCircuits.TimeEvolution
 using KronFreeCircuits: GivenSystem, Term, Factor, Coefficient, Port
 using CUDA, cuTENSOR
 import JSON3

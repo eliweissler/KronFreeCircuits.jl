@@ -3,7 +3,7 @@
 #   given_model(ns)     GivenSystem children of sizes ns with seeded random matrices, a coupling per neighbouring
 #                       pair, one drive on child 1, complex Hermitian operators unless real=true
 using LinearAlgebra, Serialization, Statistics, Random, Printf
-using QuantumToolbox, KronFreeCircuits
+using QuantumToolbox, KronFreeCircuits, KronFreeCircuits.TimeEvolution
 using KronFreeCircuits: GivenSystem, Term, Factor, Coefficient, Port, KronFreeOperator, AxisTerm, DenseOp
 using CUDA, cuTENSOR
 

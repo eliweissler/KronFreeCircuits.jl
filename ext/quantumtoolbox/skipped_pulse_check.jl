@@ -1,4 +1,4 @@
-# A check for pulses that the solver steps over (docstring in src/quantumtoolbox.jl).
+# A check for pulses that the solver steps over (docstring in src/timeevolution/quantumtoolbox.jl).
 #
 # A solver sees a drive only at a few times in each step. Where nothing else moves the state, its error estimate is zero and
 # its steps grow without limit, so a pulse between those times is lost without a trace. A solver of order p integrates a

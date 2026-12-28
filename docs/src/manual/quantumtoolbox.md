@@ -5,6 +5,7 @@
     After `using KronFreeCircuits, QuantumToolbox`, write them as `KronFreeCircuits.Lanczos()` and `KronFreeCircuits.spectrum`.
 
 With QuantumToolbox loaded, a solved `System` gives QuantumToolbox objects for time evolution.
+The functions for this live in a module of their own, and `using KronFreeCircuits.TimeEvolution` brings them into scope.
 `drive_hamiltonian` builds a driven Hamiltonian for `sesolve`, and `drive_liouvillian` builds a master equation for `mesolve`.
 [Time evolution of two transmons](@ref) runs each workflow once, from a π pulse to a noisy CZ gate.
 This page covers the conventions, and [Limitations and pitfalls](@ref "Time evolution") lists what can go wrong.
@@ -13,7 +14,7 @@ The examples here use two coupled transmons that keep six states each, and the r
 Run them from the package's `test/fixtures/generated` (see [Getting started](@ref)).
 
 ```@example qt
-using KronFreeCircuits, QuantumToolbox, LinearAlgebra
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox, LinearAlgebra
 
 spec = load_spec("two_transmons.json")
 leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(15)]; keep=lowest(6), ports=[(Symbol("phi_$i"), nport())])
@@ -129,7 +130,7 @@ Its energy is `−E_S cos(φ − x)`, or `−E_S cos(x) cos(φ) − E_S sin(x) s
 The circuit is solved at `x0`, and the drives are the change from there.
 
 ```@example squid
-using KronFreeCircuits, QuantumToolbox
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox
 T(c, p) = Term(Coefficient(c, [:E_S, :x0]), [Factor(:phi_1, p)])
 junction = [T("-E_S*cos(x0)", cosphi()), T("-E_S*sin(x0)", sinphi())]
 leaf = Node([:phi_1 => ChargeBasis(20)]; keep=lowest(8), ports=[(:phi_1, cosphi()), (:phi_1, sinphi())])
@@ -156,7 +157,7 @@ A node that keeps too few gives a wrong result without an error.
 Here a flux pulse moves a fluxonium by about a radian and back, once with 8 kept states and once with 24.
 
 ```@example flux
-using KronFreeCircuits, QuantumToolbox
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox
 E_L, T = 1.0, 6.0
 δ(t) = 3.0 * sin(π * t / T)^2                                        # in rad
 spec = load_spec("fluxonium.json")

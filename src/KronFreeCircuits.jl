@@ -22,16 +22,14 @@ export Spec, load_spec, parse_spec, numeric_spec, spec_json, save_spec, substitu
        bare_overlaps, decompose, dressed_index, dressed_state_string, constant_term, GivenSystem, character,
        arithmetic, circuit_quantization, QuantizedCircuit, record_json, save_record, load_record, suggest_bases,
        derivatives, blocks, block_levels, spectrum, phase_wavefunction, charge_wavefunction, port_operator,
-       qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, Frame, to_lab, save_system, load_system,
-       system_nodes, load_node, load_metadata, average_gate_fidelity, logical_channel, evolve_states, evolution_gradient, skipped_pulse_check,
-       top_population
+       save_system, load_system, system_nodes, load_node, load_metadata
 # Supported but not exported (write `KronFreeCircuits.name`): the operator machinery, the custom-solver interface
 # (see the `Solver` docstring), basis augmentation, and types and helpers rarely named directly.
 public LocalOp, DenseOp, DiagonalOp, BandedOp, ShiftOp, localop, apply_axis!, dense, diagonal, realpart, imagpart,
        AxisTerm, KronFreeOperator, infnorm, Solver, solve, resolve, gershgorin_bound, separable_eigenbases, product_seed,
        SavedSolver, SelectionRule, SelectionContext, select, ports_needed, Basis, PromotedSpec, PortCharacter, Derivatives,
        NearDegenerateBlock, differentiate, node_timings, edge_weight, augment, union_basis, BasisSource,
-       AugmentedChild, augmented, charge_port, operator
+       AugmentedChild, augmented, charge_port, operator, TimeEvolution
 
 include("parameters.jl")
 include("spec.jl")
@@ -70,8 +68,7 @@ include("spectrum.jl")
 include("experimental/bo.jl")
 include("dressed.jl")
 include("portoperator.jl")
-include("quantumtoolbox.jl")
-include("fidelity.jl")
+include("timeevolution/TimeEvolution.jl")
 include("wavefunctions.jl")
 include("pyinterface.jl")
 include("experimental/Experimental.jl")

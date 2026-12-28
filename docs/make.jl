@@ -1,7 +1,7 @@
 # Build the documentation site: julia --project=docs docs/make.jl
 # The examples run during the build, with the working directory set to the circuit-quantization-generated specs in
 # test/fixtures/generated, so a page writes `load_spec("transmon.json")` as a user would.
-using Documenter, KronFreeCircuits
+using Documenter, KronFreeCircuits, KronFreeCircuits.TimeEvolution
 
 DocMeta.setdocmeta!(KronFreeCircuits, :DocTestSetup, :(using KronFreeCircuits); recursive=true)
 

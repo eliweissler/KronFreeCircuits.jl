@@ -97,8 +97,11 @@ const _PYINTERFACE_HINT = "load PythonCall to use the circuit-quantization inter
 # The functions whose methods live in an extension, and how to load it.
 const _EXTENSION_HINTS = (
     (:KronFreeCircuitsPythonCallExt, _PYINTERFACE_HINT, (circuit_quantization, record_json, save_record, load_record)),
-    (:KronFreeCircuitsQuantumToolboxExt, _QT_HINT,
-     (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian)))
+    (:KronFreeCircuitsQuantumToolboxExt, TimeEvolution._QT_HINT,
+     (TimeEvolution.qt_hamiltonian, TimeEvolution.qt_operator, TimeEvolution.qt_ket, TimeEvolution.to_dressed,
+      TimeEvolution.drive_hamiltonian, TimeEvolution.drive_liouvillian, TimeEvolution.to_lab, TimeEvolution.evolve_states,
+      TimeEvolution.evolution_gradient, TimeEvolution.top_population, TimeEvolution.skipped_pulse_check,
+      TimeEvolution.logical_channel)))
 
 # A MethodError on one of them while its extension is not loaded says how to load it.
 function _extension_hint(io::IO, exc::MethodError, argtypes, kwargs)
@@ -109,5 +112,5 @@ end
 
 function __init__()
     Base.Experimental.register_error_hint(_extension_hint, MethodError)
-    _REMINDED[] = false                          # once per session, also when a precompile image baked the flag in
+    TimeEvolution._REMINDED[] = false            # once per session, also when a precompile image baked the flag in
 end

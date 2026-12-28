@@ -224,7 +224,8 @@ touches in strictly increasing order (at most one factor per axis), and the iden
 The coefficient keeps its own type (`AxisTerm{typeof(coeff)}`).
 A vector of terms builds a [`KronFreeOperator`](@ref), their sum. A sum of local operators such as
 `KronFreeOperator(dims, [AxisTerm(1.0, [(1, DenseOp(n1))]), AxisTerm(1.0, [(2, DenseOp(n2))])])` is the collective
-`n1 + n2`, which [`drive_liouvillian`](@ref) takes as a collapse operator in the bare basis.
+`n1 + n2`, which [`drive_liouvillian`](@ref KronFreeCircuits.TimeEvolution.drive_liouvillian) takes as a collapse operator
+in the bare basis.
 """
 struct AxisTerm{T<:Number}
     coeff::T

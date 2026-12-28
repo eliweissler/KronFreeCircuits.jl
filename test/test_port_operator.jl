@@ -48,9 +48,12 @@ end
 @testset "QuantumToolbox interface without the extension" begin
     sys = materialize(Node([:phi_1 => ChargeBasis(10)]; keep=lowest(3)), load_spec(fixture("transmon.json")),
                       (E_J=30.0, E_C=1.2, n_g=0.0))
-    err = try KronFreeCircuits.qt_hamiltonian(sys); nothing catch e; e end
-    @test err isa MethodError
-    @test occursin("load QuantumToolbox", sprint(showerror, err))
+    @testset "$f" for f in (qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, to_lab, evolve_states,
+                            evolution_gradient, top_population, skipped_pulse_check, logical_channel)
+        err = try f(sys); nothing catch e; e end
+        @test err isa MethodError
+        @test occursin("load QuantumToolbox", sprint(showerror, err))
+    end
 end
 
 @testset "port_operator: ports a child did not form" begin

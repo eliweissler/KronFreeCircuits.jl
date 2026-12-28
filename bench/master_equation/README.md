@@ -73,14 +73,15 @@ The JSON file holds the run's identity (commit, host, threads, devices) and for 
 ## Baseline against an older checkout
 
 The dressed table path must stay within 5 % of the `master-equation` branch.
-That branch has the dressed tables but neither `c_ops` nor `basis=:bare`, so only `dressed_tables` runs there, and the same script runs it without edits.
-Run the script from this checkout in the older checkout's own QuantumToolbox test environment, whose `[sources]` entry loads the package from that checkout.
+That branch has the dressed tables but neither `c_ops` nor `basis=:bare`, so only `dressed_tables` runs there.
+It has no `KronFreeCircuits.TimeEvolution` module either, so run a copy of the script there without that name in its `using` line.
+Run that copy in the older checkout's own QuantumToolbox test environment, whose `[sources]` entry loads the package from that checkout.
 The older checkout is only read.
-Below `OLD_CHECKOUT` is the path of the older checkout and `THIS_CHECKOUT` that of this one.
+Below `OLD_CHECKOUT` is the path of the older checkout and `COPY` that of the script.
 
 ```bash
 cd OLD_CHECKOUT
-julia --project=test/quantumtoolbox -t 8 THIS_CHECKOUT/bench/master_equation/rhs_timing.jl \
+julia --project=test/quantumtoolbox -t 8 COPY \
     --inputs DIR --cases dressed_tables --budget 10 --out baseline.json
 ```
 

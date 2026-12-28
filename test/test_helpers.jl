@@ -27,3 +27,12 @@ const PYTHON_CODE_USE = r"using\s+PythonCall|import\s+PythonCall|PythonCall\.|py
     end
     @test Base.get_extension(KronFreeCircuits, :KronFreeCircuitsPythonCallExt) === nothing
 end
+
+@testset "time evolution lives in its own module" begin
+    names14 = (:qt_hamiltonian, :qt_operator, :qt_ket, :to_dressed, :drive_hamiltonian, :drive_liouvillian, :Frame, :to_lab,
+               :evolve_states, :evolution_gradient, :top_population, :skipped_pulse_check, :average_gate_fidelity, :logical_channel)
+    TE = KronFreeCircuits.TimeEvolution
+    @test all(n -> Base.isexported(TE, n), names14)
+    @test !any(n -> isdefined(KronFreeCircuits, n), names14)
+    @test Base.ispublic(KronFreeCircuits, :TimeEvolution)
+end

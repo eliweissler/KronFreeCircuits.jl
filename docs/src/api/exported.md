@@ -1,6 +1,6 @@
 # Exported names
 
-Everything `using KronFreeCircuits` brings into scope.
+Everything `using KronFreeCircuits` brings into scope, and the names of its time evolution module.
 
 ### Specs and terms
 
@@ -117,14 +117,10 @@ load_node
 load_metadata
 ```
 
-### Gate fidelity
+### Time evolution module
 
-```@docs
-average_gate_fidelity
-logical_channel
-```
-
-### QuantumToolbox
+`using KronFreeCircuits.TimeEvolution` brings these into scope.
+See [Time evolution with QuantumToolbox](../manual/quantumtoolbox.md).
 
 ```@docs
 qt_hamiltonian
@@ -139,5 +135,7 @@ skipped_pulse_check
 top_population
 Frame
 to_lab
+average_gate_fidelity
+logical_channel
 ```
 

@@ -3,7 +3,7 @@
 ## Public, not exported
 
 The package exports the everyday workflow.
-The operator machinery, the custom-solver interface, basis augmentation and a few rarely named types are public but not exported.
+The operator machinery, the custom-solver interface, basis augmentation, a few rarely named types and the time evolution module are public but not exported.
 Write `KronFreeCircuits.name`, or `using KronFreeCircuits: name`.
 
 ```@docs
@@ -47,6 +47,7 @@ KronFreeCircuits.AugmentedChild
 KronFreeCircuits.augmented
 KronFreeCircuits.charge_port
 KronFreeCircuits.operator
+KronFreeCircuits.TimeEvolution
 ```
 
 ## Experimental module

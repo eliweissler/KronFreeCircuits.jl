@@ -1,5 +1,5 @@
 # The error that rate tables add to a gate, to first order in the rates, for evolution_gradient (docstring in
-# src/quantumtoolbox.jl).
+# src/timeevolution/quantumtoolbox.jl).
 #
 # A collapse operator L takes a state ψ_c out of its path at the rate ⟨ψ_c|L†L|ψ_c⟩ − |⟨ψ_c|L|ψ_c⟩|². Averaged over all
 # normalized ψ_c in the space of the m starts, with D = ψψ†, s = diag(D) and c = 1/(m(m + 1)), the operators
