@@ -1,0 +1,102 @@
+const _OPTIMIZE_HINT = "load QuantumToolbox and OptimizationOptimJL to use optimize_pulse (`using QuantumToolbox, OptimizationOptimJL`)"
+
+"""
+    optimize_pulse(gate_loss(target, labels), sys, drives, node=root; max_amplitude,
+                   free=(:cosine, :sine, :frequencies), bounds=(;), logarithm=true, solver=nothing, maxiters=200,
+                   maxtime=nothing, callback=nothing, reltol=1e-8, abstol=reltol/10, alg=Vern7(), kwargs...)
+    optimize_pulse(loss, sys, drives, ψ0, node=root; max_amplitude, kwargs...)
+        -> (; pulses, drives, value, start_value, check, history, retcode, solution)
+
+Change the pulses in `drives` so that the loss gets small, with the gradient of [`evolution_gradient`](@ref) and a
+solver of Optimization.jl. The defaults are a quick start. They find a minimum near the start and not the best pulse
+there is, so a good gate may take several starts.
+
+The first form is for a gate and takes a [`gate_loss`](@ref). The second form takes a loss of your own and its start
+states `ψ0`, both as in [`evolution_gradient`](@ref).
+
+```julia
+using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox, OptimizationOptimJL
+
+pulse = TonePulse(25.0; frequencies=[0.5, 7.0], cosine=[0.3, 0.3])
+rough = optimize_pulse(loss, sys, [(:phi_1, nport()) => pulse]; max_amplitude=0.8)
+
+full = WaveformPulse(rough.pulses[1], 25.0; band=(0, 10))            # then the whole waveform, with decay
+fine = optimize_pulse(loss, sys, [(:phi_1, nport()) => full]; max_amplitude=0.8, jumps=R)
+```
+
+`drives` is a vector with one entry per port.
+- `port => pulse` is a [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) that moves.
+- `port => (pulse, (x, θ) -> value)` drives the port with a function of the value `x` of the pulse and of the circuit
+  parameters `θ`, which are `sys.θ`. A flux pulse on an inductor is `(pulse, (x, θ) -> θ.E_L * x)`. ForwardDiff takes
+  the derivative along `x`.
+- `port => f` with a function `f(p, t)` stays fixed, and so does `port => (f, (x, θ) -> value)`.
+- The same pulse object under several ports is one pulse. Two pulses with equal numbers are two.
+
+At least one drive must be a pulse, and all pulses must have the same length. The gate ends with them.
+
+What moves
+- `free` names the parameters of a `TonePulse` that move. A name from its `shape`, such as `:sigma`, may be among them
+  and then needs an entry in `bounds`. A `WaveformPulse` always moves with all its coefficients. An empty tuple keeps a
+  pulse of either kind fixed.
+- `max_amplitude` limits `|pulse(t)|` at all times, in the units of the pulse and before the map of its drive. A penalty
+  added to the loss keeps the limit, so a start above it is allowed. The result can still pass the limit a little, and by
+  more if the loss stays large. Above 1% there is a warning.
+- `bounds` gives limits by name, as in `bounds=(frequencies=(-0.05, 0.05), sigma=(2.0, 8.0))`. The limits of
+  `:frequencies` count from the start value of each tone, in GHz. All others are absolute, so `sigma` stays between 2
+  and 8 ns here. An entry holds for every tone. A frequency without an entry has no limit.
+- A start value outside its bounds throws an error. One closer to a limit than 1% of the range is moved in to there,
+  since it could not leave the limit otherwise. A free `ramp` or `sigma` needs a lower limit above zero.
+- With several different pulses, `max_amplitude`, `free` and `bounds` may each be a vector with one entry per pulse, in
+  the order in which the pulses appear in `drives`.
+
+The solver
+- `logarithm=true` minimizes the logarithm of the loss, which must not be negative then. A loss below 1e-12 counts as
+  zero. Pass `logarithm=false` for a loss with another sign.
+- `solver` is an algorithm of Optimization.jl. The default is BFGS with a backtracking line search, which stops when
+  three steps in a row leave the loss as it is. For solvers other than those of Optim load their package too. A solver
+  that needs second derivatives throws an error.
+- A solver that uses no gradient, such as `ParticleSwarm()`, needs `bounds` for `:frequencies` as well. The amplitudes
+  then stay within `±max_amplitude`, or 1.1 times the start if that is more. Give `bounds` for them if the envelope is a
+  function of yours with a peak below one.
+- `maxiters`, `maxtime` in seconds and `callback` go to `solve` of Optimization.jl. `callback(state, l)` gets the value
+  `l` that the solver sees, which is the logarithm to base 10 of the loss with its penalty, and ends the run when it
+  returns `true`. `state.u` holds the changes of the parameters from the start in scaled units.
+- `reltol`, `abstol` and `alg` are for the evolution. All other keywords go to [`evolution_gradient`](@ref), such as
+  `jumps`, `dephasing`, `shortest_feature` and `tstops`.
+
+The result is a named tuple.
+- `pulses` has the distinct pulses in the order of `drives`.
+- `drives` has these pulses and their maps as plain `port => f` pairs, for [`drive_hamiltonian`](@ref),
+  [`drive_liouvillian`](@ref) or `evolution_gradient`.
+- `value` is the loss of these pulses, without the penalty. `start_value` is the loss at the start, after any move away
+  from a limit.
+- `check` is `value` again at a hundred times tighter tolerances. There is a warning when the two differ by more than 10%
+  and by more than 1e-8. Run again from the result with a smaller `reltol` then.
+- `history` has the loss of every simulation, the first one at the start.
+- `retcode` and `solution` are those of the solver. A stop by the callback or a line search that finds nothing better
+  gives `Failure`, and the pulses are good all the same.
+
+The result is the best point of the run, by the loss with its penalty. An error or an interrupt during the run gives a
+warning and not a lost result. Then `retcode` is `Failure`, `check` is `NaN` and `solution` is `nothing`. If only the
+last check fails, `check` alone is `NaN`. An error at the start is thrown.
+
+Some things to look at before you trust a pulse
+- Repeat the last evolution with more kept states. A strong pulse can use more of them than the start did. A warning
+  comes when the final pulse reaches the highest quarter of the kept states.
+- The noise of `jumps` and `dephasing` counts to first order. Check the result with `drive_liouvillian` and
+  [`logical_channel`](@ref).
+- The limit of the amplitude is kept on a grid with at least 200 points and 16 per period of the highest tone. The width
+  of an envelope of yours is not known, so a peak narrower than a few hundredths of the pulse can pass the limit. The
+  last check for the warning uses ten times as many points.
+- A tone at zero frequency with zero `sine` keeps both, since the loss has no slope along them. Start such a tone at a
+  small frequency if it should move.
+
+Defined by an extension, so $_OPTIMIZE_HINT.
+"""
+function optimize_pulse end
+
+# The `value` of `evolution_gradient` from the solve forward in time alone. The method is in the QuantumToolbox extension.
+function _loss_value end
+
+# A gate loss with the numbers of the kept states as its labels, so that a run looks these up once, in the same extension.
+function _numbered end

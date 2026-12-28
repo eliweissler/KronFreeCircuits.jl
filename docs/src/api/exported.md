@@ -140,5 +140,6 @@ to_lab
 average_gate_fidelity
 logical_channel
 gate_loss
+optimize_pulse
 ```
 

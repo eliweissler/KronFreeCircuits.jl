@@ -101,7 +101,8 @@ const _EXTENSION_HINTS = (
      (TimeEvolution.qt_hamiltonian, TimeEvolution.qt_operator, TimeEvolution.qt_ket, TimeEvolution.to_dressed,
       TimeEvolution.drive_hamiltonian, TimeEvolution.drive_liouvillian, TimeEvolution.to_lab, TimeEvolution.evolve_states,
       TimeEvolution.evolution_gradient, TimeEvolution.top_population, TimeEvolution.skipped_pulse_check,
-      TimeEvolution.logical_channel)))
+      TimeEvolution.logical_channel)),
+    (:KronFreeCircuitsOptimizationExt, TimeEvolution._OPTIMIZE_HINT, (TimeEvolution.optimize_pulse,)))
 
 # A MethodError on one of them while its extension is not loaded says how to load it.
 function _extension_hint(io::IO, exc::MethodError, argtypes, kwargs)

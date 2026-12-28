@@ -16,25 +16,15 @@
 function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
                             node::Node=sys.root.node; shortest_feature=nothing, wrt=(), params=QuantumToolbox.NullParameters(),
                             reltol=1e-6, abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
-    loss isa TimeEvolution.GateLoss && throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
+    loss isa TimeEvolution.GateLoss && _no_start()
     _check_node(sys, node)
     _check_drives(drives)
-    E = energies(sys, node); n = length(E)
-    portkeys = [k for (k, _) in drives]
-    fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
-    ports = [_drive_port(sys, k, node, n) for k in portkeys]
-    R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
-    ports = Matrix{R}[P for P in ports]
-    _check_start(ψ0, n, T)
-    noise = _first_order_noise(jumps, dephasing, ψ0)
-    dcircuit = _circuit_derivatives(sys, wrt, portkeys, node)
-
-    H, frame = drive_hamiltonian(sys, Pair[k => f for (k, f) in zip(portkeys, fs)], node; frame=:interaction)
+    dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
+    (; E, fs, ports, noise, problem, frame) =
+        _forward_problem(sys, drives, ψ0, T, node; shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
+    n = length(E); R = eltype(eltype(ports))
     lab(ψ, t) = to_lab(frame, ψ, t; density=false)
-    problem = sesolveProblem(H, ψ0, [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
-                             callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
-    forward = SciMLBase.solve(problem, alg; save_everystep=true, dense=true)
-    SciMLBase.successful_retcode(forward) || error("the solve forward in time stopped with $(forward.retcode)")
+    forward = _solve_forward(problem, alg; dense=true)
 
     ψT = lab(forward.u[end], T)
     value, cotangent = _checked_loss(loss(copy(ψT)), ψT)
@@ -72,13 +62,9 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     end
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
 
-    reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
-        "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept states" maxlog=10
-
     dR, dg = noise === nothing ? (nothing, nothing) : _rate_derivatives(noise)
     added = noise === nothing ? 0.0 : dot(noise.rates, dR) + dot(noise.g, dg)
-    added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *
-        "order in them. Use drive_liouvillian" maxlog=10
+    _warn_unreliable(reached, added, n)
 
     dE, dP = integral.energies, integral.ports
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
@@ -90,17 +76,81 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
 end
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
     _drives_form(drives)
+@noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
 # A gate loss sees the block of the final states on its labels, and the evolution starts from the same dressed states.
 function evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...)
-    _check_node(sys, node)
-    idx = _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
+    idx, ψ0 = _gate_start(loss, sys, node)
     function on_states(ψ)
         J, B = TimeEvolution._gate_cotangent(loss, ψ[idx, :])
         y = zero(ψ); y[idx, :] = B
         return J, y
     end
-    return evolution_gradient(on_states, sys, drives, qt_ket(sys, loss.labels, node), T, node; kwargs...)
+    return evolution_gradient(on_states, sys, drives, ψ0, T, node; kwargs...)
+end
+_gate_start(loss, sys, node) = (idx = _gate_labels(loss, sys, node); (idx, qt_ket(sys, idx, node)))
+function _gate_labels(loss, sys, node)
+    _check_node(sys, node)
+    return _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
+end
+TimeEvolution._numbered(loss::TimeEvolution.GateLoss, sys::System, node::Node) =
+    TimeEvolution.GateLoss(loss.target, _gate_labels(loss, sys, node), loss.correction)
+
+# The `value` of evolution_gradient from the solve forward in time alone, for the same loss. `maxlog=nothing` always warns.
+function TimeEvolution._loss_value(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node=sys.root.node;
+                                   alg=QuantumToolbox.DP5(), maxlog=10, kwargs...)
+    loss isa TimeEvolution.GateLoss && _no_start()
+    return _forward_value(ψ -> first(_checked_loss(loss(copy(ψ)), ψ)), sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+end
+function TimeEvolution._loss_value(loss::TimeEvolution.GateLoss, sys::System, drives::AbstractVector, T::Real,
+                                   node::Node=sys.root.node; alg=QuantumToolbox.DP5(), maxlog=10, kwargs...)
+    idx, ψ0 = _gate_start(loss, sys, node)
+    return _forward_value(ψ -> TimeEvolution._value(loss, ψ[idx, :]), sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+end
+function _forward_value(value, sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+    _check_node(sys, node)
+    _check_drives(drives)
+    (; E, noise, problem, frame) = _forward_problem(sys, drives, ψ0, T, node; kwargs...)
+    forward = _solve_forward(problem, alg; dense=noise !== nothing)
+    added = 0.0
+    if noise !== nothing
+        rule = _gauss_rule(_points_per_panel(alg)); x = similar(forward.u[end])
+        for (a, b) in zip(forward.t, Iterators.drop(forward.t, 1)), (t, w) in _gauss_points(a, b, 1, rule)
+            added += w * _noise_rate(noise, forward(x, t))
+        end
+    end
+    top = _top_states(E)
+    _warn_unreliable(maximum(ψ -> _top_population(ψ, top), forward.u), added, length(E); maxlog)
+    return Float64(value(to_lab(frame, forward.u[end], T; density=false)) + added)
+end
+
+# What both need for the solve forward in time, after the checks of the node and of the form of the drives
+function _forward_problem(sys, drives, ψ0, T, node; shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
+                          abstol=reltol / 10, tstops=Float64[], jumps=nothing, dephasing=nothing)
+    E = energies(sys, node); n = length(E)
+    fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
+    ports = [_drive_port(sys, k, node, n) for (k, _) in drives]
+    R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
+    ports = Matrix{R}[P for P in ports]
+    _check_start(ψ0, n, T)
+    noise = _first_order_noise(jumps, dephasing, ψ0)
+    H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; frame=:interaction)
+    problem = sesolveProblem(H, ψ0, [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
+                             callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
+    return (; E, fs, ports, noise, problem, frame)
+end
+function _solve_forward(problem, alg; dense)
+    forward = SciMLBase.solve(problem, alg; save_everystep=true, dense)
+    SciMLBase.successful_retcode(forward) || error("the solve forward in time stopped with $(forward.retcode)")
+    return forward
+end
+
+function _warn_unreliable(reached, added, n; maxlog=10)
+    reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
+        "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept states" maxlog
+    added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *
+        "order in them. Use drive_liouvillian" maxlog
+    return nothing
 end
 
 # The integrals over the points visited so far, and the overlap matrix G of the last one

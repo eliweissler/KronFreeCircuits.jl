@@ -1,0 +1,291 @@
+# optimize_pulse through Optimization.jl (docstring in src/timeevolution/optimize_pulse.jl).
+#
+# The solver sees one vector u of scaled changes, zero at the start. One simulation at u gives the loss and its cotangent
+# along each drive, and the chain rule takes that through the map of the drive, the pulse and the scales to a gradient in u.
+module KronFreeCircuitsOptimizationExt
+
+using ForwardDiff: ForwardDiff
+using OptimizationOptimJL: OptimizationOptimJL, Optim
+using QuantumToolbox: QuantumToolbox, QuantumObject
+using KronFreeCircuits: System, Node
+using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, evolution_gradient, _loss_value, _numbered,
+                                      _parameters, _with_parameters, _pull, _top_frequency
+import KronFreeCircuits.TimeEvolution: optimize_pulse
+
+const OptimizationBase = OptimizationOptimJL.OptimizationBase
+const SciMLBase = OptimizationOptimJL.SciMLBase
+const Pulse = Union{TonePulse,WaveformPulse}
+
+const FLOOR = 1e-12                       # in the logarithm of the loss
+const LIMIT = 0.998                       # the penalty starts at this part of max_amplitude
+const EDGE = 0.01                         # a start this near a limit, per range, moves in, since the smooth map has no slope there
+
+optimize_pulse(loss::GateLoss, sys::System, drives, node::Node=sys.root.node; kwargs...) =
+    _optimize(_numbered(loss, sys, node), sys, drives, (), node; kwargs...)
+optimize_pulse(loss, sys::System, drives, ψ0::QuantumObject, node::Node=sys.root.node; kwargs...) =
+    _optimize(loss, sys, drives, (ψ0,), node; kwargs...)
+
+function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :sine, :frequencies), bounds=(;), logarithm=true,
+                   solver=nothing, maxiters=200, maxtime=nothing, callback=nothing, reltol=1e-8, abstol=reltol / 10,
+                   alg=QuantumToolbox.Vern7(), kwargs...)
+    haskey(kwargs, :wrt) && throw(ArgumentError(
+        "wrt asks for derivatives that optimize_pulse does not return. Leave it out and call evolution_gradient on the final drives"))
+    solver !== nothing && SciMLBase.requireshessian(solver) && throw(ArgumentError("solver = $(nameof(typeof(solver))) needs second " *
+        "derivatives, which optimize_pulse does not have. Take one that needs the gradient at most, such as BFGS() or LBFGS()"))
+    gradient = solver === nothing || SciMLBase.requiresgradient(solver)
+    boxed = !gradient || SciMLBase.requiresbounds(solver)                  # every parameter then needs limits
+    # Optim takes no limits for these two, so the smooth map of a Parameter keeps them
+    mapped = !boxed || solver isa Union{Optim.NelderMead,Optim.SimulatedAnnealing}
+    moving, parts = _moving(drives, max_amplitude, free, bounds, boxed)
+    T = first(moving).start.T
+    problem = PulseProblem(loss, sys, ψ0, T, node, first.(drives), parts, moving, mapped, logarithm, gradient,
+                           (; kwargs..., reltol, abstol, alg))
+    run = Run(problem)
+    u = zeros(sum(m -> length(m.parameters), moving))
+    first_point = _visit!(run, u)                                          # an error here is thrown
+
+    f = (u, _) -> _visit!(run, u).objective
+    grad = (G, u, _=nothing) -> copyto!(G, _visit!(run, u).gradient)
+    objective = gradient ? OptimizationBase.OptimizationFunction(f; grad) : OptimizationBase.OptimizationFunction(f)
+    box = mapped ? (;) : _box(moving)
+    options = solver === nothing ? _default_options(logarithm) : (;)
+    solution, check = nothing, NaN
+    try
+        solution = OptimizationBase.solve(OptimizationBase.OptimizationProblem(objective, u; box...),
+                                          solver === nothing ? _default_solver() : solver; maxiters, maxtime,
+                                          options..., (callback === nothing ? (;) : (; callback))...)
+        final = _drives_at(problem, run.best.pulses)
+        check = _loss_value(loss, sys, final, ψ0..., T, node; problem.kwargs..., reltol=reltol / 100, abstol=abstol / 100, maxlog=nothing)
+    catch e
+        solution === nothing && run.visits == 1 && rethrow()               # the solver itself failed, and nothing is lost
+        @warn "optimize_pulse: stopped by an error. The result is the best pulse up to there, without the check at a " *
+              "tighter tolerance.\n" * sprint(showerror, e)
+    end
+    best = run.best
+    run.visits == 1 && solution !== nothing && @warn "optimize_pulse: the solver stopped at the start and nothing moved. The " *
+        "loss may have no slope there along the free parameters. Start from another pulse or free other parameters"
+    abs(check - best.value) > max(0.1abs(best.value), 1e-8) && @warn "optimize_pulse: the loss is $(best.value), but $check at a " *
+        "hundred times tighter tolerance. Run again from the result with a smaller reltol than $reltol"
+    for (m, pulse) in zip(moving, best.pulses)
+        _warn_peak(pulse, m.amplitude)
+    end
+    return (; best.pulses, drives=_drives_at(problem, best.pulses), best.value, start_value=first_point.value, check, run.history,
+            retcode=solution === nothing ? SciMLBase.ReturnCode.Failure : solution.retcode, solution)
+end
+
+# BFGS with a line search that needs no gradient, and a first step of a tenth of the scales
+_default_solver() = Optim.BFGS(; linesearch=Optim.LineSearches.BackTracking(order=3), initial_stepnorm=0.1)
+# It stops after three steps in a row that change the loss by about 1e-7 of its value. Without this, half of the
+# simulations of a run can go into steps that change nothing.
+_default_options(logarithm) = (; successive_f_tol=2, (logarithm ? (; abstol=1e-7) : (; reltol=1e-7))...)
+
+# ---- the free parameters
+
+struct Parameter
+    name::Symbol
+    start::Float64
+    scale::Float64
+    limits::Union{Nothing,Tuple{Float64,Float64}}
+end
+
+# x and dx/du for a solver that keeps the limits itself or a parameter without any, x = start + scale u. The smooth map is
+# x = middle + half sin(φ + scale u/half), which starts with the slope scale if it starts in the middle.
+function _moved(q::Parameter, u, mapped)
+    mapped && q.limits !== nothing || return (q.start + q.scale * u, q.scale)
+    lo, hi = q.limits; middle, half = (lo + hi) / 2, (hi - lo) / 2
+    s, c = sincos(asin((q.start - middle) / half) + q.scale * u / half)
+    return (clamp(middle + half * s, lo, hi), q.scale * c)
+end
+
+function _box(moving)
+    parameters = reduce(vcat, [m.parameters for m in moving])
+    side(i) = [(q.limits[i] - q.start) / q.scale for q in parameters]
+    return (; lb=side(1), ub=side(2))
+end
+
+# One distinct pulse, its free parameters and the numbers of its drives
+struct Moving{P<:Pulse,F}
+    start::P
+    free::F
+    amplitude::Float64
+    parameters::Vector{Parameter}
+    drives::Vector{Int}
+end
+
+# The distinct pulses in the order of the drives, and for each drive its function and its map or nothing
+function _moving(drives, max_amplitude, free, bounds, boxed)
+    drives isa AbstractVector && all(d -> d isa Pair, drives) || throw(ArgumentError(
+        "drives must be a Vector of pairs port => pulse, as [(:phi_1, nport()) => pulse], got a $(typeof(drives))"))
+    parts = map(d -> _parts(d.second), drives)
+    pulses = Pulse[]
+    for (f, _) in parts
+        f isa Pulse && !any(p -> p === f, pulses) && push!(pulses, f)
+    end
+    isempty(pulses) && throw(ArgumentError("no drive is a pulse, so there is nothing to optimize. Give port => pulse with a " *
+                                           "TonePulse or a WaveformPulse, or port => (pulse, (x, θ) -> value)"))
+    allequal(p.T for p in pulses) || throw(ArgumentError(
+        "all pulses must have the same length T, got $(join([p.T for p in pulses], ", ", " and ")) ns"))
+    A, names, limits = _per_pulse.((max_amplitude, free, bounds), (:max_amplitude, :free, :bounds), length(pulses))
+    shared = !(bounds isa AbstractVector) && any(p -> p isa TonePulse, pulses)
+    moving = map(pulses, A, names, limits) do pulse, a, free, b
+        a isa Real && 0 < a < Inf || throw(ArgumentError("max_amplitude must be positive and finite, got $(repr(a))"))
+        free isa Tuple{Vararg{Symbol}} || throw(ArgumentError(
+            "free must be a tuple of names, such as (:cosine,) with the comma, or a vector with one tuple per pulse, got $(repr(free))"))
+        allunique(free) || throw(ArgumentError("free names a parameter twice, in $free. Give each name once"))
+        b isa NamedTuple || throw(ArgumentError("bounds must be a NamedTuple such as (sigma=(2.0, 8.0),) with the comma, or a " *
+                                                "vector with one per pulse, got $(repr(b))"))
+        for (name, limit) in pairs(b)
+            limit isa Tuple{Real,Real} && all(isfinite, limit) && limit[1] < limit[2] ||
+                throw(ArgumentError("bounds must give a finite (low, high) with low < high for $name, got $(repr(limit))"))
+            name in (pulse isa TonePulse ? free : ()) || pulse isa WaveformPulse && shared || throw(ArgumentError(
+                "bounds holds $name, which is not a free parameter of the $(nameof(typeof(pulse))). Leave it out" *
+                (pulse isa TonePulse ? " or add it to free" : ", since max_amplitude is the limit of a waveform")))
+        end
+        parameters = isempty(free) ? Parameter[] : _free_parameters(pulse, free, b, a, boxed)
+        Moving(pulse, free, Float64(a), parameters, findall(p -> p[1] === pulse, parts))
+    end
+    all(m -> isempty(m.parameters), moving) && throw(ArgumentError("free is empty, so no pulse can move. Name a parameter in it"))
+    return moving, parts
+end
+_parts(f) = f isa Tuple ? throw(ArgumentError(
+    "a drive must be port => pulse or port => (pulse, (x, θ) -> value), got a tuple of $(join(typeof.(f), ", "))")) : (f, nothing)
+_parts(f::Tuple{Any,Any}) = f[2] isa Pulse ? throw(ArgumentError(
+    "a drive with a map has the pulse first, as port => (pulse, (x, θ) -> value)")) : f
+
+function _per_pulse(x, name, n)
+    x isa AbstractVector || return fill(x, n)
+    length(x) == n || throw(ArgumentError("$name has $(length(x)) entries and the drives hold $n distinct pulse(s). Give one entry for each"))
+    return x
+end
+
+_names(pulse::WaveformPulse, free) = fill(:coefficients, length(pulse.coefficients))
+_names(pulse::TonePulse, free) = [name for name in free for _ in 1:(haskey(pulse.shape, name) ? 1 : length(pulse.frequencies))]
+
+function _free_parameters(pulse, free, bounds, A, boxed)
+    return map(_parameters(pulse, free), _names(pulse, free)) do x, name
+        frequency = name === :frequencies; amplitude = name in (:cosine, :sine, :coefficients)
+        limits = if haskey(bounds, name)
+            Float64.(bounds[name]) .+ (frequency ? x : 0.0)
+        elseif amplitude
+            boxed ? (-1, 1) .* max(A, 1.1abs(x)) : nothing
+        else
+            frequency && !boxed ? nothing : _no_limits(name)
+        end
+        limits === nothing && return Parameter(name, x, frequency ? 1 / pulse.T : A, nothing)
+        lo, hi = limits
+        lo <= x <= hi || throw(ArgumentError("the start value $x of $name lies outside its bounds ($lo, $hi). " *
+            (frequency ? "Those of the frequencies count from the start, so low must not be above zero nor high below it" : "Change one of the two")))
+        if pulse isa TonePulse && pulse.envelope isa Symbol && name in (:sigma, :ramp)       # a pulse on the way would throw
+            lo > 0 || throw(ArgumentError("bounds for $name must start above zero, got $lo"))
+            name === :ramp && hi > pulse.T / 2 && throw(ArgumentError(
+                "bounds for ramp must end at T/2 = $(pulse.T / 2) ns or below, since there is a ramp at each end, got $hi"))
+        end
+        scale = amplitude ? A : frequency ? 1 / pulse.T : (hi - lo) / 2
+        return Parameter(name, clamp(x, lo + EDGE * (hi - lo), hi - EDGE * (hi - lo)), scale, limits)
+    end
+end
+_no_limits(name) = throw(ArgumentError(name === :frequencies ?
+    "bounds has no limits for frequencies, which this solver needs. Give them relative to the start, as (frequencies=(-0.05, 0.05),)" :
+    "bounds has no limits for $name, which a free shape parameter needs. Give them as ($name=(low, high),)"))
+
+# ---- one simulation
+
+struct PulseProblem{L,S<:Tuple,K<:NamedTuple}
+    loss::L
+    sys::System
+    ψ0::S                                  # empty for a gate loss, which makes its own start states
+    T::Float64
+    node::Node
+    ports::Vector
+    parts::Vector                          # of each drive, its function and its map or nothing
+    moving::Vector
+    mapped::Bool                           # whether the smooth map keeps the limits
+    logarithm::Bool
+    gradient::Bool
+    kwargs::K                              # of evolution_gradient
+end
+
+# The drives as port => f(p, t), with other pulses in place of those of the start
+function _drives_at(problem, pulses)
+    θ = problem.sys.θ
+    return map(eachindex(problem.ports)) do k
+        i = findfirst(m -> k in m.drives, problem.moving); f, g = problem.parts[k]
+        i === nothing || (f = pulses[i])
+        problem.ports[k] => (g === nothing ? f : (p, t) -> g(f(p, t), θ))
+    end
+end
+
+function _evaluate(problem, u)
+    moving = problem.moving
+    i = 0
+    moved = map(moving) do m
+        n = length(m.parameters); part = u[i+1:i+n]; i += n
+        _moved.(m.parameters, part, problem.mapped)
+    end
+    pulses = [isempty(x) ? m.start : _with_parameters(m.start, m.free, first.(x)) for (m, x) in zip(moving, moved)]
+    args = (problem.loss, problem.sys, _drives_at(problem, pulses), problem.ψ0..., problem.T, problem.node)
+    r = problem.gradient ? evolution_gradient(args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
+    problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
+        "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
+    penalties = [_penalty(pulse, m.amplitude) for (m, pulse) in zip(moving, pulses)]
+    total = (problem.logarithm ? max(r.value, 0) : r.value) + sum(p -> p.value, penalties)
+    point = (; pulses, value=Float64(r.value), objective=problem.logarithm ? log10(total + FLOOR) : total)
+    problem.gradient || return point
+
+    outer = problem.logarithm ? 1 / (log(10) * (total + FLOOR)) : 1.0
+    seen = problem.logarithm && r.value < 0 ? 0.0 : 1.0                    # the logarithm takes a loss below zero as zero
+    gradient = reduce(vcat, map(moving, moved, pulses, penalties) do m, x, pulse, penalty
+        isempty(x) && return Float64[]
+        d = seen .* sum(r.drives[:, k] .* _slopes(problem.parts[k][2], pulse, r.times, problem.sys.θ) for k in m.drives)
+        g = _pull(pulse, m.free, [r.times; penalty.times], [d; penalty.slope])
+        bad = findfirst(!isfinite, g)
+        bad === nothing || throw(ArgumentError("the derivative along $(m.parameters[bad].name) is $(g[bad]). The envelope or the " *
+                                               "map of a drive may have no derivative at one of its values"))
+        outer .* last.(x) .* g
+    end)
+    return (; point..., gradient)
+end
+
+# the derivative of the map of a drive along the value of its pulse
+_slopes(::Nothing, pulse, times, θ) = 1.0
+_slopes(g, pulse, times, θ) = [ForwardDiff.derivative(x -> g(x, θ), pulse(t)) for t in times]
+
+# 100 times the mean of (|f| − 0.998A)² where it is positive, over A², and its derivative along f at each time
+function _penalty(pulse, A)
+    times = _grid(pulse); n = length(times)
+    f = pulse.(times); over = max.(abs.(f) .- LIMIT * A, 0.0)
+    return (; value=100 * sum(abs2, over) / (n * A^2), times, slope=200 / (n * A^2) .* over .* sign.(f))
+end
+_grid(pulse, finer=1) = range(0, pulse.T; length=finer * max(200, ceil(Int, 16 * pulse.T * _top_frequency(pulse))))
+
+# The finer grid also finds a peak of a user's envelope that is too narrow for the grid of the penalty.
+function _warn_peak(pulse, A)
+    peak = maximum(t -> abs(pulse(t)), _grid(pulse, 10))
+    peak > 1.01A && @warn "optimize_pulse: the pulse reaches $peak, above max_amplitude = $A. The loss may need a larger " *
+        "amplitude. Run again with a longer pulse, or with a lower max_amplitude to stay below this one"
+    return nothing
+end
+
+# ---- a run
+
+mutable struct Run{P<:PulseProblem}
+    const problem::P
+    const history::Vector{Float64}
+    const points::Dict{Vector{Float64},Any}    # u => what `_evaluate` returned
+    visits::Int                                # also counts a simulation that failed
+    best::Any
+    Run(problem) = new{typeof(problem)}(problem, Float64[], Dict{Vector{Float64},Any}(), 0, nothing)
+end
+
+# The point at u, from memory if a solver asks again, as it does for the gradient after the value.
+function _visit!(run::Run, u)
+    return get!(run.points, copy(u)) do
+        run.visits += 1
+        point = _evaluate(run.problem, u)
+        push!(run.history, point.value)
+        (run.best === nothing || point.objective < run.best.objective) && (run.best = point)
+        point
+    end
+end
+
+end # module

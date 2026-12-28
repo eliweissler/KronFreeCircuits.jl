@@ -27,4 +27,5 @@ include("../helpers.jl")
     include("test_skipped_pulse.jl")
     include("test_cosine_drives.jl")
     include("test_kept_states.jl")
+    include("test_optimize_pulse.jl")
 end

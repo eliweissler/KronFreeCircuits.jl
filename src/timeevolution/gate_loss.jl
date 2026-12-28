@@ -8,8 +8,9 @@ end
 """
     gate_loss(target, labels; correction=I)
 
-The average gate infidelity as a loss for [`evolution_gradient`](@ref), one minus [`average_gate_fidelity`](@ref).
-Leakage counts as an error. No start states are needed, since the loss makes them from the labels.
+The average gate infidelity as a loss for [`evolution_gradient`](@ref) and [`optimize_pulse`](@ref), one minus
+[`average_gate_fidelity`](@ref). Leakage counts as an error. No start states are needed, since the loss makes them from
+the labels.
 
 - `target` is the unitary matrix of the gate on the logical states.
 - `labels` lists the logical states as in [`logical_channel`](@ref), one for each row of `target` and in the same order.

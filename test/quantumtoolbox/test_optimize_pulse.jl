@@ -1,0 +1,176 @@
+# optimize_pulse on an X gate of the first of two transmons, and the value of evolution_gradient without its gradient. The
+# circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl.
+using OptimizationOptimJL: NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
+
+@testset "optimize_pulse" begin
+    X = [0 1; 1 0]; phases = U -> Diagonal(cis.(-angle.(diag(U * X')))); ls = [(1, 1), (2, 1)]
+    sys = eg_solve(eg_root(9)); E = energies(sys); f = E[dressed_index(sys, ls[2])] - E[dressed_index(sys, ls[1])]
+    loss = gate_loss(X, ls; correction=phases); start = TonePulse(12.0; frequencies=[f + 0.02], cosine=[0.06]); key = EG_KEYS[1]
+    r = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4)
+    @test r.value < 1e-3 < r.start_value
+    @test r.value ≈ r.check rtol = 0.1
+    @test r.value ≈ minimum(r.history) rtol = 0.1
+    @test maximum(t -> abs(r.pulses[1](t)), 0:0.01:12) <= 0.4 * 1.01
+    @test r.value ≈ evolution_gradient(loss, sys, r.drives, 12.0; reltol=1e-9).value atol = 1e-7       # ready to use again
+    w = optimize_pulse(loss, sys, [key => WaveformPulse(r.pulses[1], 12.0; band=(0, 20))]; max_amplitude=0.4, maxiters=20)
+    @test w.value <= r.value * 1.05
+
+    # a start above the limit
+    high = optimize_pulse(loss, sys, [key => TonePulse(12.0; frequencies=[f], cosine=[0.5])]; max_amplitude=0.3)
+    @test maximum(t -> abs(high.pulses[1](t)), 0:0.01:12) <= 0.3 * 1.01 && high.value < high.start_value
+
+    # what moves
+    only_amp = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, free=(:cosine,), maxiters=3).pulses[1]
+    @test only_amp.frequencies == start.frequencies && only_amp.sine == start.sine && only_amp.cosine != start.cosine
+    s = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, free=(:cosine, :sigma), bounds=(sigma=(2.0, 4.0),), maxiters=5).pulses[1]
+    @test 2 <= s.shape.sigma <= 4 && s.shape.sigma != 3
+    @test_throws "sigma" optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, free=(:sigma,))
+
+    # one pulse under two ports is one pulse, two equal pulses are two
+    twin = TonePulse(12.0; frequencies=[f + 0.02], cosine=[0.06])
+    @test length(optimize_pulse(loss, sys, [key => start, EG_KEYS[2] => start]; max_amplitude=0.4, maxiters=2).pulses) == 1
+    @test length(optimize_pulse(loss, sys, [key => start, EG_KEYS[2] => twin]; max_amplitude=0.4, maxiters=2).pulses) == 2
+
+    # a drive that is a function of the pulse and of the circuit
+    m = optimize_pulse(loss, sys, [key => (start, (x, θ) -> x + θ.g * x^3)]; max_amplitude=0.4)
+    @test m.value < 1e-3 && last(m.drives[1])(nothing, 5.0) ≈ (x = m.pulses[1](5.0); x + 0.3x^3)
+
+    # a solver without gradients goes through the same call, and every free parameter then needs limits
+    ps = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, bounds=(frequencies=(-0.05, 0.05),), solver=ParticleSwarm(), maxiters=5, reltol=1e-6)
+    @test ps.value <= ps.start_value
+    @test_throws "frequencies" optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, solver=ParticleSwarm())
+
+    # the best pulse survives an error in the middle and an own callback can stop
+    n = Ref(0); fails = ψ -> ((n[] += 1) > 6 && error("broken"); eg_loss(ψ))
+    e = @test_logs (:warn, r"broken") match_mode = :any optimize_pulse(fails, sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4)
+    @test e.value == minimum(e.history) && length(e.history) == 6
+    @test length(optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, callback=(s, l) -> s.iter >= 2).history) < length(r.history)
+
+    @test_throws "logarithm=false" optimize_pulse(ψ -> (eg_loss(ψ)[1] - 5, eg_loss(ψ)[2]), sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4)
+    @test_throws "pulse" optimize_pulse(loss, sys, [key => (p, t) -> 0.1]; max_amplitude=0.4)
+    @test_throws "length" optimize_pulse(loss, sys, [key => start, EG_KEYS[2] => TonePulse(11.0; frequencies=[f], cosine=[0.1])]; max_amplitude=0.4)
+    @test_throws UndefKeywordError optimize_pulse(loss, sys, [key => start])
+end
+
+@testset "the value without the gradient" begin
+    sys = eg_solve(eg_root(9)); R = [i < j ? 1e-4 : 0.0 for i in 1:9, j in 1:9]
+    for kw in ((;), (; jumps=R))
+        l = gate_loss([0 1; 1 0], [(1, 1), (2, 1)]); a = (l, sys, eg_drives(), EG_T)
+        @test KronFreeCircuits.TimeEvolution._loss_value(a...; EG_TIGHT..., kw...) ≈ evolution_gradient(a...; EG_TIGHT..., kw...).value atol = 1e-9
+    end
+end
+
+const OP_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsOptimizationExt)
+const OP_SYS = eg_solve(eg_root(9))
+at_once(state, l) = true                                                 # stops a solver at the start
+const OP_START = TonePulse(4.0; frequencies=[15.7], cosine=[0.06], shape=(sigma=1.2,))
+op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
+    optimize_pulse(eg_loss, OP_SYS, drives, qt_ket(OP_SYS, [(1, 1), (2, 1)]); max_amplitude, reltol, kw...)
+
+# Everything between the solver and the simulation, at a point with the penalty at work
+@testset "the gradient that the solver sees (logarithm=$logarithm)" for logarithm in (true, false)
+    wave = WaveformPulse(t -> 0.05sinpi(3t), 4.0; band=(1, 1.75))
+    drives = [EG_KEYS[1] => (OP_START, (x, θ) -> x + θ.g * x^2), EG_KEYS[2] => wave, [EG_KEYS[1], EG_KEYS[2]] => (OP_START, (x, θ) -> sin(x) / 9),
+              EG_KEYS[2] => (p, t) -> 0.01sinpi(t / 4)]
+    moving, parts = OP_X._moving(drives, [0.05, 0.04], [(:sigma, :cosine, :frequencies, :sine), ()], [(sigma=(1.0, 2.0), frequencies=(-0.1, 0.3)), (;)], false)
+    @test isempty(moving[2].parameters) && moving[1].drives == [1, 3]
+    moving, parts = OP_X._moving(drives, [0.05, 0.04], (:sigma, :cosine, :frequencies, :sine), (sigma=(1.0, 2.0), frequencies=(-0.1, 0.3)), false)
+    problem = OP_X.PulseProblem(eg_loss, OP_SYS, (qt_ket(OP_SYS, EG_LABELS),), 4.0, OP_SYS.root.node, first.(drives), parts, moving, true,
+                                logarithm, true, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()))
+    n = sum(m -> length(m.parameters), moving); u = [0.2sin(3i) for i in 1:n]
+    r = OP_X._evaluate(problem, u)
+    @test length(moving) == 2 && n == 4 + length(wave.coefficients)
+    @test all(OP_X._penalty(p, m.amplitude).value > 1e-3 for (m, p) in zip(moving, r.pulses))
+    for i in (logarithm ? (1:n) : (1, 3, n))
+        fd = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:n) .== i)).objective, 1e-4)       # small, since the penalty has kinks in its slope
+        @test r.gradient[i] ≈ fd atol = 1e-7 * maximum(abs, r.gradient)
+    end
+end
+
+@testset "optimize_pulse simulates each point once, on a child of the root and with rates" begin
+    for solver in (nothing, SimulatedAnnealing())                        # the second goes back to a point that it left
+        seen = Any[]; counted = ψ -> (push!(seen, copy(ψ)); eg_loss(ψ))
+        r = optimize_pulse(counted, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [(1, 1), (2, 1)]); max_amplitude=0.4, maxiters=6,
+                           solver, bounds=(frequencies=(-0.05, 0.05),))
+        @test length(seen) == length(r.history) + 1 && allunique(seen)   # one more for `check`
+    end
+    leaf = Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6), ports=[EG_KEYS[1]])
+    sys = eg_solve(Node([leaf, eg_leaf(2)]; solver=Dense(), keep=lowest(9))); R = [i < j ? 1e-3 : 0.0 for i in 1:6, j in 1:6]
+    l = gate_loss([0 1; 1 0], [1, 2]; correction=U -> Diagonal(cis.(-angle.([U[1, 2], U[2, 1]]))))
+    q = optimize_pulse(l, sys, [EG_KEYS[1] => OP_START], leaf; max_amplitude=0.4, maxiters=4, jumps=R)
+    e = evolution_gradient(l, sys, q.drives, 4.0, leaf; jumps=R, reltol=1e-9)
+    @test q.value < q.start_value && e.noise > 1e-4
+    @test q.value ≈ e.value atol = 1e-7
+    @test q.check ≈ e.value atol = 1e-7
+end
+
+@testset "limits of the parameters" begin
+    on_limit = op_run(; free=(:cosine, :sigma), bounds=(sigma=(1.2, 2.2),), maxiters=3)
+    @test on_limit.pulses[1].shape.sigma != 1.21 && 1.2 <= on_limit.pulses[1].shape.sigma <= 2.2   # moved in to 1.21 and free there
+    @test on_limit.start_value ≈ op_run([EG_KEYS[1] => TonePulse(4.0; frequencies=[15.7], cosine=[0.06], shape=(sigma=1.21,))]; callback=at_once).value
+    simplex = op_run(; free=(:cosine, :frequencies), bounds=(frequencies=(0.0, 0.01), cosine=(0.05, 0.07)), solver=NelderMead(), maxiters=15)
+    @test simplex.value < simplex.start_value && 0.05 <= simplex.pulses[1].cosine[1] <= 0.07 && 0 <= simplex.pulses[1].frequencies[1] - 15.7 <= 0.01
+    other = TonePulse(4.0; frequencies=[13.1], cosine=[0.02])
+    held = op_run([EG_KEYS[1] => OP_START, EG_KEYS[2] => other]; free=[(:cosine,), ()], max_amplitude=[0.4, 0.1], maxiters=2)
+    @test held.pulses[2] === other && held.pulses[1].cosine != OP_START.cosine
+    # a peak that falls between the points of the penalty still gives a warning at the end
+    spike = TonePulse(4.0; frequencies=[0.0], cosine=[0.1], envelope=(t, T, s) -> sinpi(t / T) + 9exp(-((t - 1.5176) / 0.002)^2))
+    @test OP_X._penalty(spike, 0.2).value == 0
+    @test_logs (:warn, r"max_amplitude = 0.2") OP_X._warn_peak(spike, 0.2)
+end
+
+@testset "optimize_pulse says when a result is not what it seems" begin
+    still = [EG_KEYS[1] => TonePulse(4.0; frequencies=[15.7], cosine=[0.0])]
+    r = @test_logs (:warn, r"nothing moved") match_mode = :any op_run(still; free=(:frequencies,))
+    @test r.value == r.start_value && length(r.history) == 1
+    ψ0 = qt_ket(OP_SYS, [(1, 1), (2, 1)]); run(loss; kw...) = optimize_pulse(loss, OP_SYS, [EG_KEYS[1] => OP_START], ψ0; max_amplitude=0.4, kw...)
+    n = Ref(0); drifting = ψ -> (n[] += 1; (J, y) = eg_loss(ψ); (n[] > 1 ? 1.2J : J, y))      # the second value is that of the check
+    d = @test_logs (:warn, r"hundred times tighter") match_mode = :any run(drifting; callback=at_once)
+    @test d.check ≈ 1.2d.value rtol = 1e-3
+    n = Ref(0); stopped = ψ -> ((n[] += 1) > 3 && throw(InterruptException()); eg_loss(ψ))
+    s = @test_logs (:warn, r"Interrupt") match_mode = :any run(stopped)
+    @test length(s.history) == 3 && isnan(s.check) && s.solution === nothing && string(s.retcode) == "Failure"
+    n = Ref(0); fragile = ψ -> ((n[] += 1) > 1 && error("tight"); eg_loss(ψ))
+    c = @test_logs (:warn, r"tight") (:warn, r"nothing moved") match_mode = :any run(fragile; callback=at_once)
+    @test isnan(c.check) && c.value == c.start_value                     # an error in the check does not lose the pulse
+    below = run(ψ -> (eg_loss(ψ)[1] - 5, eg_loss(ψ)[2]); logarithm=false, maxiters=3)
+    @test below.value < below.start_value < 0
+    # two equal transmons share their excitation, and the warning about that label comes once and not at each point
+    equal = eg_solve(eg_root(9), merge(EG_θ, (E_J2=30.0, E_C2=1.2, n_g1=0.0, n_g2=0.0))); logger = Test.TestLogger()
+    Base.CoreLogging.with_logger(logger) do
+        optimize_pulse(gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), equal, [EG_KEYS[1] => OP_START]; max_amplitude=0.4, maxiters=2)
+    end
+    @test count(l -> occursin("has overlap only", l.message), logger.logs) == 1
+    # the warning about the kept states comes for every final pulse, not only ten times in a session
+    strong = [EG_KEYS[1] => (p, t) -> 3sinpi(t / 4)^2 * cos(2π * 15.7t)]; logger = Test.TestLogger()
+    Base.CoreLogging.with_logger(() -> foreach(_ -> KronFreeCircuits.TimeEvolution._loss_value(eg_loss, OP_SYS, strong, ψ0, 4.0; maxlog=nothing), 1:11), logger)
+    @test count(l -> occursin("highest quarter", l.message), logger.logs) == 11
+end
+
+@testset "optimize_pulse refuses requests that would go wrong" begin
+    flat(ramp) = [EG_KEYS[1] => TonePulse(4.0; frequencies=[15.7], cosine=[0.06], envelope=:flat, shape=(; ramp))]
+    @test_throws "outside its bounds" op_run(; bounds=(frequencies=(0.1, 0.2),))
+    @test_throws "outside its bounds" op_run(; free=(:sigma,), bounds=(sigma=(2.0, 3.0),))
+    @test_throws "start above zero" op_run(; free=(:sigma,), bounds=(sigma=(0.0, 3.0),))
+    @test_throws "start above zero" op_run(flat(1.0); free=(:ramp,), bounds=(ramp=(0.0, 1.5),))
+    @test_throws "T/2" op_run(flat(1.0); free=(:ramp,), bounds=(ramp=(0.5, 2.5),))
+    @test_throws "ramp of zero" op_run(flat(0.0); free=(:ramp,), bounds=(ramp=(0.0, 1.5),))
+    @test_throws "twice" op_run(; free=(:cosine, :cosine))
+    @test_throws "with the comma" op_run(; free=:cosine)
+    @test_throws "with the comma" op_run(; bounds=(1.0, 2.0))
+    @test_throws "parameters of this pulse are" op_run(; free=(:cosin,))
+    @test_throws "add it to free" op_run(; bounds=(sigma=(1.0, 3.0),))
+    @test_throws "low < high" op_run(; bounds=(frequencies=(0.0, Inf),))
+    @test_throws "limit of a waveform" op_run([EG_KEYS[1] => WaveformPulse(OP_START, 4.0; band=(14, 18))]; bounds=(cosine=(0.0, 1.0),))
+    @test_throws "free is empty" op_run(; free=())
+    @test_throws "one entry for each" op_run(; max_amplitude=[0.1, 0.2])
+    @test_throws "max_amplitude must be" op_run(; max_amplitude=0)
+    @test_throws "drives must be a Vector" op_run(EG_KEYS[1] => OP_START)
+    @test_throws "pulse first" op_run([EG_KEYS[1] => ((x, θ) -> x, OP_START)])
+    @test_throws "got a tuple" op_run([EG_KEYS[1] => (OP_START,)])
+    @test_throws "wrt" op_run(; wrt=:g)
+    @test_throws "derivative along cosine" op_run([EG_KEYS[1] => (OP_START, (x, θ) -> x + 0sqrt(zero(x)))])
+    @test_throws "leave out ψ0" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]); max_amplitude=0.4)
+    @test_throws "second derivatives" op_run(; solver=Newton())
+    @test_throws "maxiters" op_run(; maxiters=0)                         # an error of the solver before its first step, not a warning
+end
