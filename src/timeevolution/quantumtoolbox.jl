@@ -466,8 +466,8 @@ Defined by the QuantumToolbox extension, so $_QT_HINT.
 function top_population end
 
 """
-    evolution_gradient(loss, sys, drives, ψ0, T, node=root; shortest_feature=nothing, wrt=(), params, reltol=1e-6,
-                       abstol=reltol/10, alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+    evolution_gradient(loss, sys, drives, ψ0, T, node=root; basis=:dressed, on=Array, shortest_feature=nothing, wrt=(),
+                       params, reltol=1e-6, abstol=reltol/10, alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
     evolution_gradient(gate_loss(target, labels), sys, drives, T, node=root; kwargs...)
         -> (; value, noise, parameters, T, energies, ports, times, weights, drives, jumps, dephasing, top_population)
 
@@ -481,9 +481,9 @@ the keywords and the result are the same. The first form takes a loss of your ow
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
   return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the
   charge of a phase grid is.
-- `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the dressed basis with all kept states.
+- `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the same `basis` and with all its states.
 - `loss(ψ)` takes the final amplitudes, a vector for a ket and a matrix with one column per ket for a stack. They are in
-  the dressed basis and the lab frame, with phases counted from the lowest kept energy. It returns the tuple `(J, dJ)`
+  the same `basis` and the lab frame, with phases counted from the lowest kept energy. It returns the tuple `(J, dJ)`
   of the real value and its cotangent `∂J/∂Re ψ + i ∂J/∂Im ψ`, an array of the size of `ψ`. This is the gradient that
   Zygote returns for a real function of `ψ`.
 
@@ -511,9 +511,13 @@ The result is a named tuple.
   `J` by `real(dot(r.ports[k], dP))`.
 - `jumps` and `dephasing` are the derivatives of `J` along each rate, and `nothing` without rates.
 - `top_population` is the largest population that any start state has in the highest quarter of the kept states during
-  the evolution. Above 1e-4 there is a warning, since `node` may keep too few states (see [`top_population`](@ref)).
+  the evolution. Above 1e-4 there is a warning, since `node` may keep too few states (see [`top_population`](@ref)). In
+  the bare basis it is the largest one in the highest quarter of the states of any child, and the warning names the child.
 
 Keywords
+- `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
+- `on` is `Array`, or `CuArray` for the bare basis on a GPU. The dressed basis runs on the host and throws an error for
+  anything else. `loss` gets its amplitudes on the host in any case.
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).
@@ -553,7 +557,20 @@ the sign of a dressed state is not smooth in the circuit parameters.
     gradient a lot, so repeat the calculation with more kept states and compare the gradients themselves. In a
     three-qubit gate, 32 of 125 states gave `J` to 1e-6 and the gradient only to 2%.
 
-There is no `basis` keyword. The bare basis, noise beyond the first order and the GPU are not supported.
+The bare basis
+- With `basis=:bare` the evolution has all product states of the children, also those that `node` dropped. Compare its
+  `value` and `drives` with those of the dressed basis to see whether `node` keeps enough states.
+- [`gate_loss`](@ref) starts from the dressed states of its labels and looks for them at the end, as in the dressed basis.
+  For a loss of your own these states are columns of `eigenvectors(sys, node)`. A `ψ0` from the dressed basis is not
+  noticed when `node` keeps as many states as there are product states.
+- The result has the derivatives along the drives and along `T`. `energies`, `ports`, `jumps` and `dephasing` are
+  `nothing`, and `parameters` is empty.
+- `wrt`, `jumps` and `dephasing` work in the dressed basis only and throw an error here.
+- Every step of the solver applies the whole Hamiltonian, so a node that fits the dressed basis is slower here. The solver
+  also follows the couplings between the children. On a 12 ns gate the value was off by 1.4e-5 at the default `reltol`,
+  against 5e-6 in the dressed basis, and by 1.4e-8 with `Vern7` at 1e-8.
+
+Noise beyond the first order is not supported.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.

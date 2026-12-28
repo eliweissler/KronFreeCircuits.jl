@@ -12,13 +12,18 @@
 # the solver can follow, so the number of Gauss points in each panel goes with the order of the solver.
 #
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
+# The bare basis has no matrix G and stores no states, see bare_gradient.jl.
 
 function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
-                            node::Node=sys.root.node; shortest_feature=nothing, wrt=(), params=QuantumToolbox.NullParameters(),
-                            reltol=1e-6, abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+                            node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, shortest_feature=nothing, wrt=(),
+                            params=QuantumToolbox.NullParameters(), reltol=1e-6, abstol=reltol / 10, alg=QuantumToolbox.DP5(),
+                            tstops=Float64[], jumps=nothing, dephasing=nothing)
     loss isa TimeEvolution.GateLoss && _no_start()
     _check_node(sys, node)
+    _check_basis(basis, on)
     _check_drives(drives)
+    basis === :bare && return _bare_gradient(loss, sys, drives, ψ0, T, node; on, shortest_feature, wrt, params, reltol, abstol,
+                                             alg, tstops, jumps, dephasing)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
     (; E, fs, ports, noise, problem, frame) =
         _forward_problem(sys, drives, ψ0, T, node; shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
@@ -49,9 +54,9 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     squares = [abs2.(P) for P in ports]; rule = _gauss_rule(_points_per_panel(alg))
     ω = abs.(frame.ω .- frame.ω')
     for step in backward
-        speed = maximum(P² -> _transition_speed(step.u, forward(step.t), P², ω), squares; init=0.0)
-        panels = max(1, ceil(Int, speed * (step.tprev - step.t) / PANEL_PHASE))
-        for (t, w) in _gauss_points(step.t, step.tprev, panels, rule)
+        ya, xb = _populations(step.u), _populations(forward(step.t))
+        speed = maximum(P² -> _transition_speed(ya, xb, P², ω), squares; init=0.0)
+        for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             phase = cis.(-frame.ω .* t)                                     # both states at t, in the lab frame
             forward(x, t); step(y, t)
             reached = max(reached, _top_population(x, top))
@@ -78,17 +83,33 @@ evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node:
     _drives_form(drives)
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
-# A gate loss sees the block of the final states on its labels, and the evolution starts from the same dressed states.
-function evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...)
-    idx, ψ0 = _gate_start(loss, sys, node)
-    function on_states(ψ)
-        J, B = TimeEvolution._gate_cotangent(loss, ψ[idx, :])
-        y = zero(ψ); y[idx, :] = B
-        return J, y
-    end
-    return evolution_gradient(on_states, sys, drives, ψ0, T, node; kwargs...)
+# The dressed basis runs on the host
+function _check_basis(basis, on)
+    basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
+    _check_on(on)
+    basis === :dressed && on !== Array && throw(ArgumentError(
+        "on = $on works with basis=:bare only. evolution_gradient runs the dressed basis on the host, so leave out on or take the bare basis"))
+    return nothing
 end
-_gate_start(loss, sys, node) = (idx = _gate_labels(loss, sys, node); (idx, qt_ket(sys, idx, node)))
+
+# A gate loss sees the block of the final states on the dressed states of its labels, and the evolution starts from the same
+# states. These are the columns of W, in either basis.
+function evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node;
+                            basis::Symbol=:dressed, on=Array, kwargs...)
+    W, ψ0 = _gate_start(loss, sys, node, basis, on)
+    function on_states(ψ)
+        J, B = TimeEvolution._gate_cotangent(loss, W' * ψ)
+        return J, W * B
+    end
+    return evolution_gradient(on_states, sys, drives, ψ0, T, node; basis, on, kwargs...)
+end
+function _gate_start(loss, sys, node, basis, on)
+    _check_node(sys, node)
+    _check_basis(basis, on)
+    N = _basis_dim(sys, node, basis, length(energies(sys, node)))
+    W = _logical_states(sys, node, Frame(nothing, false, basis), loss.labels, N)
+    return W, Qobj(W; type=Operator(), dims=((N,), (size(W, 2),)))
+end
 function _gate_labels(loss, sys, node)
     _check_node(sys, node)
     return _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
@@ -103,13 +124,16 @@ function TimeEvolution._loss_value(loss, sys::System, drives::AbstractVector, ψ
     return _forward_value(ψ -> first(_checked_loss(loss(copy(ψ)), ψ)), sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
 end
 function TimeEvolution._loss_value(loss::TimeEvolution.GateLoss, sys::System, drives::AbstractVector, T::Real,
-                                   node::Node=sys.root.node; alg=QuantumToolbox.DP5(), maxlog=10, kwargs...)
-    idx, ψ0 = _gate_start(loss, sys, node)
-    return _forward_value(ψ -> TimeEvolution._value(loss, ψ[idx, :]), sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+                                   node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, alg=QuantumToolbox.DP5(),
+                                   maxlog=10, kwargs...)
+    W, ψ0 = _gate_start(loss, sys, node, basis, on)
+    return _forward_value(ψ -> TimeEvolution._value(loss, W' * ψ), sys, drives, ψ0, T, node; basis, on, alg, maxlog, kwargs...)
 end
-function _forward_value(value, sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, alg, maxlog, kwargs...)
     _check_node(sys, node)
+    _check_basis(basis, on)
     _check_drives(drives)
+    basis === :bare && return _bare_value(value, sys, drives, ψ0, T, node; on, alg, maxlog, kwargs...)
     (; E, noise, problem, frame) = _forward_problem(sys, drives, ψ0, T, node; kwargs...)
     forward = _solve_forward(problem, alg; dense=noise !== nothing)
     added = 0.0
@@ -211,9 +235,14 @@ function _gauss_points(a, b, panels, rule)
     return ((b - h * (j - 1 / 2 + s), h * w) for j in 1:panels for (s, w) in rule)
 end
 
-# The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible
-function _transition_speed(y, x, P², ω)
-    ya, xb = vec(sum(abs2, y; dims=2)), vec(sum(abs2, x; dims=2))
+# The panels of a step of length h in which the matrix elements that matter turn at most at the frequency `speed`
+_panels(speed, h) = max(1, ceil(Int, speed * h / PANEL_PHASE))
+
+_populations(ψ) = vec(sum(abs2, ψ; dims=2))                                # of each state, summed over a stack
+
+# The highest frequency |ω_ab|, in rad/ns, among the terms conj(y_a) P_ab x_b of ⟨y|P|x⟩ that are not negligible, from the
+# populations ya and xb of y and x
+function _transition_speed(ya, xb, P², ω)
     small = 1e-4 * dot(ya, P², xb); speed = 0.0
     for b in eachindex(xb), a in eachindex(ya)
         speed = ya[a] * P²[a, b] * xb[b] > small ? max(speed, ω[a, b]) : speed
@@ -238,10 +267,11 @@ function _drive_port(sys, key, node, n)
     return P
 end
 
-function _check_start(ψ0, n, T)
+function _check_start(ψ0, n, T, basis=:dressed)
     isket(ψ0) || isoper(ψ0) || throw(ArgumentError("the start state must be a ket or a stack of kets from qt_ket, got a $(ψ0.type)"))
-    size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node keeps $n " *
-                                                     "states. Build it with qt_ket in the dressed basis, without n"))
+    size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node " *
+        (basis === :dressed ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
+         "has $n product states. Build it with qt_ket and basis=:bare, or from columns of eigenvectors(sys, node)")))
     0 < T < Inf || throw(ArgumentError("T must be positive and finite, got $T"))
     return nothing
 end

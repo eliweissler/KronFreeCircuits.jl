@@ -399,8 +399,8 @@ The second state has lost about 5% in 1 ns to the decay of transmon 2.
 ## Gradients of a gate
 
 [`evolution_gradient`](@ref) differentiates a loss of the final states with respect to the circuit parameters and the pulse.
-It solves once forward and once backward in time, whatever the number of parameters, and works in the dressed basis.
-Noise can be added to first order in its rates.
+It solves once forward and once backward in time, whatever the number of parameters.
+It works in the dressed basis, where noise can be added to first order in its rates, and for the pulse alone also in the bare basis.
 
 This pulse swaps the two lowest states of transmon 1.
 The loss is the average probability of missing the other state, and it returns its derivative along the amplitudes next to its value.
@@ -456,6 +456,29 @@ r.parameters.E_L + sum(r.drives[:, 1] .* δ.(r.times))                # the driv
 
 The loss sees amplitudes on the dressed states, and these states move with the circuit.
 A start state or a target that is fixed in the product basis adds a dependence that the gradient leaves out.
+
+### Checking the kept states
+
+In the dressed basis the pulse sees only the states that the node keeps.
+With `basis=:bare` the evolution runs on all product states of the children, so nothing that the node dropped is missing.
+Compare the two to see whether the node keeps enough states.
+
+This root keeps 6 of the 36 product states.
+
+```@example qt
+few = materialize(Node([t1, t2]; solver=Dense(), keep=lowest(6), ports=[(:phi_1, nport())]), spec, sys.θ)
+swap = [0 1; 1 0]
+phases(U) = Diagonal(cis.(-angle.(diag(U * swap'))))                 # a rotation about Z after the gate is free
+gate = gate_loss(swap, qubit; correction=phases)
+in_basis(basis) = evolution_gradient(gate, few, [(:phi_1, nport()) => pulse], Tp; basis, params=p, reltol=1e-9)
+(dressed=in_basis(:dressed).value, bare=in_basis(:bare).value)
+```
+
+A [`gate_loss`](@ref) starts from the same dressed states in both.
+A loss of your own gets amplitudes on the product states, and its start states come from `qt_ket` with `basis=:bare` or from the columns of `eigenvectors(sys)`.
+The bare basis gives the derivatives along the drives and along `T`.
+It takes no rates and gives no derivatives along circuit parameters.
+[`optimize_pulse`](@ref) takes `basis` too, and `on=CuArray` runs the bare basis on a GPU.
 
 ### Noise to first order
 

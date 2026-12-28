@@ -187,7 +187,7 @@ end
     @test_throws "8 rows" grad(eg_loss, sys, d, qt_ket(sys, EG_LABELS; n=8))
     @test_throws "a ket or a stack of kets" grad(eg_loss, sys, d, qt_ket(sys, (1, 1))')
     @test_throws "T must be" grad(eg_loss, sys, d, ψ0, 0.0)
-    @test_throws "basis" grad(; basis=:bare)
+    @test_throws "basis must be" grad(; basis=:product)
     @test_throws "not a parameter of the system" grad(; wrt=:nonsense)
     @test_throws "value and its cotangent" grad(ψ -> 1.0)
     @test_throws "real number" grad(ψ -> (1.0im, ψ))
