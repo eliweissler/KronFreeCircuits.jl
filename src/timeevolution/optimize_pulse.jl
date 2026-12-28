@@ -28,8 +28,9 @@ fine = optimize_pulse(loss, sys, [(:phi_1, nport()) => full]; max_amplitude=0.8,
 - `port => pulse` is a [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) that moves.
 - `port => (pulse, (x, θ) -> value)` drives the port with a function of the value `x` of the pulse and of the circuit
   parameters `θ`, which are `sys.θ`. A flux pulse on an inductor is `(pulse, (x, θ) -> θ.E_L * x)`. ForwardDiff takes
-  the derivative along `x`. The gradient resolves tones up to four times the highest one of the pulse, so a map with
-  sharper structure, such as a sine that the pulse drives through more than two periods, needs `shortest_feature`.
+  the derivative along `x`. The gradient resolves tones up to four times the highest one of the pulse. A map with
+  sharper structure needs `shortest_feature`, such as a sine that the pulse drives through more than two periods, or a
+  map with a kink or a clip.
 - `port => f` with a function `f(p, t)` stays fixed, and so does `port => (f, (x, θ) -> value)`.
 - The same pulse object under several ports is one pulse. Two pulses with equal numbers are two.
 

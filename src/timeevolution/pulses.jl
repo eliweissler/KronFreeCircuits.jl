@@ -171,8 +171,9 @@ function WaveformPulse(f, T::Real; band)
     between = [(n + mod(n * (√5 - 1) / 2, 1)) * step(ts) for n in 0:8m-1]
     misfit = max(_misfit(spline, ts, values, T), _misfit(spline, between, _samples(f, between), T))
     misfit > 0.01 && @warn "WaveformPulse: the waveform differs from the function by $(round(100misfit; sigdigits=2)) %. " *
-                           "Content outside the band $band is lost, and so is a value at 0 or T that is not zero. Widen " *
-                           "the band, or let the function go to zero at both ends"
+                           "Content outside the band $band is lost, and so is a value at 0 or T that is not zero. A tone " *
+                           "at the top of the band loses a little too. Widen the band a little for such a tone and more " *
+                           "for content outside, or let the function go to zero at both ends"
     return WaveformPulse(T, pairs, _ReadOnly(x), misfit, ks, spline)
 end
 

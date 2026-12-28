@@ -54,3 +54,4 @@ end
 # The value of the loss for the block M of an evolution and its cotangent ∂J/∂Re M + i ∂J/∂Im M. The method is in the
 # ForwardDiff extension, which loads with QuantumToolbox.
 function _gate_cotangent end
+const _FORWARDDIFF_HINT = "load ForwardDiff for the derivatives of gate_loss and TonePulse (`using ForwardDiff`)"

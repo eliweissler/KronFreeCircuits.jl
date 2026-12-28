@@ -323,7 +323,7 @@ _real_gradient(x) = ". evolution_gradient takes coefficients that return real nu
 
 function _drive_port(sys, key, node, n)
     P = _dressed_port(sys, key, node, n)
-    _hermitian_port(sys, key, node, n, P) || throw(ArgumentError("the port $key is not Hermitian on the kept states, so it cannot drive a Hamiltonian"))
+    _hermitian_port(sys, key, node, n, P) || _not_hermitian(key, "kept states", "Hamiltonian")
     return P
 end
 

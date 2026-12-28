@@ -408,7 +408,7 @@ function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephas
     ports = [port_operator(sys, k, node; on) for (k, _) in drives]
     for ((k, _), O) in zip(drives, ports)
         ishermitian(O) ||
-            throw(ArgumentError("the port $k is not Hermitian on the product basis, so it cannot drive a Lindblad Hamiltonian"))
+            _not_hermitian(k, "product states", "Lindblad Hamiltonian")
     end
     width(O) = eltype(O) <: Real ? 2N : N
     H = _on_storage(H0, on)

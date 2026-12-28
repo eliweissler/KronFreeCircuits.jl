@@ -432,6 +432,7 @@ So the derivative along the amplitude of a tone at such a transition is resolved
 Its error is relative to the largest derivative and not to itself.
 A tone that is faster than all of these transitions needs denser times.
 A `TonePulse` or a `WaveformPulse` gets them by itself, and so does [`optimize_pulse`](@ref).
+A drive of `optimize_pulse` that is a function of its pulse counts four harmonics of it, and the docstring says what to do for more.
 With a function of your own like the one here, the derivative along a fast tone that is absent from it can be wrong by as much as the largest derivative, without a warning.
 Pass half a period of the fastest such tone as `shortest_feature` then, for instance `shortest_feature=0.05` for tones up to 10 GHz.
 

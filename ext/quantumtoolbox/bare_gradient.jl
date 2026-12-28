@@ -69,7 +69,7 @@ function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, 
     fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
     H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; basis=:bare, frame=:interaction, on, batch=true)
     for ((k, _), P) in zip(drives, H.data.op.ops)
-        ishermitian(P.H) || throw(ArgumentError("the port $k is not Hermitian, so it cannot drive a Hamiltonian"))
+        ishermitian(P.H) || _not_hermitian(k, "product states", "Hamiltonian")
     end
     problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
                              callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves

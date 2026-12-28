@@ -869,6 +869,8 @@ function _hermitian_port(sys::System, k, node::Node, n::Int, P)
     n == nk && return false
     return d <= 1e-12 * norm(2π * _dressed_port(sys, k, node, nk))
 end
+@noinline _not_hermitian(k, states, what) = throw(ArgumentError("the port $k is not Hermitian on the $states, so it cannot " *
+    "drive a $what. Drive Hermitian ports instead, for instance cosphi(k) and sinphi(k) in place of expiphi(k)"))
 
 # The rates R (n×n, diagonal ignored) and g (n) and the damping matrix of the dressed model, checked. The diagonal of R
 # is zeroed before any check, so a generator R − Diagonal(sum(R, dims=1)) is taken as it is. A rate must be real,
@@ -945,7 +947,7 @@ function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dep
     hops = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
     for ((k, _), P) in zip(drives, hops)
         _hermitian_port(sys, k, node, n, P) ||
-            throw(ArgumentError("the port $k is not Hermitian on the kept states, so it cannot drive a Lindblad Hamiltonian"))
+            _not_hermitian(k, "kept states", "Lindblad Hamiltonian")
     end
     ops = Tuple(adapt(on, P) for P in hops)
     Ωd = adapt(on, Ω)

@@ -535,7 +535,7 @@ Keywords
   basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. An RTX A4500 was
   faster than 8 cores from 500 to 600 kept states in the dressed basis with 4 kets. In the bare basis it was faster from
   about 1000 product states of three children with one ket, and from 350 with 4. That card is slow in double precision,
-  and one with fast double precision pays off earlier.
+  and one with fast double precision should pay off earlier.
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).

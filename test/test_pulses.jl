@@ -33,6 +33,7 @@ end
     @test WaveformPulse(w, T; band=(0, 10)).coefficients ≈ w.coefficients rtol = 1e-8
     lost = @test_logs (:warn, r"band") match_mode = :any WaveformPulse(tone, T; band=(0, 5))
     @test lost.misfit > 0.1
+    @test_logs (:warn, r"tone at the top of the band.*Widen the band a little") WaveformPulse(tone, T; band=(0, 7))
     two = @test_logs min_level = Base.CoreLogging.Warn WaveformPulse(tone, T; band=[(0.2, 0.8), (6.5, 7.5)])
     @test length(two.coefficients) < length(w.coefficients) / 4
     @test_throws UndefKeywordError WaveformPulse(tone, T)

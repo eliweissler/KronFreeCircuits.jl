@@ -151,8 +151,8 @@ end
     @test_throws "drives must be a Vector" grad(eg_drives()[1])
     @test_throws "return real numbers" grad([EG_KEYS[1] => (p, t) -> 0.1im])
     @test_throws "size (2, 36)" grad(eg_drives(), ψ0, ψ -> (1.0, permutedims(ψ)))
-    @test_throws "not Hermitian" evolution_gradient(eg_loss, materialize(eg_grid(), EG_FLUXONIUM, EG_FLUX_θ), [(:phi_1, expiphi(1.0)) => (p, t) -> 0.1],
-                                                    Qobj(Matrix{ComplexF64}(I, 301, 2); dims=((301,), (2,))), 1.0; basis=:bare)
+    @test_throws "cosphi(k) and sinphi(k)" evolution_gradient(eg_loss, materialize(eg_grid(), EG_FLUXONIUM, EG_FLUX_θ), [(:phi_1, expiphi(1.0)) => (p, t) -> 0.1],
+                                                              Qobj(Matrix{ComplexF64}(I, 301, 2); dims=((301,), (2,))), 1.0; basis=:bare)
     @test_logs (:warn,) match_mode = :any (@test_throws "solve forward in time stopped" grad([EG_KEYS[1] => (p, t) -> t < 1 ? 0.1 : NaN]))
     # a pulse after an idle time, in a circuit without coupling where the solver takes long steps
     idle = eg_solve(bg_root(), merge(EG_θ, (; g=0.0))); late = [EG_KEYS[1] => (p, t) -> 80 < t < 80.5 ? 0.5sinpi(2(t - 80))^2 : 0.0]

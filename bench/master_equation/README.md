@@ -74,8 +74,8 @@ The JSON file holds the run's identity (commit, host, threads, devices) and for 
 
 The dressed table path must stay within 5 % of the `master-equation` branch.
 That branch has the dressed tables but neither `c_ops` nor `basis=:bare`, so only `dressed_tables` runs there.
-It has no `KronFreeCircuits.TimeEvolution` module either, so run a copy of the script there without that name in its `using` line.
-Run that copy in the older checkout's own QuantumToolbox test environment, whose `[sources]` entry loads the package from that checkout.
+It has no `KronFreeCircuits.TimeEvolution` module either, so copy the script and delete `KronFreeCircuits.TimeEvolution` from the `using` line of the copy.
+Run the copy in the older checkout's own QuantumToolbox test environment, whose `[sources]` entry loads the package from that checkout.
 The older checkout is only read.
 Below `OLD_CHECKOUT` is the path of the older checkout and `COPY` that of the script.
 

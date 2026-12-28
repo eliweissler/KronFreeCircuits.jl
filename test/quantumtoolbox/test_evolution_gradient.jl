@@ -217,15 +217,36 @@ EG_X.SciMLBase.alg_order(::EGVariableOrder) = 1
     end
 end
 
-# A block may end with the evolution or be cut short by it
-@testset "each point of the quadrature is in one block ($n points)" for n in (1, 15, 16, 17, 32)
-    block = EG_X.PointBlock(zeros(ComplexF64, 3)); sums = zeros(2); d = Float64[]
+# A block may end with the evolution or be cut short by it. Large stacks take blocks of fewer than 16 points.
+eg_block(K, sizes...) = EG_X.PointBlock(map(s -> zeros(ComplexF64, s..., K), sizes), zeros(K), zeros(K), Float64[], Float64[])
+@testset "each point of the quadrature is in one block of $K ($n points)" for K in (1, 3, 16), n in (1, 15, 16, 17, 32)
+    block = eg_block(K, (3,)); sums = zeros(2); d = Float64[]
     add_block() = (sums .+= (sum(block.weights), sum(real(block.states[1]) * block.weights)); append!(d, block.weights))
     foreach(k -> EG_X._add_point!(add_block, block, ((ψ, t) -> ψ .= t,), 1.0k, 0.1k), 1:n)
     add_block()
     @test sums ≈ [0.1sum(1:n), 0.3sum(abs2, 1:n)]
     times, weights, drives = EG_X._in_order(block, [d])
     @test times == n:-1:1 && weights ≈ 0.1 .* times && vec(drives) == weights
+end
+
+# With G = i y x† in the lab frame a point of weight w adds 2πw Re G_aa along the energies, 2πw f_k G along the port P_k and
+# 2πw Re ⟨P_k, G⟩ along the drive f_k.
+@testset "_add_block! adds what single points give (blocks of $K, $T ports)" for K in (1, 3, 16), T in (Float64, ComplexF64)
+    n, m, scale = 5, 2, 0.4; ω = 1.0:n; hermitian(k) = (P = [cis(k * a * b^2) for a in 1:n, b in 1:n]; P + P')
+    ports = [T <: Real ? real(hermitian(k)) : hermitian(k) for k in (0.3, 0.7)]; fs = [(p, t) -> cos(3t), (p, t) -> 0.3 + t^2]
+    x(t) = [cis(a * j * t) for a in 1:n, j in 1:m]; y(t) = [(a + im * j) * cis(-2a * t) for a in 1:n, j in 1:m]
+    block = eg_block(K, (n, m), (n, m)); integral = EG_X.GradientIntegral(Array, ports, collect(ω), block)
+    add_block() = EG_X._add_block!(integral, Array, block, fs, nothing, scale)
+    points = [(1.0 - 0.13j, 0.05j) for j in 1:7]
+    foreach(((t, w),) -> EG_X._add_point!(add_block, block, ((ψ, t) -> ψ .= x(t), (ψ, t) -> ψ .= y(t)), t, w), points)
+    add_block()
+    G = [2π * w * scale .* (cis.(-ω .* t) .* im .* y(t) * x(t)' .* cis.(ω' .* t)) for (t, w) in points]
+    @test integral.energies ≈ sum(real.(diag(g)) for g in G)
+    for (k, P) in enumerate(ports)
+        dP = sum(fs[k](nothing, t) .* g for ((t, _), g) in zip(points, G))
+        @test integral.port_sums[k] ≈ (T <: Real ? real(dP) : dP)
+        @test last(EG_X._in_order(block, integral.drives))[:, k] ≈ reverse([real(dot(P, g)) for g in G])
+    end
 end
 
 @testset "evolution_gradient refuses requests that would go wrong" begin
@@ -249,5 +270,5 @@ end
     @test grad(eg_loss, other).value ≈ grad().value atol = 1e-8
     @test_throws "was not formed for this node" grad(eg_loss, other; wrt=:g)
     notherm = materialize(eg_grid((:phi_1, expiphi(1.0))), EG_FLUXONIUM, EG_FLUX_θ)
-    @test_throws "not Hermitian" grad(eg_pop, notherm, [(:phi_1, expiphi(1.0)) => (p, t) -> 0.1], EG_TWO)
+    @test_throws r"not Hermitian.*cosphi\(k\) and sinphi\(k\)" grad(eg_pop, notherm, [(:phi_1, expiphi(1.0)) => (p, t) -> 0.1], EG_TWO)
 end

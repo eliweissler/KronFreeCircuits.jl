@@ -102,13 +102,15 @@ const _EXTENSION_HINTS = (
       TimeEvolution.drive_hamiltonian, TimeEvolution.drive_liouvillian, TimeEvolution.to_lab, TimeEvolution.evolve_states,
       TimeEvolution.evolution_gradient, TimeEvolution.top_population, TimeEvolution.skipped_pulse_check,
       TimeEvolution.logical_channel)),
-    (:KronFreeCircuitsOptimizationExt, TimeEvolution._OPTIMIZE_HINT, (TimeEvolution.optimize_pulse,)))
+    (:KronFreeCircuitsOptimizationExt, TimeEvolution._OPTIMIZE_HINT, (TimeEvolution.optimize_pulse,)),
+    (:KronFreeCircuitsForwardDiffExt, TimeEvolution._FORWARDDIFF_HINT, (TimeEvolution._gate_cotangent, TimeEvolution._pull)))
 
 # A MethodError on one of them while its extension is not loaded says how to load it.
 function _extension_hint(io::IO, exc::MethodError, argtypes, kwargs)
     for (extension, hint, functions) in _EXTENSION_HINTS
         exc.f in functions && Base.get_extension(@__MODULE__, extension) === nothing && print(io, "\n", hint)
     end
+    exc.f === TimeEvolution.to_lab && print(io, "\nto_lab takes a frame, a state and a time, as in to_lab(frame, ψ, t)")
 end
 
 function __init__()
