@@ -1,0 +1,89 @@
+# Kets in the dressed basis on the GPU against the same calls on the host. The circuits, drives and losses are those of
+# test_evolution_gradient.jl.
+
+# Every field of a gradient on the host and on the device. The steps of the solver differ by rounding, so single points of
+# `drives` differ more than their sum.
+function gk_same(a, b; rtol=1e-7)
+    @test b.value ≈ a.value atol = 1e-10
+    @test length(b.times) == length(a.times)
+    @test all(k -> isapprox(b.parameters[k], a.parameters[k]; rtol), keys(a.parameters))
+    @test b.T ≈ a.T rtol = rtol
+    @test b.energies ≈ a.energies rtol = rtol
+    @test b.ports ≈ a.ports rtol = rtol
+    @test sum(b.drives; dims=1) ≈ sum(a.drives; dims=1) rtol = rtol
+    @test b.top_population ≈ a.top_population rtol = 1e-6
+    @test typeof(b) == typeof(a)                                          # everything comes back on the host
+    if a.jumps !== nothing
+        @test b.noise ≈ a.noise rtol = rtol
+        @test b.jumps ≈ a.jumps rtol = rtol
+        @test b.dephasing ≈ a.dephasing rtol = rtol
+    end
+end
+
+if CUDA.functional()
+    CUDA.allowscalar(false)
+
+    @testset "dressed kets on the GPU" begin
+        sys = eg_solve(eg_root(9)); ls = [(1, 1), (2, 1)]; R = [i < j ? 1e-4 : 0.0 for i in 1:9, j in 1:9]; g = fill(2e-4, 9)
+        # a ket, two and four of them, and a stack that takes the noise through the density
+        for ψs in (qt_ket(sys, (2, 1)), qt_ket(sys, ls), qt_ket(sys, EG_LABELS), qt_ket(sys, collect(1:9))), kw in ((;), (; jumps=R, dephasing=g))
+            a, b = (evolution_gradient(eg_loss, sys, eg_drives(), ψs, EG_T; wrt=(:E_J1, :g), EG_TIGHT..., kw..., on) for on in (Array, CuArray))
+            gk_same(a, b)
+        end
+        H, frame = drive_hamiltonian(sys, eg_drives(); frame=:interaction, on=CuArray); h, _ = drive_hamiltonian(sys, eg_drives(); frame=:interaction)
+        x, y = (evolve_states(o, [qt_ket(sys, l) for l in ls], EG_T) for o in (H, h))
+        @test all(a.data isa CuArray && Array(a.data) ≈ b.data for (a, b) in zip(x, y))
+        ψ = sesolve(H, qt_ket(sys, ls; on=CuArray), [0.0, EG_T]; reltol=1e-8, abstol=1e-10, progress_bar=Val(false)).states[end]
+        @test to_lab(frame, ψ, EG_T).data isa CuArray
+        @test Array(ψ.data) ≈ reduce(hcat, [b.data for b in y]) rtol = 1e-7
+        U, V = (logical_channel(sys, o, frame, ls, EG_T) for o in (H, h))
+        @test U ≈ V rtol = 1e-7
+        both = [EG_KEYS => (p, t) -> 0.05eg_env(t), EG_KEYS[1] => (p, t) -> eg_f1(EG_P, t)]                    # a joint port
+        a, b = (evolution_gradient(eg_loss, sys, both, qt_ket(sys, ls), EG_T; EG_TIGHT..., on) for on in (Array, CuArray))
+        gk_same(a, b)
+        ρ = qt_ket(sys, 1).data; ρ = Qobj(CuArray(ρ * ρ'); dims=9)
+        @test_throws "Use drive_liouvillian" mesolve(H, ρ, [0.0, 0.1]; progress_bar=Val(false))
+        for f in (() -> drive_hamiltonian(sys, eg_drives(); on=CuArray), () -> qt_hamiltonian(sys; on=CuArray), () -> qt_operator(sys, EG_KEYS[1]; on=CuArray))
+            @test_throws "interaction" f()
+            @test_throws "on = CuArray" f()
+        end
+    end
+
+    # The charge of a phase grid is imaginary, its phase is real
+    @testset "a complex port on the GPU" begin
+        sys = materialize(eg_grid(EG_CHARGE, EG_PHASE), EG_FLUXONIUM, EG_FLUX_θ)
+        @test eltype(port(sys, EG_CHARGE...)) == ComplexF64
+        drives = [EG_CHARGE => (p, t) -> 0.12eg_env(t) * cos(2π * 1.7t), EG_PHASE => (p, t) -> 0.09eg_env(t) * sin(2π * 4.1t)]
+        for ds in (drives[1:1], drives), kw in ((;), (; jumps=fill(1e-4, 6, 6)))
+            a, b = (evolution_gradient(eg_pop, sys, ds, EG_TWO, EG_T; wrt=(:E_J, :E_C), EG_TIGHT..., kw..., on) for on in (Array, CuArray))
+            gk_same(a, b)
+        end
+        # the Hamiltonian with complex coefficients, its matrix and its adjoint, on a ket, a stack, and one wide enough for the sum
+        complexdrives = [EG_CHARGE => (p, t) -> cis(t), EG_PHASE => (p, t) -> 0.3, EG_PHASE => (p, t) -> 0.2t, EG_PHASE => (p, t) -> 0.1 - 0.2im]
+        H, h = (drive_hamiltonian(sys, complexdrives; frame=:interaction, on)[1] for on in (CuArray, Array))
+        for m in (1, 3, 40)
+            X = m == 1 ? cis.(1.0:6) : [cis(i * j) for i in 1:6, j in 1:m]; W = conj.(X)
+            for (A, a) in ((H.data, h.data), (H.data', h.data'))
+                foreach(L -> QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, nothing, 0.7), (A, a))
+                @test Array(mul!(CuArray(W), A, CuArray(X), 0.5 - 0.2im, 0.3)) ≈ mul!(copy(W), a, X, 0.5 - 0.2im, 0.3) rtol = 1e-13
+            end
+        end
+        @test Array(H(nothing, 0.7).data) ≈ h(nothing, 0.7).data rtol = 1e-13
+    end
+
+    @testset "gate_loss and optimize_pulse on the GPU" begin
+        sys = eg_solve(eg_root(9)); X = [0 1; 1 0]; ls = [(1, 1), (2, 1)]
+        loss = gate_loss(X, ls; correction=U -> (U isa Matrix || error("the loss got a $(typeof(U))"); Diagonal(cis.(-angle.(diag(U * X'))))))
+        pulse = [EG_KEYS[1] => TonePulse(3.0; frequencies=[16.0], cosine=[0.15])]
+        a, b = (optimize_pulse(loss, sys, pulse; max_amplitude=0.4, maxiters=1, free=(:cosine,), jumps=fill(1e-5, 9, 9), on) for on in (Array, CuArray))
+        @test b.history ≈ a.history rtol = 1e-6
+        @test b.check ≈ a.check rtol = 1e-6
+        @test_throws "on must be" optimize_pulse(loss, sys, pulse; max_amplitude=0.4, on=:gpu)
+    end
+
+    @testset "the panels and the strength of a drive from arrays on the GPU" begin
+        n = 1100; M², P², ω = ([abs(sin(i * j + k))^4 for i in 1:n, j in 1:n] for k in 1:3)
+        @test EG_X._term_speeds(CuArray(M²), CuArray(P²), CuArray(ω), 1e-6) == EG_X._term_speeds(M², P², ω, 1e-6)
+        @test EG_X._size(CuArray(P²)) ≈ EG_X._size(P²)
+    end
+end

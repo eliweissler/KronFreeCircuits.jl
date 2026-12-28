@@ -481,7 +481,7 @@ A [`gate_loss`](@ref) starts from the same dressed states in both.
 A loss of your own gets amplitudes on the product states, and its start states come from `qt_ket` with `basis=:bare` or from the columns of `eigenvectors(sys)`.
 The bare basis gives the derivatives along the drives and along `T`.
 It takes no rates and gives no derivatives along circuit parameters.
-[`optimize_pulse`](@ref) takes `basis` too, and `on=CuArray` runs the bare basis on a GPU.
+[`optimize_pulse`](@ref) takes `basis` too.
 
 ### Noise to first order
 
@@ -508,10 +508,12 @@ The rates are held fixed in the derivatives along the circuit parameters.
 
 ## Running on a GPU
 
-With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts bare Hamiltonians and all Liouvillians on the GPU.
+With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts Hamiltonians and Liouvillians on the GPU.
+[`evolution_gradient`](@ref) and [`optimize_pulse`](@ref) take it in either basis, and their results come back on the host.
 Put the initial state there too, as `Qobj(CuArray(ρ0.data); dims=N)`.
 A state on the wrong device is refused before the solve starts.
-Dressed Hamiltonians stay on the CPU.
+A dressed Hamiltonian goes there with `frame=:interaction`.
+In the lab frame it is a matrix on the CPU, and `on=CuArray` throws an error.
 
 ## Threads
 

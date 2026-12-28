@@ -152,8 +152,8 @@ function entry_calls(sys, node, key, label; on=Array)
                     ("qt_hamiltonian batch $basis", () -> qt_hamiltonian(sys, node; basis, on=o, batch=true)),
                     ("qt_operator $basis", () -> qt_operator(sys, key, node; basis, on=o)),
                     ("qt_operator joint $basis", () -> qt_operator(sys, [key], node; basis, on=o)),
-                    ("qt_ket $basis", () -> qt_ket(sys, label, node; basis, on=o)),
-                    ("qt_ket vector $basis", () -> qt_ket(sys, [label], node; basis, on=o)),
+                    ("qt_ket $basis", () -> qt_ket(sys, label, node; basis, on)),
+                    ("qt_ket vector $basis", () -> qt_ket(sys, [label], node; basis, on)),
                     ("qt_ket no labels $basis", () -> qt_ket(sys, Tuple[], node; basis, on=o))])
         for frame in (:lab, :interaction)
             append!(c, [("drive_hamiltonian $basis $frame", () -> drive_hamiltonian(sys, dr, node; basis, frame, on=o)),

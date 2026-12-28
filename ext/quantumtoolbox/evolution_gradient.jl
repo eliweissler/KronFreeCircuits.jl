@@ -6,7 +6,8 @@
 # summed over the states of a stack, since Im ⟨y|dP|x⟩ = Re Σ_ab conj(G_ab) dP_ab. The derivatives of J are the time
 # integrals of 2π Re G_aa for the energy E_a, of 2π f_k G for P_k, and 2π Re Σ_ab conj(P_ab) G_ab for f_k(t) itself. When
 # every port is real only the real part of G matters, and only that is formed. The points of the integrals are collected and
-# added in blocks, with one product of matrices for each block.
+# added in blocks, with one product of matrices for each block. The states and all matrices live on `on`, and the loss and the
+# result are on the host.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
 # panels in which no matrix element above `reltol` turns far, and the large ones by at most PANEL_PHASE. Within a step the
@@ -21,42 +22,42 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
                             tstops=Float64[], jumps=nothing, dephasing=nothing)
     loss isa TimeEvolution.GateLoss && _no_start()
     _check_node(sys, node)
-    _check_basis(basis, on)
+    _check_basis(basis); _check_on(on)
     _check_drives(drives)
     basis === :bare && return _bare_gradient(loss, sys, drives, ψ0, T, node; on, shortest_feature, wrt, params, reltol, abstol,
                                              alg, tstops, jumps, dephasing)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
     (; E, fs, ports, noise, problem, frame) =
-        _forward_problem(sys, drives, ψ0, T, node; shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
+        _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
     n = length(E)
     lab(ψ, t) = to_lab(frame, ψ, t; density=false)
     forward = _solve_forward(problem, alg; dense=true)
 
-    ψT = lab(forward.u[end], T)
+    ψT = lab(adapt(Array, forward.u[end]), T)
     value, cotangent = _checked_loss(loss(copy(ψT)), ψT)
     # the solver sees a y as large as the states, or its error control would miss a small one
     size_y = iszero(cotangent) && noise !== nothing ? _source_size(noise, forward.u, T) : norm(cotangent)
     scale = iszero(size_y) ? 1.0 : size_y / norm(ψT)
     slope(Pψ) = 2π * imag(dot(cotangent, Pψ))                               # 2π Im ⟨y|P|x⟩ at the time T
     dT = slope((E .- minimum(E)) .* ψT) + sum(fs[k](params, T) * slope(ports[k] * ψT) for k in eachindex(fs); init=0.0)
-    noise === nothing || (dT += _noise_rate(noise, ψT))
+    noise === nothing || (dT += _noise_rate(noise, forward.u[end]))
 
-    block = PointBlock(ψT, ψT); integral = GradientIntegral(ports, frame.ω, block)
+    Ω = adapt(on, frame.ω); block = PointBlock(forward.u[end], forward.u[end]); integral = GradientIntegral(on, ports, Ω, block)
     adjoint = noise === nothing ? problem.f : SciMLBase.ODEFunction{true}() do dy, y, p, t
         problem.f(dy, y, p, t); forward(noise.ψ, t)                         # not x, a lazy interpolation calls this too
         _subtract_noise!(dy, noise, noise.ψ, 1 / scale)
         return nothing
     end
     # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
-    backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=lab(cotangent ./ scale, -T), tspan=(T, 0.0)), alg;
+    backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=adapt(on, lab(cotangent ./ scale, -T)), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true)
-    top = _top_states(E); reached = _top_population(ψT, top)
-    squares = [abs2.(P) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
-    ω = abs.(frame.ω .- frame.ω'); M² = zeros(n, n)
+    top = adapt(on, collect(_top_states(E))); reached = _top_population(forward.u[end], top)
+    squares = [adapt(on, abs2.(P)) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
+    ω = abs.(Ω .- Ω'); M² = similar(ω)
     function add_block()
         reached = max(reached, _top_population(block.states[1], top))
         noise === nothing || _add_noise!(noise, block.states[1], block.weights)     # before the phases, which it does not need
-        _add_block!(integral, block, fs, params, scale)
+        _add_block!(integral, on, block, fs, params, scale)
     end
     for step in backward
         mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
@@ -70,9 +71,10 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
 
     dR, dg = noise === nothing ? (nothing, nothing) : _rate_derivatives(noise)
     added = noise === nothing ? 0.0 : dot(noise.rates, dR) + dot(noise.g, dg)
+    dR, dg = adapt(Array, (dR, dg))
     _warn_unreliable(reached, added, n)
 
-    dE, dP = integral.energies, integral.port_sums
+    dE, dP = adapt(Array, integral.energies), [adapt(Array, dP) for dP in integral.port_sums]
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times, weights, drive_cotangents = _in_order(block, integral.drives)
@@ -83,29 +85,22 @@ evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node:
     _drives_form(drives)
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
-# The dressed basis runs on the host
-function _check_basis(basis, on)
-    basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
-    _check_on(on)
-    basis === :dressed && on !== Array && throw(ArgumentError(
-        "on = $on works with basis=:bare only. evolution_gradient runs the dressed basis on the host, so leave out on or take the bare basis"))
-    return nothing
-end
+_check_basis(basis) = basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
 
 # A gate loss sees the block of the final states on the dressed states of its labels, and the evolution starts from the same
 # states. These are the columns of W, in either basis.
 function evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node;
                             basis::Symbol=:dressed, on=Array, kwargs...)
-    W, ψ0 = _gate_start(loss, sys, node, basis, on)
+    W, ψ0 = _gate_start(loss, sys, node, basis)
     function on_states(ψ)
         J, B = TimeEvolution._gate_cotangent(loss, W' * ψ)
         return J, W * B
     end
     return evolution_gradient(on_states, sys, drives, ψ0, T, node; basis, on, kwargs...)
 end
-function _gate_start(loss, sys, node, basis, on)
+function _gate_start(loss, sys, node, basis)
     _check_node(sys, node)
-    _check_basis(basis, on)
+    _check_basis(basis)
     N = _basis_dim(sys, node, basis, length(energies(sys, node)))
     W = _logical_states(sys, node, Frame(nothing, false, basis), loss.labels, N)
     return W, Qobj(W; type=Operator(), dims=((N,), (size(W, 2),)))
@@ -126,15 +121,15 @@ end
 function TimeEvolution._loss_value(loss::TimeEvolution.GateLoss, sys::System, drives::AbstractVector, T::Real,
                                    node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, alg=QuantumToolbox.DP5(),
                                    maxlog=10, kwargs...)
-    W, ψ0 = _gate_start(loss, sys, node, basis, on)
+    W, ψ0 = _gate_start(loss, sys, node, basis)
     return _forward_value(ψ -> TimeEvolution._value(loss, W' * ψ), sys, drives, ψ0, T, node; basis, on, alg, maxlog, kwargs...)
 end
 function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, alg, maxlog, kwargs...)
     _check_node(sys, node)
-    _check_basis(basis, on)
+    _check_basis(basis); _check_on(on)
     _check_drives(drives)
     basis === :bare && return _bare_value(value, sys, drives, ψ0, T, node; on, alg, maxlog, kwargs...)
-    (; E, noise, problem, frame) = _forward_problem(sys, drives, ψ0, T, node; kwargs...)
+    (; E, noise, problem, frame) = _forward_problem(sys, drives, ψ0, T, node; on, kwargs...)
     forward = _solve_forward(problem, alg; dense=noise !== nothing)
     added = 0.0
     if noise !== nothing
@@ -143,13 +138,13 @@ function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Arr
             added += w * _noise_rate(noise, forward(x, t))
         end
     end
-    top = _top_states(E)
+    top = adapt(on, collect(_top_states(E)))
     _warn_unreliable(maximum(ψ -> _top_population(ψ, top), forward.u), added, length(E); maxlog)
-    return Float64(value(to_lab(frame, forward.u[end], T; density=false)) + added)
+    return Float64(value(to_lab(frame, adapt(Array, forward.u[end]), T; density=false)) + added)
 end
 
 # What both need for the solve forward in time, after the checks of the node and of the form of the drives
-function _forward_problem(sys, drives, ψ0, T, node; shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
+function _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
                           abstol=reltol / 10, tstops=Float64[], jumps=nothing, dephasing=nothing)
     E = energies(sys, node); n = length(E)
     fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
@@ -157,12 +152,13 @@ function _forward_problem(sys, drives, ψ0, T, node; shortest_feature=nothing, p
     R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
     ports = Matrix{R}[P for P in ports]
     _check_start(ψ0, n, T)
-    noise = _first_order_noise(jumps, dephasing, ψ0)
-    H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; frame=:interaction)
-    problem = sesolveProblem(H, ψ0, [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
+    noise = _first_order_noise(jumps, dephasing, ψ0, on)
+    H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; frame=:interaction, on)
+    problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
                              callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
     return (; E, fs, ports, noise, problem, frame)
 end
+_start_on(on, ψ0) = Qobj(adapt(on, Array{ComplexF64}(ψ0.data)); type=ψ0.type, dims=ψ0.dimensions)
 function _solve_forward(problem, alg; dense)
     forward = SciMLBase.solve(problem, alg; save_everystep=true, dense)
     SciMLBase.successful_retcode(forward) || error("the solve forward in time stopped with $(forward.retcode)")
@@ -214,29 +210,30 @@ end
 
 # The integrals over the points so far. With r = −ix a point has G = Σ_j y_j r_j† = [y | −iy] [Re r | Im r]ᵀ, and for real
 # ports the real part of the left factor gives the real part of G. The right factor is always real, so all products are real.
-struct GradientIntegral{T,A,V}
+struct GradientIntegral{T,A,RM,V}
     ports::Vector{A}                      # P_k, the entries of type T
     ω::V                                  # rad/ns, the frame of the states
     left::A                               # 2π w [y | −iy] for every point of a block, side by side
-    right::Matrix{Float64}
+    right::RM
     product::A
-    energies::Vector{Float64}
+    energies::V
     port_sums::Vector{A}
     drives::Vector{Vector{Float64}}       # per drive, the weight of each point times ∂J/∂f_k(t)
 end
-function GradientIntegral(ports::Vector{<:AbstractMatrix{T}}, ω, block) where {T}
-    n = length(ω); columns = 2length(first(block.states)) ÷ n
-    return GradientIntegral{T,Matrix{T},typeof(ω)}(ports, ω, zeros(T, n, columns), zeros(n, columns), zeros(T, n, columns), zeros(n),
-                                                   [zeros(T, n, n) for _ in ports], [Float64[] for _ in ports])
+function GradientIntegral(on, ports::Vector{<:AbstractMatrix{T}}, ω, block) where {T}
+    n = length(ω); columns = 2length(first(block.states)) ÷ n; none(T, d...) = fill!(similar(ω, T, d...), 0)
+    left, right = none(T, n, columns), none(Float64, n, columns); A = typeof(left)
+    return GradientIntegral{T,A,typeof(right),typeof(ω)}(A[adapt(on, P) for P in ports], ω, left, right, similar(left), none(Float64, n),
+                                                         A[none(T, n, n) for _ in ports], [Float64[] for _ in ports])
 end
 
 # The points of a block added to the integrals. This turns the states of the block into the lab frame.
-function _add_block!(integral::GradientIntegral{T}, block, fs, params, scale) where {T}
+function _add_block!(integral::GradientIntegral{T}, on, block, fs, params, scale) where {T}
     (; ports, ω, left, right, product, energies, port_sums, drives) = integral
     n, K = length(ω), length(block.times); blocks(A) = reshape(A, n, :, K)
     x, y = blocks.(block.states); L, R, m = blocks(left), blocks(right), size(x, 2)
-    phase = cis.(-ω .* _along(Array, block.times)); part = T <: Real ? real : identity
-    x .*= phase; y .*= (2π * scale) .* _along(Array, block.weights) .* phase
+    phase = cis.(-ω .* _along(on, block.times)); part = T <: Real ? real : identity
+    x .*= phase; y .*= (2π * scale) .* _along(on, block.weights) .* phase
     L[:, 1:m, :] .= part.(y); L[:, m+1:2m, :] .= part.(-im .* y)
     R[:, 1:m, :] .= imag.(x); R[:, m+1:2m, :] .= .-real.(x)
     product .= left .* right
@@ -244,14 +241,12 @@ function _add_block!(integral::GradientIntegral{T}, block, fs, params, scale) wh
     for (P, f, d, total) in zip(ports, fs, drives, port_sums)
         mul!(_real_rows(product), _real_rows(P), right)
         product .= conj.(product) .* left
-        append!(d, real.(vec(sum(blocks(product); dims=(1, 2)))))
-        blocks(product) .= L .* _along(Array, [f(params, t) for t in block.times])
+        append!(d, real.(vec(adapt(Array, sum(blocks(product); dims=(1, 2))))))
+        blocks(product) .= L .* _along(on, [f(params, t) for t in block.times])
         mul!(_real_rows(total), _real_rows(product), transpose(right), true, true)
     end
     return nothing
 end
-_real_rows(A::AbstractMatrix{Float64}) = A
-_real_rows(A::AbstractMatrix{ComplexF64}) = reinterpret(Float64, A)       # Re and Im of a row become two rows
 
 const PANEL_PHASE = 1.0                                                    # rad, for the terms above LARGE_TERM
 const LARGE_TERM = 0.01                                                    # of the root of the sum of the squares of all terms
@@ -299,7 +294,7 @@ _tones(drives) = [2π * TimeEvolution._top_frequency(f) for (_, f) in drives]
 # M² holds the squares of M_ab = Σ |y_a| |x_b|, summed over the columns of a stack. Only y and x of the same column meet in
 # ⟨y|P|x⟩, so the populations of the whole stack would count terms that do not occur. The sizes are those before any two terms
 # cancel. A weak term counts too, since a pulse at its frequency picks it out from under larger slow ones.
-function _term_speeds(M², P², ω, reltol)
+function _term_speeds(M²::Array, P², ω, reltol)
     total = dot(M², P²); large = all = 0.0
     for k in eachindex(M², P², ω)
         size² = M²[k] * P²[k]
@@ -307,6 +302,12 @@ function _term_speeds(M², P², ω, reltol)
         all = size² > reltol^2 * total ? max(all, ω[k]) : all
     end
     return large, all
+end
+# the same on a device, where a loop over the entries is out of the question
+function _term_speeds(M², P², ω, reltol)
+    total = dot(M², P²)
+    fastest(least) = mapreduce(identity, max, Broadcast.instantiate(Broadcast.broadcasted((m, p, w) -> m * p > least ? w : zero(w), M², P², ω)); init=0.0)
+    return fastest(LARGE_TERM^2 * total), fastest(reltol^2 * total)
 end
 
 # For each parameter of `wrt`, the derivatives of the energies and of the drives' ports

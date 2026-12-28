@@ -64,7 +64,7 @@ The solver
   returns `true`. `state.u` holds the changes of the parameters from the start in scaled units.
 - `reltol`, `abstol` and `alg` are for the evolution. All other keywords go to [`evolution_gradient`](@ref), such as
   `jumps`, `dephasing`, `shortest_feature` and `tstops`. With `basis=:bare` every simulation has all product states of the
-  children and no noise, and `on=CuArray` then runs them on a GPU.
+  children and no noise. `on=CuArray` runs the simulations on a GPU in either basis.
 
 The result is a named tuple.
 - `pulses` has the distinct pulses in the order of `drives`.

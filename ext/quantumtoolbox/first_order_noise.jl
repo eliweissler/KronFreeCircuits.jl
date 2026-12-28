@@ -14,33 +14,33 @@
 #     |D|² = Q Qᵀ entry by entry,    z_ab = [(1 − i) Q_ab + (1 + i) Q_ba]/2,    Q_aa = z_aa.
 # They cost one real product and one update of rank m². A wide stack is cheaper through D itself.
 
-struct FirstOrderNoise{A}
-    rates::Matrix{Float64}                # R, zero diagonal
-    both::Matrix{Float64}                 # R + Rᵀ
-    linear::Vector{Float64}               # Σ_i R_il + 2g_l, the factor of s_l/m
-    g::Vector{Float64}
+struct FirstOrderNoise{M,V,A,T,C}
+    rates::M                              # R, zero diagonal
+    both::M                               # R + Rᵀ
+    linear::V                             # Σ_i R_il + 2g_l, the factor of s_l/m
+    g::V
     ψ::A                                  # work space for the states
-    Q::Array{Float64,3}                   # Q[:, a, b] = Q_ab, empty for a wide stack
-    BQ::Array{Float64,3}
-    D::Matrix{ComplexF64}                 # ψψ†, empty for a narrow stack
-    squares::Matrix{Float64}              # Σ w (|D|² + s sᵀ) over the points so far
-    s::Vector{Float64}                    # Σ w s and Σ w s²
-    s²::Vector{Float64}
+    Q::T                                  # Q[:, a, b] = Q_ab, empty for a wide stack
+    BQ::T
+    D::C                                  # ψψ†, empty for a narrow stack
+    squares::M                            # Σ w (|D|² + s sᵀ) over the points so far
+    s::V                                  # Σ w s and Σ w s²
+    s²::V
 end
 const NARROW = 6                          # states, timed on 9 to 300 levels
 _narrow(noise::FirstOrderNoise) = isempty(noise.D)
 
-function _first_order_noise(jumps, dephasing, ψ0)
+function _first_order_noise(jumps, dephasing, ψ0, on=Array)
     jumps === nothing && dephasing === nothing && return nothing
     n = size(ψ0.data, 1)
     _check_dressed_table(jumps, :jumps); _check_dressed_table(dephasing, :dephasing)
     R, damp = _rate_tables(jumps, dephasing, n)
     g = dephasing === nothing ? zeros(n) : Vector{Float64}(_real_rates(dephasing, "dephasing"))
-    X = reshape(ψ0.data, n, :); m = size(X, 2); narrow = m <= NARROW
+    X = reshape(Array(ψ0.data), n, :); m = size(X, 2); narrow = m <= NARROW
     X' * X ≈ I || throw(ArgumentError("jumps and dephasing average the error over the space of the start states, so these must be orthonormal"))
-    Q() = zeros(n, narrow ? m : 0, narrow ? m : 0); d = narrow ? 0 : n
-    return FirstOrderNoise(R, R .+ R', .-diag(damp) .+ 2 .* g, g, zeros(ComplexF64, size(ψ0.data)), Q(), Q(), zeros(ComplexF64, d, d),
-                           zeros(n, n), zeros(n), zeros(n))
+    Q = zeros(n, narrow ? m : 0, narrow ? m : 0); d = narrow ? 0 : n
+    return FirstOrderNoise(map(x -> adapt(on, x), (R, R .+ R', .-diag(damp) .+ 2 .* g, g, zeros(ComplexF64, size(ψ0.data)), Q, copy(Q),
+                                                   zeros(ComplexF64, d, d), zeros(n, n), zeros(n), zeros(n)))...)
 end
 _stack_factors(ψ) = (m = size(ψ, 2); (1 / m, 1 / (m * (m + 1))))         # 1/m and c
 
@@ -83,9 +83,9 @@ end
 # The states at K points, n×m×K, with the weights w, added to the sums that the derivatives along the rates need
 function _add_noise!(noise::FirstOrderNoise, ψ, w)
     n, m = size(noise.ψ, 1), size(noise.ψ, 2); ψ = reshape(ψ, n, m, :); K = size(ψ, 3)
-    s = reshape(sum(abs2, ψ; dims=2), n, K)
+    s = reshape(sum(abs2, ψ; dims=2), n, K); wᵀ = copyto!(similar(noise.s, 1, K), w)
     if _narrow(noise)
-        weighed(A) = reshape(reshape(A, :, K) .* sqrt.(transpose(w)), n, :)
+        weighed(A) = reshape(reshape(A, :, K) .* sqrt.(wᵀ), n, :)
         columns = hcat(weighed(_pairs!(similar(s, n, m, m, K), ψ)), weighed(s))
         mul!(noise.squares, columns, transpose(columns), true, true)
     else
@@ -94,7 +94,7 @@ function _add_noise!(noise::FirstOrderNoise, ψ, w)
             noise.squares .+= w[k] .* (abs2.(D) .+ view(s, :, k) .* view(s, :, k)')
         end
     end
-    noise.s .+= vec(sum(s .* transpose(w); dims=2)); noise.s² .+= vec(sum(s .^ 2 .* transpose(w); dims=2))
+    noise.s .+= vec(sum(s .* wᵀ; dims=2)); noise.s² .+= vec(sum(s .^ 2 .* wᵀ; dims=2))
     return nothing
 end
 

@@ -95,15 +95,14 @@ errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
     @test occursin("(7, 1)", errmsg(() -> qt_ket(sys, (7, 1); basis=:bare)))
     @test occursin("37", errmsg(() -> qt_operator(sys, (:phi_1, nport()); n=37)))
     if CUDA.functional()
-        @test occursin("CuArray", errmsg(() -> qt_hamiltonian(sys; on=CuArray)))
-        # the refusal says what to do for the dressed Liouvillian, which runs on the device
-        for f in (() -> qt_hamiltonian(sys; on=CuArray), () -> qt_ket(sys, (1, 1); on=CuArray),
-                  () -> qt_operator(sys, (:phi_1, nport()); on=CuArray),
+        # what stays on the host in the dressed basis, and the refusal says what runs on the device
+        for f in (() -> qt_hamiltonian(sys; on=CuArray), () -> qt_operator(sys, (:phi_1, nport()); on=CuArray),
                   () -> drive_hamiltonian(sys, [(:phi_1, nport()) => (p, t) -> 0.05 * cos(t)]; on=CuArray))
             m = errmsg(f)
-            @test m isa String && occursin("applies to basis=:bare", m) && occursin("drive_liouvillian takes on=CuArray", m) &&
-                  occursin("Qobj(CuArray(ρ.data); dims=n)", m)
+            @test m isa String && occursin("on = CuArray", m) && occursin("leave out on", m) && occursin("frame=:interaction", m) &&
+                  occursin("basis=:bare", m) && occursin("Qobj(CuArray(O.data); dims=n)", m)
         end
+        @test qt_ket(sys, (1, 1); on=CuArray).data isa CuArray && Array(qt_ket(sys, [(1, 1), (2, 1)]; on=CuArray).data) == B.data
     end
 end
 
@@ -565,8 +564,8 @@ end
                 device_refusals(first(drive_hamiltonian(sys, drives; basis=:bare, frame, on=CuArray, batch)),
                                 first(drive_hamiltonian(sys, drives; basis=:bare, frame, batch)), N, batch)
             end
-            # the dressed basis lives on the host, and its interaction frame is an object of this package
-            device_refusals(nothing, first(drive_hamiltonian(sys, drives; frame=:interaction, n=N, batch)), N, true)
+            # in the dressed basis the interaction frame is an object of this package
+            device_refusals(first(drive_hamiltonian(sys, drives; frame=:interaction, n=N, batch, on=CuArray)), first(drive_hamiltonian(sys, drives; frame=:interaction, n=N, batch)), N, true)
         end
         observable_refusals(qt_hamiltonian(sys; basis=:bare, on=CuArray), qt_hamiltonian(sys; basis=:bare), N,
                             qt_hamiltonian(sys; basis=:bare))

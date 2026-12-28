@@ -29,4 +29,5 @@ include("../helpers.jl")
     include("test_kept_states.jl")
     include("test_optimize_pulse.jl")
     include("test_bare_gradient.jl")
+    include("test_gpu_kets.jl")
 end

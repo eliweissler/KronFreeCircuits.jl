@@ -145,7 +145,6 @@ end
     for f in (value, (; kw...) -> evolution_gradient(loss, sys, eg_drives(), EG_T; kw...))
         @test_throws "basis must be" f(; basis=:product)
         @test_throws "on must be" f(; basis=:bare, on=:gpu)
-        CUDA.functional() && @test_throws "basis=:bare only" f(; on=CuArray)
     end
     @test_throws "36 product states" grad(eg_drives(), qt_ket(eg_solve(eg_root(9)), ls))
     @test_throws "leave out ψ0" grad(eg_drives(), ψ0, loss)

@@ -54,8 +54,9 @@ function _moves(on, x)
 end
 
 # The validated retained count `n` of a request as an `Int` (all kept when `nothing`), after checking `basis` and `on`.
-# `n` belongs to the dressed basis. The bare basis keeps every product state and refuses any `n`.
-function _check_request(sys::System, node::Node, basis::Symbol, n, on)
+# `n` belongs to the dressed basis. The bare basis keeps every product state and refuses any `n`. `device` tells that the
+# request also works off the host in the dressed basis.
+function _check_request(sys::System, node::Node, basis::Symbol, n, on; device::Bool=false)
     basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
     _check_on(on)
     basis === :bare && n !== nothing &&
@@ -66,10 +67,11 @@ function _check_request(sys::System, node::Node, basis::Symbol, n, on)
     n = n === nothing ? nk : n
     1 <= n <= nk || throw(ArgumentError("n = $n is outside 1:$nk, the kept states of the node"))
     n = Int(n)
-    basis === :dressed && on !== Array &&
-        throw(ArgumentError("the dressed basis builds its states, operators and Hamiltonians on the host, and on=$on " *
-                            "applies to basis=:bare. The dressed drive_liouvillian takes on=$on, and its start state " *
-                            "and observables are built here and moved by hand, as Qobj($on(ρ.data); dims=n)"))
+    basis === :dressed && on !== Array && !device &&
+        throw(ArgumentError("on = $on does not work here. In the dressed basis qt_hamiltonian, qt_operator and drive_hamiltonian " *
+                            "in the lab frame are matrices on the host, so leave out on. qt_ket, drive_hamiltonian with " *
+                            "frame=:interaction and drive_liouvillian take it, and so does all of basis=:bare. An observable is " *
+                            "moved by hand, as Qobj($on(O.data); dims=n)"))
     return n
 end
 
@@ -412,7 +414,7 @@ _basis_dim(sys, node, basis, n) = basis === :dressed ? n : prod(materialized(sys
 
 function qt_ket(sys::System, label::Union{Tuple,Integer}, node::Node=sys.root.node; basis::Symbol=:dressed, n=nothing, on=Array)
     _check_node(sys, node)
-    n = _check_request(sys, node, basis, n, on)
+    n = _check_request(sys, node, basis, n, on; device=true)
     N = _basis_dim(sys, node, basis, n)
     v = zeros(ComplexF64, N); v[_label_index(sys, node, label, basis, n)] = 1
     return Qobj(adapt(on, v); type=Ket(), dims=N)
@@ -422,7 +424,7 @@ function qt_ket(sys::System, labels::AbstractVector, node::Node=sys.root.node; b
                 on=Array)
     _check_node(sys, node)
     isempty(labels) && throw(ArgumentError("qt_ket: no labels"))
-    n = _check_request(sys, node, basis, n, on)
+    n = _check_request(sys, node, basis, n, on; device=true)
     N = _basis_dim(sys, node, basis, n)
     m = length(labels)
     M = zeros(ComplexF64, N, m)
@@ -512,9 +514,9 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
                            frame::Symbol=:lab, n=nothing, on=Array, batch::Bool=false)
     _check_node(sys, node)
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
-    n = _check_request(sys, node, basis, n, on)
-    _check_drives(drives)
     lab = frame === :lab
+    n = _check_request(sys, node, basis, n, on; device=!lab)
+    _check_drives(drives)
     if basis === :bare
         # without drives the lab frame gives the static object, an observable as qt_hamiltonian's is
         lab && isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
@@ -531,7 +533,7 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
     Ω = 2π .* (energies(sys, node)[1:n] .- _ground_energy(sys, node))
-    L = _dressed_driven(DressedInteraction(Ω, Tuple(ports), Tuple(f for (_, f) in drives)))
+    L = _dressed_driven(DressedInteraction(adapt(on, Ω), Tuple(adapt(on, P) for P in ports), Tuple(f for (_, f) in drives)))
     return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
 end
 
@@ -607,30 +609,36 @@ function _apply!(A::InteractionApply, w, v, α, β)
     return w
 end
 
-# Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k (D† V)]. A real port
-# multiplies the packed block [Re | Im] (as KronFreeApply), a complex port the complex block, and a drive whose
-# coefficient is zero is not applied. On a narrow block each drive has a product of its own. On a wide one the real
-# ports with real coefficients are first added into one matrix M, so they share one product. `concretize` (QobjEvo's
-# H(p, t)) forms H_I(t) at the last update. Buffers follow the block width, and M is allocated when first used.
-mutable struct DressedInteraction{O<:Tuple,F<:Tuple}
-    Ω::Vector{Float64}       # rad/ns
-    ops::O                   # 2π P_k: Matrix{Float64} (real port) or Matrix{ComplexF64}
+# Dressed: H_I(t) = Σ_k f_k(t) D (2π P_k) D†, D = diag e^{iΩt}, applied as D [Σ_k f_k 2π P_k X] with X = D† V. A port
+# multiplies the packed block [Re X | Im X], and a complex port goes in with the real and the imaginary part of each row
+# as two rows. So every product is a real one, on the host and on a device, where cuBLAS is slow for a complex product with a
+# few columns. A drive whose coefficient is zero is not applied. On a narrow block each drive has a product of its own. On a
+# wide one the real ports with real coefficients are first added into one matrix M, so they share one product. `concretize`
+# (QobjEvo's H(p, t)) forms H_I(t) at the last update. Buffers follow the block width, and M is allocated when first used.
+mutable struct DressedInteraction{O<:Tuple,F<:Tuple,V,C,RM,CM}
+    Ω::V                     # rad/ns
+    ops::O                   # 2π P_k, real or complex
     fs::F                    # f_k(p, t)
     c::Vector{ComplexF64}    # f_k at the last update
-    ph::Vector{ComplexF64}   # e^{iΩt} at the last update
-    X::Matrix{ComplexF64}    # D† V
-    acc::Matrix{ComplexF64}  # Σ_k f_k 2π P_k X
-    xr::Matrix{Float64}      # [Re X | Im X]
-    yr::Matrix{Float64}      # a real port, or M, applied to xr
-    M::Matrix{Float64}       # Σ_k f_k 2π P_k over the real ports with real f_k, empty until a wide block comes
+    ph::C                    # e^{iΩt} at the last update
+    acc::CM                  # Σ_k f_k 2π P_k X
+    xr::RM                   # [Re X | Im X]
+    yr::RM                   # a real port, or M, applied to xr
+    yc::CM                   # a complex port applied to xr, without columns when there is none
+    M::RM                    # Σ_k f_k 2π P_k over the real ports with real f_k, empty until a wide block comes
 end
 
-function DressedInteraction(Ω::Vector{Float64}, ops::Tuple, fs::Tuple)
-    n = length(Ω)
-    return DressedInteraction(Ω, ops, fs, zeros(ComplexF64, length(ops)), ones(ComplexF64, n), zeros(ComplexF64, n, 0),
-                              zeros(ComplexF64, n, 0), zeros(n, 0), zeros(n, 0), zeros(0, 0))
+function DressedInteraction(Ω::AbstractVector{Float64}, ops::Tuple, fs::Tuple)
+    n = length(Ω); real_(d...) = similar(Ω, Float64, d...); complex_(d...) = similar(Ω, ComplexF64, d...)
+    return DressedInteraction(Ω, ops, fs, zeros(ComplexF64, length(ops)), fill!(complex_(n), 1), complex_(n, 0), real_(n, 0),
+                              real_(n, 0), complex_(n, 0), real_(0, 0))
 end
 _op_storage(A::DressedInteraction) = A.ph
+# mesolve takes a density through the lazy products I ⊗ H and Hᵀ ⊗ I, which SciMLOperators applies on the host only
+Base.kron(A::AbstractMatrix, L::KronFreeSciMLOperator{<:DressedInteraction}) = (_check_density(L); SMO.TensorProductOperator(A, L))
+Base.kron(L::KronFreeSciMLOperator{<:DressedInteraction}, A::AbstractMatrix) = (_check_density(L); SMO.TensorProductOperator(L, A))
+_check_density(L) = _on_host(_op_storage(L.op)) || throw(ArgumentError(
+    "a drive_hamiltonian with on = $(nameof(typeof(L.op.Ω))) evolves kets and not a density. Use drive_liouvillian with the same on, or leave out on"))
 
 function _update!(A::DressedInteraction, p, t)
     A.ph .= cis.(A.Ω .* t)
@@ -650,7 +658,7 @@ SMO.update_coefficients(L::_DressedDriven, u, p, t; kwargs...) =
 # H_I(t) at the last update. It reads the coefficients and phases an update writes, so it takes the flag.
 function Base.convert(::Type{AbstractMatrix}, L::_DressedDriven)
     A = L.op
-    M = zeros(ComplexF64, size(L))
+    M = fill!(similar(A.ph, size(L)), 0)
     _take!(L.busy)
     try
         for (c, P) in zip(A.c, A.ops)
@@ -679,20 +687,22 @@ function _sum_drives!(M, ops::Tuple, c, k=1)
     return _sum_drives!(M, Base.tail(ops), c, k + 1)
 end
 
-# acc += f P X for a real P, where xr is packed already
-function _add_real!(L, P, f, m)
-    mul!(L.yr, P, L.xr)
-    L.acc .+= f .* complex.(view(L.yr, :, 1:m), view(L.yr, :, m+1:2m))
+# acc += f P X, where xr is packed already
+function _add_port!(L, P, f, m)
+    y = eltype(P) <: Real ? L.yr : L.yc
+    mul!(_real_rows(y), _real_rows(P), L.xr)
+    L.acc .+= f .* (view(y, :, 1:m) .+ im .* view(y, :, m+1:2m))
     return nothing
 end
+# The real and the imaginary part of each row as two rows, for a product with a real matrix from the right
+_real_rows(A::AbstractMatrix{Float64}) = A
+_real_rows(A::AbstractMatrix{ComplexF64}) = reinterpret(Float64, A)
 
 # acc += f_k P_k X for each drive that is not in the sum, by recursion so every call is concretely typed
 _dressed_drives!(L, ::Tuple{}, k, m, summed) = nothing
 function _dressed_drives!(L, ops::Tuple, k, m, summed)
     P, f = first(ops), L.c[k]
-    if !(iszero(f) || summed && _summable(P, f))
-        eltype(P) <: Real ? _add_real!(L, P, f, m) : mul!(L.acc, P, L.X, f, true)
-    end
+    iszero(f) || summed && _summable(P, f) || _add_port!(L, P, f, m)
     return _dressed_drives!(L, Base.tail(ops), k + 1, m, summed)
 end
 
@@ -700,19 +710,16 @@ function _apply!(L::DressedInteraction, w, v, α, β)
     n = length(L.Ω)
     V = reshape(v, n, :); W = reshape(w, n, :)
     m = size(V, 2)
-    if size(L.X, 2) != m
-        L.X = zeros(ComplexF64, n, m); L.acc = similar(L.X)
-        L.xr = zeros(n, 2m); L.yr = similar(L.xr)
+    if size(L.acc, 2) != m
+        L.acc = similar(L.acc, n, m); L.xr = similar(L.xr, n, 2m); L.yr = similar(L.xr)
+        L.yc = similar(L.acc, n, any(P -> eltype(P) <: Complex, L.ops) ? 2m : 0)
     end
-    L.X .= conj.(L.ph) .* V
-    if any(P -> eltype(P) <: Real, L.ops)
-        L.xr[:, 1:m] .= real.(L.X); L.xr[:, m+1:2m] .= imag.(L.X)
-    end
+    L.xr[:, 1:m] .= real.(conj.(L.ph) .* V); L.xr[:, m+1:2m] .= imag.(conj.(L.ph) .* V)
     fill!(L.acc, 0)
     summed = (_count_summable(L.ops, L.c) - 1) * m >= _SUM_COLUMNS
     if summed
-        isempty(L.M) && (L.M = zeros(n, n))
-        _add_real!(L, _sum_drives!(fill!(L.M, 0), L.ops, L.c), true, m)
+        isempty(L.M) && (L.M = similar(L.M, n, n))
+        _add_port!(L, _sum_drives!(fill!(L.M, 0), L.ops, L.c), true, m)
     end
     _dressed_drives!(L, L.ops, 1, m, summed)
     if iszero(β)

@@ -3,7 +3,8 @@
 #
 # Conventions shared by every function here:
 # - `node` is the root (the default) or one of the root's direct children. A deeper node is refused.
-# - `basis = :dressed`: the first `n` kept eigenstates of `node` in kept order (default: all kept), dense, on the host.
+# - `basis = :dressed`: the first `n` kept eigenstates of `node` in kept order (default: all kept), dense. Kets,
+#   the interaction frame and Liouvillians go to `on`, and the other matrices stay on the host.
 #   `basis = :bare`: `node`'s product basis of its direct children's kept states, each in its kept order, applied
 #   matrix-free by the `KronFreeOperator` (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed. It
 #   refuses `n`.
@@ -209,8 +210,8 @@ function qt_operator end
 
 The state of the bare label `label`, a tuple of child indices in each child's kept order as [`bare_labels`](@ref)
 gives them. With `basis = :dressed` it is the dressed state that [`dressed_index`](@ref) assigns to the label, which
-must be among the `n` retained. With `basis = :bare` it is the product state itself, on `on`. Build states with
-`qt_ket`, since a QuantumToolbox `tensor` in the order of `node.children` has the right length and is the wrong state.
+must be among the `n` retained. With `basis = :bare` it is the product state itself. The state lives on `on`, in either
+basis. Build states with `qt_ket`, since a QuantumToolbox `tensor` in the order of `node.children` has the right length and is the wrong state.
 
 With a vector of labels the result is the N×m `Operator` whose columns are those states, which `sesolve` evolves as
 one block (with `batch = true` in the bare basis). A state built by hand needs flat dims, `Qobj(M; dims=N)`, since
@@ -270,7 +271,7 @@ QuantumToolbox's coefficient signature. An empty vector gives the static problem
 $_QT_NODE
 
 Keywords
-- `basis` is `:dressed` (dense, on the host) or `:bare` (matrix free, on `on`). A bare drive needs its port formed by
+- `basis` is `:dressed` (dense) or `:bare` (matrix free). A bare drive needs its port formed by
   the child that owns the mode. A dressed drive uses `node`'s own port if it has one, and otherwise projects the
   children's ports onto the kept states.
 - `frame = :lab` returns `H(t)` itself, and needs tighter `reltol` and `abstol` for the same accuracy.
@@ -279,8 +280,9 @@ Keywords
   (a child's kept energies, or on a raw basis axis the diagonal of the part of H0 on it alone), and the rest of H0 stays
   in `H_I(t)`. Each axis has its lowest frequency at zero.
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
-- `on = CuArray` (with `using CUDA, cuTENSOR`) puts the bare operator on the device, given without element type or
-  dimension. The dressed basis refuses it, and the operator refuses a real output vector.
+- `on = CuArray` (with `using CUDA, cuTENSOR`) puts the operator on the device, given without element type or
+  dimension. The bare basis takes it in both frames. The dressed basis takes it with `frame = :interaction` and throws an
+  error in the lab frame, whose matrix stays on the host. The operator refuses a real output vector.
 - `batch = true` (bare basis only) builds an `H` that evolves an N×m block of initial states at once, any m, such as
   `qt_ket(sys, labels; basis=:bare)`, and takes a single ket as well. `batch = false` rejects a block. Dressed
   objects take either.
@@ -296,8 +298,8 @@ The other cases take complex coefficients, and a complex coefficient on a Hermit
 A freshly built `H` has its drives off until the solver first updates it, so apply it at time `t` as `H(ψ, p, t)`.
 A dressed `H(p, t)` forms the matrix, and a bare one throws a `MethodError`. `\\` and `ldiv!` throw an error. A bare
 `H` in `mesolve` runs for a ket with no `c_ops`, and throws a `DimensionMismatch` for a density or with `c_ops`. A
-dressed interaction-frame `H` in `mesolve` with a density runs, and the result comes back with
-`to_lab(frame, ρ, t; density=true)`.
+dressed interaction-frame `H` in `mesolve` with a density runs on the host, and the result comes back with
+`to_lab(frame, ρ, t; density=true)`. On a device it throws an `ArgumentError`, and `drive_liouvillian` evolves the density.
 
 An object of this package (bare, or dressed in the interaction frame) serves one task at a time, a call that
 overlaps another throws an `ArgumentError`, and `copy(H)` gives a task its own, as `sesolve_map` does per trajectory.
@@ -528,8 +530,10 @@ The result is a named tuple.
 
 Keywords
 - `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
-- `on` is `Array`, or `CuArray` for the bare basis on a GPU. The dressed basis runs on the host and throws an error for
-  anything else. `loss` gets its amplitudes on the host in any case.
+- `on` is `Array`, or `CuArray` (with `using CUDA, cuTENSOR`) to run both solves and the integrals on a GPU, in either
+  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. In the dressed basis with 4
+  kets the GPU was faster than 8 cores from 500 to 600 kept states on an RTX A4500. That card is slow in double precision,
+  and one with fast double precision pays off earlier.
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).

@@ -68,7 +68,7 @@ This package's functions for time evolution come with `using KronFreeCircuits.Ti
   - `kernels=:fast` in the dressed basis
   - `evolution_gradient` with noise beyond the first order
   - `evolution_gradient` in the bare basis with noise or with derivatives along circuit parameters, which throws an error
-  - `evolution_gradient` in the dressed basis on a GPU, which throws an error
+  - the lab frame of a dressed Hamiltonian on a GPU, which throws an error and names `frame=:interaction` instead
 - `sesolve_map` has not been tested on a GPU.
 
 ## Eigensolvers
