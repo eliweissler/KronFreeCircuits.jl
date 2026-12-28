@@ -282,7 +282,8 @@ Keywords
 - `n` takes the first `n` kept states of the dressed basis. The bare basis refuses it.
 - `on = CuArray` (with `using CUDA, cuTENSOR`) puts the operator on the device, given without element type or
   dimension. The bare basis takes it in both frames. The dressed basis takes it with `frame = :interaction` and throws an
-  error in the lab frame, whose matrix stays on the host. The operator refuses a real output vector.
+  error in the lab frame, whose matrix stays on the host. The operator refuses a real output vector. A GPU pays off for
+  many states or many kets, see `on` in [`evolution_gradient`](@ref) for sizes.
 - `batch = true` (bare basis only) builds an `H` that evolves an N×m block of initial states at once, any m, such as
   `qt_ket(sys, labels; basis=:bare)`, and takes a single ket as well. `batch = false` rejects a block. Dressed
   objects take either.
@@ -531,8 +532,9 @@ The result is a named tuple.
 Keywords
 - `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
 - `on` is `Array`, or `CuArray` (with `using CUDA, cuTENSOR`) to run both solves and the integrals on a GPU, in either
-  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. In the dressed basis with 4
-  kets the GPU was faster than 8 cores from 500 to 600 kept states on an RTX A4500. That card is slow in double precision,
+  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. An RTX A4500 was
+  faster than 8 cores from 500 to 600 kept states in the dressed basis with 4 kets. In the bare basis it was faster from
+  about 1000 product states of three children with one ket, and from 350 with 4. That card is slow in double precision,
   and one with fast double precision pays off earlier.
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse

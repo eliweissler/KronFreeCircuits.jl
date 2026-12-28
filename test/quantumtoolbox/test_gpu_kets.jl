@@ -20,6 +20,12 @@ function gk_same(a, b; rtol=1e-7)
     end
 end
 
+# three transmons with `dims` states each
+function gk_three(dims)
+    leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(dims[i]), ports=[(Symbol("phi_$i"), nport())])
+    return materialize(Node(leaf.(1:3); solver=Dense(), keep=lowest(6)), load_spec(fixture("three_transmons.json")), three_transmons_params(g=0.3))
+end
+
 if CUDA.functional()
     CUDA.allowscalar(false)
 
@@ -85,5 +91,24 @@ if CUDA.functional()
         n = 1100; M², P², ω = ([abs(sin(i * j + k))^4 for i in 1:n, j in 1:n] for k in 1:3)
         @test EG_X._term_speeds(CuArray(M²), CuArray(P²), CuArray(ω), 1e-6) == EG_X._term_speeds(M², P², ω, 1e-6)
         @test EG_X._size(CuArray(P²)) ≈ EG_X._size(P²)
+    end
+
+    # Circuits of two and three children, and given systems with real, imaginary, complex and banded factors on every axis
+    ladder(ns) = (n = length(ns); _gnode_terms(ns, Any[(0.07, [(1, :q), (n, :p)]), (0.05, [(n - 1, :x), (n, :y)]), (0.02, [(k, :p) for k in 1:n])]; extra=_ladder_extra(ns)))
+    @testset "bare kets on the GPU by fiber products ($name)" for (name, dims, sys, drives) in (
+            ("two transmons", (3, 3), eg_solve(eg_root(9)), [EG_KEYS[1] => (p, t) -> 0.3, EG_KEYS => (p, t) -> 0.1 - 0.2im]),
+            ("three transmons", (5, 4, 3), gk_three((5, 4, 3)), [(:phi_2, nport()) => (p, t) -> cis(t), [(:phi_1, nport()), (:phi_3, nport())] => (p, t) -> 0.2]),
+            (("given systems of $ns states", Tuple(ns), sys, _drv(nm, Any[(2, :p) => F0, (1, :q) => _F2, (2, :x) => _FC])) for (ns, (sys, nm, _)) in ((ns, ladder(ns)) for ns in ([5, 18], [4, 5, 3])))...)
+        N = prod(dims)
+        for frame in (:lab, :interaction), m in (1, 2, 8)
+            H, h = (drive_hamiltonian(sys, drives; basis=:bare, frame, batch=true, on)[1] for on in (CuArray, Array))
+            @test H.data.op.H0.fibers !== nothing && h.data.op.H0.fibers === nothing
+            X, W = randn(ComplexF64, N, m), randn(ComplexF64, N, m)
+            for (A, a) in ((H.data, h.data), (H.data', h.data'))
+                foreach(L -> QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, nothing, 0.7), (A, a))
+                @test Array(mul!(CuArray(W), A, CuArray(X))) ≈ mul!(copy(W), a, X) rtol = 1e-12
+                @test Array(mul!(CuArray(W), A, CuArray(X), 0.5 - 0.2im, 0.3)) ≈ mul!(copy(W), a, X, 0.5 - 0.2im, 0.3) rtol = 1e-12
+            end
+        end
     end
 end
