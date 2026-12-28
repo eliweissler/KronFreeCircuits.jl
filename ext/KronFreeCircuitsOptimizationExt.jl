@@ -60,7 +60,7 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
     catch e
         solution === nothing && run.visits == 1 && rethrow()               # the solver itself failed, and nothing is lost
         @warn "optimize_pulse: stopped by an error. The result is the best pulse up to there, without the check at a " *
-              "tighter tolerance.\n" * sprint(showerror, e) exception = (e, catch_backtrace())
+              "tighter tolerance" exception = (e, catch_backtrace())
     end
     best = run.best
     run.visits == 1 && solution !== nothing && !stopped[] && @warn "optimize_pulse: the solver stopped at the start and nothing moved. The " *

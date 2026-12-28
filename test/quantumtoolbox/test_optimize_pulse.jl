@@ -45,13 +45,16 @@ const OP_SYS = eg_solve(OP_ROOT)
         optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, bounds=(frequencies=(-0.05, 0.05),), solver=ParticleSwarm(), maxiters=5, reltol=1e-6)
     end
     peak = maximum(t -> abs(ps.pulses[1](t)), OP_X._grid(ps.pulses[1], 10))
-    @test ps.value <= ps.start_value && any(l -> occursin("max_amplitude = 0.4", l.message), logs) == (peak > 0.4 * 1.01)
+    @test ps.value <= ps.start_value && length(logs) == (peak > 0.4 * 1.01)
+    @test all(l -> occursin("max_amplitude = 0.4", l.message), logs)
     @test_throws "frequencies" optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, solver=ParticleSwarm())
 
     # the best pulse survives an error in the middle and an own callback can stop
     n = Ref(0); fails = ψ -> ((n[] += 1) > 6 && error("broken"); eg_loss(ψ))
     logs, e = Test.collect_test_logs(() -> optimize_pulse(fails, sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4))
-    @test occursin("broken", only(logs).message) && only(logs).kwargs[:exception] isa Tuple{ErrorException,Vector}
+    (thrown, trace) = only(logs).kwargs[:exception]                       # the logger prints both, so the message leaves them out
+    @test only(logs).message == "optimize_pulse: stopped by an error. The result is the best pulse up to there, without the check at a tighter tolerance"
+    @test thrown == ErrorException("broken") && !isempty(trace)
     @test e.value == minimum(e.history) && length(e.history) == 6
     @test length(optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, callback=(s, l) -> s.iter >= 2).history) < length(r.history)
 
@@ -139,10 +142,10 @@ end
     d = @test_logs (:warn, r"hundred times tighter") match_mode = :any run(drifting; callback=at_once)
     @test d.check ≈ 1.2d.value rtol = 1e-3
     n = Ref(0); stopped = ψ -> ((n[] += 1) > 3 && throw(InterruptException()); eg_loss(ψ))
-    s = @test_logs (:warn, r"Interrupt") match_mode = :any run(stopped)
+    s = @test_logs (:warn, r"stopped by an error") run(stopped)
     @test length(s.history) == 3 && isnan(s.check) && s.solution === nothing && string(s.retcode) == "Failure"
     n = Ref(0); fragile = ψ -> ((n[] += 1) > 1 && error("tight"); eg_loss(ψ))
-    c = @test_logs (:warn, r"tight") run(fragile; callback=at_once)
+    c = @test_logs (:warn, r"stopped by an error") run(fragile; callback=at_once)
     @test isnan(c.check) && c.value == c.start_value                     # an error in the check does not lose the pulse
     below = run(ψ -> (eg_loss(ψ)[1] - 5, eg_loss(ψ)[2]); logarithm=false, maxiters=3)
     @test below.value < below.start_value < 0

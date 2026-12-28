@@ -1,25 +1,30 @@
 # evolution_gradient, gate_loss and optimize_pulse in the bare basis, against the dressed basis with every state kept. The
-# circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl.
+# circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl, here with enough states in each child.
+bg_leaf(i, keep=6, b=ChargeBasis(8); ports=[(Symbol("phi_$i"), nport())]) = Node([Symbol("phi_$i") => b]; solver=Dense(), keep=lowest(keep), ports)
+bg_root(keep=36) = Node([bg_leaf(1), bg_leaf(2)]; solver=Dense(), keep=lowest(keep), ports=EG_KEYS)
+const BG_SYS = eg_solve(bg_root())
 
 @testset "the bare gradient against the dressed one with every state kept" begin
-    sys = eg_solve(eg_root(9)); X = [0 1; 1 0]; ls = [(1, 1), (2, 1)]; loss = gate_loss(X, ls)
+    sys = BG_SYS; X = [0 1; 1 0]; ls = [(1, 1), (2, 1)]; loss = gate_loss(X, ls)
     a = evolution_gradient(loss, sys, eg_drives(), EG_T; EG_TIGHT...)
     slopes(r) = [eg_fd(h -> sum(r.drives .* [f(EG_P .+ h .* ((1:5) .== k), t) for t in r.times, f in (eg_f1, eg_f2)]), 1e-4) for k in 1:5]
-    for on in (CUDA.functional() ? (Array, CuArray) : (Array,)), alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7())
-        b = evolution_gradient(loss, sys, eg_drives(), EG_T; basis=:bare, on, alg, EG_TIGHT...)
+    short = evolution_gradient(loss, sys, eg_drives(), 1.0; EG_TIGHT...)   # for the GPU, which takes a millisecond per point
+    for (on, T, a) in ((Array, EG_T, a), (CuArray, 1.0, short)), alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7())
+        on === Array || CUDA.functional() || continue
+        b = evolution_gradient(loss, sys, eg_drives(), T; basis=:bare, on, alg, EG_TIGHT...)
         @test b.value ≈ a.value atol = 1e-8
         @test slopes(b) ≈ slopes(a) rtol = 1e-6
         @test b.T ≈ a.T rtol = 1e-6
         @test b.energies === nothing && b.ports === nothing && b.parameters == (;)
     end
     # a function as the loss gets lab-frame amplitudes on the product basis, on the host
-    V = eigenvectors(sys); W = V[:, [dressed_index(sys, l) for l in ls]]; ψ0 = Qobj(ComplexF64.(W); dims=((9,), (2,)))
+    V = eigenvectors(sys); W = V[:, [dressed_index(sys, l) for l in ls]]; ψ0 = Qobj(ComplexF64.(W); dims=((36,), (2,)))
     f = ψ -> (M = W' * ψ; (J, B) = KronFreeCircuits.TimeEvolution._gate_cotangent(loss, M); (J, W * B))
     @test evolution_gradient(f, sys, eg_drives(), ψ0, EG_T; basis=:bare, EG_TIGHT...).value ≈ a.value atol = 1e-8
     # dressed labels, not product states, where the two differ
     product = evolution_gradient(f, sys, eg_drives(), qt_ket(sys, ls; basis=:bare), EG_T; basis=:bare, EG_TIGHT...)
     @test abs(product.value - a.value) > 1e-6
-    @test_throws "first order" evolution_gradient(loss, sys, eg_drives(), EG_T; basis=:bare, jumps=zeros(9, 9))
+    @test_throws "first order" evolution_gradient(loss, sys, eg_drives(), EG_T; basis=:bare, jumps=zeros(36, 36))
     @test_throws "wrt" evolution_gradient(loss, sys, eg_drives(), EG_T; basis=:bare, wrt=:g)
 end
 @testset "too few states of a child in the bare gradient" begin
@@ -27,8 +32,9 @@ end
     @test_logs (:warn, r"child") match_mode = :any evolution_gradient(gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), eg_solve(eg_root(9)), strong, EG_T; basis=:bare)
 end
 @testset "optimize_pulse in the bare basis" begin
-    sys = eg_solve(eg_root(9)); l = gate_loss([0 1; 1 0], [(1, 1), (2, 1)]); p = TonePulse(12.0; frequencies=[16.0], cosine=[0.06])
-    a, b = (optimize_pulse(l, sys, [EG_KEYS[1] => p]; max_amplitude=0.4, maxiters=3, basis) for basis in (:dressed, :bare))
+    X = [0 1; 1 0]; l = gate_loss(X, [(1, 1), (2, 1)]; correction=U -> Diagonal(cis.(-angle.(diag(U * X')))))
+    p = TonePulse(5.0; frequencies=[16.0], cosine=[0.1])
+    a, b = (optimize_pulse(l, BG_SYS, [EG_KEYS[1] => p]; max_amplitude=0.4, maxiters=3, basis) for basis in (:dressed, :bare))
     @test a.history ≈ b.history rtol = 1e-4
 end
 
@@ -52,25 +58,24 @@ function bg_check(sys, keys, node=sys.root.node; T=3.0, amp=0.05, start=N -> Mat
     return b
 end
 bg_trig(i) = [(Symbol("phi_$i"), cosphi()), (Symbol("phi_$i"), sinphi())]
-bg_leaf(i, keep, b=ChargeBasis(8); ports=[(Symbol("phi_$i"), nport())]) = Node([Symbol("phi_$i") => b]; solver=Dense(), keep=lowest(keep), ports)
 
 @testset "the bare gradient of other nodes and ports" begin
     both = [EG_KEYS[1], EG_KEYS[2]]; g0 = merge(EG_θ, (; g=0.0))
-    @testset "defaults" begin bg_check(eg_solve(eg_root(9)), EG_KEYS; rtol=1e-3, kw=(;)) end
+    @testset "defaults" begin bg_check(BG_SYS, EG_KEYS; rtol=1e-3, kw=(;)) end
     # nothing moves the solver's steps here, and the panels alone follow the transitions of the children, up to 100 GHz
     @testset "still states" begin
         still = eg_solve(Node([bg_leaf(1, 8), bg_leaf(2, 5)]; solver=Dense(), keep=lowest(40)), g0)
         bg_check(still, [EG_KEYS[1], both]; amp=0.0, νs=(0.0, 14.0, 40.0), rtol=1e-5, kw=(;))
     end
-    @testset "a joint port and a ket" begin bg_check(eg_solve(eg_root(9)), [both, EG_KEYS[2]]; start=N -> ComplexF64[0, 1, zeros(N - 2)...]) end
+    @testset "a joint port and a ket" begin bg_check(BG_SYS, [both, EG_KEYS[2]]; start=N -> ComplexF64[0, 1, zeros(N - 2)...]) end
     θ = three_transmons_params(g=0.3); three(root) = materialize(root, load_spec(fixture("three_transmons.json")), θ)
     @testset "three children" begin
-        sys = three(Node([eg_leaf(1), eg_leaf(2), bg_leaf(3, 3)]; solver=Dense(), keep=lowest(27)))
+        sys = three(Node([bg_leaf(1, 4), bg_leaf(2, 4), bg_leaf(3, 4)]; solver=Dense(), keep=lowest(64)))
         bg_check(sys, [EG_KEYS[2], [EG_KEYS[1], (:phi_3, nport())]])
     end
     @testset "a child with children, and that child itself" begin
-        mid = Node([eg_leaf(1), eg_leaf(2)]; solver=Dense(), keep=lowest(9), ports=EG_KEYS)
-        sys = three(Node([mid, bg_leaf(3, 2)]; solver=Dense(), keep=lowest(18)))
+        mid = Node([bg_leaf(1, 4), bg_leaf(2, 4)]; solver=Dense(), keep=lowest(16), ports=EG_KEYS)
+        sys = three(Node([mid, bg_leaf(3, 4)]; solver=Dense(), keep=lowest(64)))
         bg_check(sys, [EG_KEYS[1], [EG_KEYS[2], (:phi_3, nport())]])
         bg_check(sys, [EG_KEYS[1], both], mid)
     end
@@ -79,10 +84,10 @@ bg_leaf(i, keep, b=ChargeBasis(8); ports=[(Symbol("phi_$i"), nport())]) = Node([
     end
     @testset "complex charges, cosphi and sinphi, and a mode without a node" begin
         ports = [EG_KEYS[1]; bg_trig(1)]
-        sys = eg_solve(Node([bg_leaf(1, 4, PeriodicGrid(24); ports), :phi_2 => PeriodicGrid(9)]; solver=Dense(), keep=lowest(36)))
+        sys = eg_solve(Node([bg_leaf(1, 5, PeriodicGrid(24); ports), :phi_2 => PeriodicGrid(9)]; solver=Dense(), keep=lowest(45)))
         @test eltype(port_operator(sys, EG_KEYS[1])) == ComplexF64
         bg_check(sys, [ports; EG_KEYS[2]; bg_trig(2)])
-        CUDA.functional() && bg_check(sys, [[EG_KEYS[1], (:phi_2, sinphi())], EG_KEYS[2]]; rtol=1e-3, kw=(; on=CuArray))
+        CUDA.functional() && bg_check(sys, [[EG_KEYS[1], (:phi_2, sinphi())], EG_KEYS[2]]; T=1.0, rtol=1e-3, kw=(; on=CuArray))
     end
 end
 
@@ -103,7 +108,7 @@ end
 
 @testset "a phase correction gives the same loss in both bases, at the default tolerances" begin
     X = [0 1; 1 0]; loss = gate_loss(X, [(1, 1), (2, 1)]; correction=U -> Diagonal(cis.(-angle.(diag(U * X')))))
-    sys = eg_solve(eg_root(9)); d = eg_drives([0.3, 16.0, 0.3, 0.05, 12.0])
+    sys = BG_SYS; d = eg_drives([0.3, 16.0, 0.3, 0.05, 12.0])
     slope(r) = sum(r.drives[:, 1] .* [eg_f1([1.0, 16.0, 0.3], t) for t in r.times])
     a = evolution_gradient(loss, sys, d, EG_T; EG_TIGHT...); b = evolution_gradient(loss, sys, d, EG_T; basis=:bare)
     @test b.value ≈ a.value atol = 1e-5
@@ -113,13 +118,14 @@ end
 
 # A root that drops states, where the bare basis is a larger model than the dressed one
 @testset "optimize_pulse keeps the basis up to its last check" begin
-    sys = eg_solve(eg_root(5)); loss = gate_loss([0 1; 1 0], [(1, 1), (2, 1)]); drives = [EG_KEYS[1] => TonePulse(6.0; frequencies=[16.0], cosine=[0.15])]
+    sys = eg_solve(bg_root(5)); loss = gate_loss([0 1; 1 0], [(1, 1), (2, 1)]); drives = [EG_KEYS[1] => TonePulse(6.0; frequencies=[16.0], cosine=[0.15])]
     for solver in (nothing, NelderMead())
         r = optimize_pulse(loss, sys, drives; max_amplitude=0.4, maxiters=2, free=(:cosine,), basis=:bare, solver)
         value(basis) = evolution_gradient(loss, sys, r.drives, 6.0; basis, EG_TIGHT...).value
         @test r.value ≈ value(:bare) atol = 1e-6
         @test r.check ≈ value(:bare) atol = 1e-8
-        @test abs(value(:dressed) - r.check) > 1e-5
+        dressed = @test_logs (:warn, r"5 kept states") value(:dressed)
+        @test abs(dressed - r.check) > 1e-5
     end
     if CUDA.functional()
         short = [EG_KEYS[1] => TonePulse(1.5; frequencies=[16.0], cosine=[0.15])]
@@ -130,29 +136,29 @@ end
 end
 
 @testset "the bare gradient refuses requests that would go wrong" begin
-    sys = eg_solve(eg_root(9)); ls = [(1, 1), (2, 1)]; loss = gate_loss([0 1; 1 0], ls); ψ0 = qt_ket(sys, ls; basis=:bare)
+    sys = BG_SYS; ls = [(1, 1), (2, 1)]; loss = gate_loss([0 1; 1 0], ls); ψ0 = qt_ket(sys, ls; basis=:bare)
     grad(d=eg_drives(), ψ0=ψ0, loss=eg_loss, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; basis=:bare, kw...)
     value(; kw...) = KronFreeCircuits.TimeEvolution._loss_value(loss, sys, eg_drives(), EG_T; kw...)
-    @test_throws "jumps works with basis=:dressed" value(; basis=:bare, jumps=zeros(9, 9))
-    @test_throws "dephasing works with basis=:dressed" grad(; dephasing=zeros(9))
+    @test_throws "jumps works with basis=:dressed" value(; basis=:bare, jumps=zeros(36, 36))
+    @test_throws "dephasing works with basis=:dressed" grad(; dephasing=zeros(36))
     @test_throws "wrt works with basis=:dressed" grad(; wrt=(:g, :E_J1))
     @test_throws "jumps works with basis=:dressed" optimize_pulse(loss, sys, [EG_KEYS[1] => TonePulse(4.0; frequencies=[16.0], cosine=[0.06])];
-                                                                  max_amplitude=0.4, basis=:bare, jumps=zeros(9, 9))
+                                                                  max_amplitude=0.4, basis=:bare, jumps=zeros(36, 36))
     for f in (value, (; kw...) -> evolution_gradient(loss, sys, eg_drives(), EG_T; kw...))
         @test_throws "basis must be" f(; basis=:product)
         @test_throws "on must be" f(; basis=:bare, on=:gpu)
         CUDA.functional() && @test_throws "basis=:bare only" f(; on=CuArray)
     end
-    @test_throws "9 product states" grad(eg_drives(), qt_ket(eg_solve(eg_root(8)), ls))
+    @test_throws "36 product states" grad(eg_drives(), qt_ket(eg_solve(eg_root(9)), ls))
     @test_throws "leave out ψ0" grad(eg_drives(), ψ0, loss)
     @test_throws "drives must be a Vector" grad(eg_drives()[1])
     @test_throws "return real numbers" grad([EG_KEYS[1] => (p, t) -> 0.1im])
-    @test_throws "size (2, 9)" grad(eg_drives(), ψ0, ψ -> (1.0, permutedims(ψ)))
+    @test_throws "size (2, 36)" grad(eg_drives(), ψ0, ψ -> (1.0, permutedims(ψ)))
     @test_throws "not Hermitian" evolution_gradient(eg_loss, materialize(eg_grid(), EG_FLUXONIUM, EG_FLUX_θ), [(:phi_1, expiphi(1.0)) => (p, t) -> 0.1],
                                                     Qobj(Matrix{ComplexF64}(I, 301, 2); dims=((301,), (2,))), 1.0; basis=:bare)
     @test_logs (:warn,) match_mode = :any (@test_throws "solve forward in time stopped" grad([EG_KEYS[1] => (p, t) -> t < 1 ? 0.1 : NaN]))
     # a pulse after an idle time, in a circuit without coupling where the solver takes long steps
-    idle = eg_solve(eg_root(9), merge(EG_θ, (; g=0.0))); late = [EG_KEYS[1] => (p, t) -> 80 < t < 80.5 ? 0.5sinpi(2(t - 80))^2 : 0.0]
+    idle = eg_solve(bg_root(), merge(EG_θ, (; g=0.0))); late = [EG_KEYS[1] => (p, t) -> 80 < t < 80.5 ? 0.5sinpi(2(t - 80))^2 : 0.0]
     @test_throws "stepped over a pulse" evolution_gradient(loss, idle, late, 100.0; basis=:bare)
     zero_loss = grad(eg_drives(), ψ0, ψ -> (1.0, zero(ψ)))
     @test zero_loss.T == 0 && all(iszero, zero_loss.drives)
