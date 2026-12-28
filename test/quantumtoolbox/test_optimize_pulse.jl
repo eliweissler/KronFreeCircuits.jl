@@ -104,7 +104,7 @@ end
 # and its map hold fast tones. The circuit is that of test_evolution_gradient.jl.
 function op_still_gradient(drive, basis; reltol=1e-8, abstol=reltol / 10, alg=QuantumToolbox.Vern7(), kw...)
     sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
-    moving, parts = OP_X._moving([EG_COS[1] => drive], 4.0, (:cosine, :sine), (;), false)
+    moving, parts = OP_X._moving([EG_COS[1] => drive], 8.0, (:cosine, :sine), (;), false)
     problem = OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false, true,
                                 (; basis, reltol, abstol, alg, kw...))
     return OP_X._evaluate(problem, zeros(length(moving[1].parameters))).gradient
@@ -115,12 +115,12 @@ end
         ("map", (TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0]), (x, θ) -> θ.E_J1 * x)))
     @test op_still_gradient(drive, basis) ≈ op_still_gradient(drive, basis; shortest_feature=1 / 480) rtol = 1e-4
 end
-# the map turns one tone into many, and the pulse swings through half a period of the sine and more
-@testset "the gradient resolves the harmonics of a map ($basis)" for basis in (:dressed, :bare)
-    drive = (TonePulse(3.0; frequencies=[20.0], cosine=[3.0], envelope=:flat), (x, θ) -> 1e-6 * sin(x + 0.5))
+# the map turns one tone into many, and the pulse swings through one and two periods of the sine
+@testset "the gradient resolves the harmonics of a map ($basis, amplitude $a)" for basis in (:dressed, :bare), (a, rtol) in ((3.0, 1e-4), (6.0, 2e-4))
+    drive = (TonePulse(3.0; frequencies=[20.0], cosine=[a], envelope=:flat), (x, θ) -> 1e-6 * sin(x + 0.5))
     exact = op_still_gradient(drive, basis; shortest_feature=1 / 1920)
-    @test op_still_gradient(drive, basis) ≈ exact rtol = 1e-4
-    @test op_still_gradient(drive, basis; reltol=1e-6, alg=QuantumToolbox.DP5()) ≈ exact rtol = 1e-4
+    @test op_still_gradient(drive, basis) ≈ exact rtol = rtol
+    @test op_still_gradient(drive, basis; reltol=1e-6, alg=QuantumToolbox.DP5()) ≈ exact rtol = rtol
 end
 
 @testset "the drives that optimize_pulse returns go to drive_hamiltonian, also at a complex port" begin
