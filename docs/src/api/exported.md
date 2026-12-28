@@ -127,6 +127,8 @@ qt_hamiltonian
 qt_operator
 qt_ket
 to_dressed
+TonePulse
+WaveformPulse
 drive_hamiltonian
 drive_liouvillian
 evolve_states

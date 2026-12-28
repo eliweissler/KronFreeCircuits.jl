@@ -11,6 +11,6 @@ end
     text = read(joinpath(pkgdir(KronFreeCircuits), "Project.toml"), String)
     deps = match(r"\[deps\]\n(.*?)\n\["s, text * "\n[").captures[1]           # the [deps] table alone
     weak = match(r"\[weakdeps\]\n(.*?)\n\["s, text * "\n[").captures[1]
-    @test !occursin("ChainRulesCore", deps) && !occursin("Zygote", text) && !occursin("ForwardDiff", text)
-    @test occursin("ChainRulesCore", weak)
+    @test !occursin("ChainRulesCore", deps) && !occursin("ForwardDiff", deps) && !occursin("Zygote", text)
+    @test occursin("ChainRulesCore", weak) && occursin("ForwardDiff", weak)
 end
