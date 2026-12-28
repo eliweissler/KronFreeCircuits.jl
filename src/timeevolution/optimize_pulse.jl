@@ -40,7 +40,7 @@ What moves
   pulse of either kind fixed.
 - `max_amplitude` limits `|pulse(t)|` at all times, in the units of the pulse and before the map of its drive. A penalty
   added to the loss keeps the limit, so a start above it is allowed. The result can still pass the limit a little, and by
-  more if the loss stays large. Above 1% there is a warning.
+  more if the loss stays large. Above 1% there is a warning. A pulse that is held fixed gets the warning and no penalty.
 - `bounds` gives limits by name, as in `bounds=(frequencies=(-0.05, 0.05), sigma=(2.0, 8.0))`. The limits of
   `:frequencies` count from the start value of each tone, in GHz. All others are absolute, so `sigma` stays between 2
   and 8 ns here. An entry holds for every tone. A frequency without an entry has no limit.
@@ -73,8 +73,8 @@ The result is a named tuple.
 - `check` is `value` again at a hundred times tighter tolerances. There is a warning when the two differ by more than 10%
   and by more than 1e-8. Run again from the result with a smaller `reltol` then.
 - `history` has the loss of every simulation, the first one at the start.
-- `retcode` and `solution` are those of the solver. A stop by the callback or a line search that finds nothing better
-  gives `Failure`, and the pulses are good all the same.
+- `retcode` and `solution` are those of the solver. A stop by the callback or by `maxtime` gives `Failure`, and so does a
+  line search that finds nothing better. The pulses are good all the same.
 
 The result is the best point of the run, by the loss with its penalty. An error or an interrupt during the run gives a
 warning and not a lost result. Then `retcode` is `Failure`, `check` is `NaN` and `solution` is `nothing`. If only the

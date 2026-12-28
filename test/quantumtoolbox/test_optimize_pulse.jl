@@ -1,10 +1,15 @@
 # optimize_pulse on an X gate of the first of two transmons, and the value of evolution_gradient without its gradient. The
-# circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl.
+# circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl, here with enough kept states for strong pulses.
 using OptimizationOptimJL: NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
+
+const OP_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsOptimizationExt)
+op_leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(7), ports=[EG_KEYS[i]])
+const OP_ROOT = Node([op_leaf(1), op_leaf(2)]; solver=Dense(), keep=lowest(30))
+const OP_SYS = eg_solve(OP_ROOT)
 
 @testset "optimize_pulse" begin
     X = [0 1; 1 0]; phases = U -> Diagonal(cis.(-angle.(diag(U * X')))); ls = [(1, 1), (2, 1)]
-    sys = eg_solve(eg_root(9)); E = energies(sys); f = E[dressed_index(sys, ls[2])] - E[dressed_index(sys, ls[1])]
+    sys = OP_SYS; E = energies(sys); f = E[dressed_index(sys, ls[2])] - E[dressed_index(sys, ls[1])]
     loss = gate_loss(X, ls; correction=phases); start = TonePulse(12.0; frequencies=[f + 0.02], cosine=[0.06]); key = EG_KEYS[1]
     r = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4)
     @test r.value < 1e-3 < r.start_value
@@ -15,9 +20,9 @@ using OptimizationOptimJL: NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
     w = optimize_pulse(loss, sys, [key => WaveformPulse(r.pulses[1], 12.0; band=(0, 20))]; max_amplitude=0.4, maxiters=20)
     @test w.value <= r.value * 1.05
 
-    # a start above the limit
-    high = optimize_pulse(loss, sys, [key => TonePulse(12.0; frequencies=[f], cosine=[0.5])]; max_amplitude=0.3)
-    @test maximum(t -> abs(high.pulses[1](t)), 0:0.01:12) <= 0.3 * 1.01 && high.value < high.start_value
+    # a start above the limit, so strong that it reaches the highest kept states on the way
+    high = @test_logs (:warn, r"highest quarter") match_mode = :any optimize_pulse(loss, sys, [key => TonePulse(12.0; frequencies=[f], cosine=[0.5])]; max_amplitude=0.3)
+    @test maximum(t -> abs(high.pulses[1](t)), 0:0.01:12) <= 0.3 * 1.01 && high.value < 1e-4
 
     # what moves
     only_amp = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, free=(:cosine,), maxiters=3).pulses[1]
@@ -33,16 +38,20 @@ using OptimizationOptimJL: NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
 
     # a drive that is a function of the pulse and of the circuit
     m = optimize_pulse(loss, sys, [key => (start, (x, θ) -> x + θ.g * x^3)]; max_amplitude=0.4)
-    @test m.value < 1e-3 && last(m.drives[1])(nothing, 5.0) ≈ (x = m.pulses[1](5.0); x + 0.3x^3)
+    @test m.value < 1e-3 && @inferred(last(m.drives[1])(nothing, 5.0)) ≈ (x = m.pulses[1](5.0); x + 0.3x^3)
 
-    # a solver without gradients goes through the same call, and every free parameter then needs limits
-    ps = optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, bounds=(frequencies=(-0.05, 0.05),), solver=ParticleSwarm(), maxiters=5, reltol=1e-6)
-    @test ps.value <= ps.start_value
+    # a solver without gradients goes through the same call, and every free parameter then needs limits. Its points are random
+    logs, ps = Test.collect_test_logs(; min_level=Base.CoreLogging.Warn) do
+        optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, bounds=(frequencies=(-0.05, 0.05),), solver=ParticleSwarm(), maxiters=5, reltol=1e-6)
+    end
+    peak = maximum(t -> abs(ps.pulses[1](t)), OP_X._grid(ps.pulses[1], 10))
+    @test ps.value <= ps.start_value && any(l -> occursin("max_amplitude = 0.4", l.message), logs) == (peak > 0.4 * 1.01)
     @test_throws "frequencies" optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, solver=ParticleSwarm())
 
     # the best pulse survives an error in the middle and an own callback can stop
     n = Ref(0); fails = ψ -> ((n[] += 1) > 6 && error("broken"); eg_loss(ψ))
-    e = @test_logs (:warn, r"broken") match_mode = :any optimize_pulse(fails, sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4)
+    logs, e = Test.collect_test_logs(() -> optimize_pulse(fails, sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4))
+    @test occursin("broken", only(logs).message) && only(logs).kwargs[:exception] isa Tuple{ErrorException,Vector}
     @test e.value == minimum(e.history) && length(e.history) == 6
     @test length(optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, callback=(s, l) -> s.iter >= 2).history) < length(r.history)
 
@@ -53,15 +62,13 @@ using OptimizationOptimJL: NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
 end
 
 @testset "the value without the gradient" begin
-    sys = eg_solve(eg_root(9)); R = [i < j ? 1e-4 : 0.0 for i in 1:9, j in 1:9]
+    sys = OP_SYS; R = [i < j ? 1e-4 : 0.0 for i in 1:30, j in 1:30]
     for kw in ((;), (; jumps=R))
         l = gate_loss([0 1; 1 0], [(1, 1), (2, 1)]); a = (l, sys, eg_drives(), EG_T)
         @test KronFreeCircuits.TimeEvolution._loss_value(a...; EG_TIGHT..., kw...) ≈ evolution_gradient(a...; EG_TIGHT..., kw...).value atol = 1e-9
     end
 end
 
-const OP_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsOptimizationExt)
-const OP_SYS = eg_solve(eg_root(9))
 at_once(state, l) = true                                                 # stops a solver at the start
 const OP_START = TonePulse(4.0; frequencies=[15.7], cosine=[0.06], shape=(sigma=1.2,))
 op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
@@ -113,6 +120,9 @@ end
     other = TonePulse(4.0; frequencies=[13.1], cosine=[0.02])
     held = op_run([EG_KEYS[1] => OP_START, EG_KEYS[2] => other]; free=[(:cosine,), ()], max_amplitude=[0.4, 0.1], maxiters=2)
     @test held.pulses[2] === other && held.pulses[1].cosine != OP_START.cosine
+    # a pulse that is held gets no penalty, since the run cannot lower it, and only the warning about its peak
+    above = @test_logs (:warn, r"max_amplitude = 0.01") op_run([EG_KEYS[1] => OP_START, EG_KEYS[2] => other]; free=[(:cosine,), ()], max_amplitude=[0.4, 0.01], maxiters=2)
+    @test above.pulses[1].cosine == held.pulses[1].cosine && above.solution.objective ≈ log10(above.value + 1e-12)
     # a peak that falls between the points of the penalty still gives a warning at the end
     spike = TonePulse(4.0; frequencies=[0.0], cosine=[0.1], envelope=(t, T, s) -> sinpi(t / T) + 9exp(-((t - 1.5176) / 0.002)^2))
     @test OP_X._penalty(spike, 0.2).value == 0
@@ -124,6 +134,7 @@ end
     r = @test_logs (:warn, r"nothing moved") match_mode = :any op_run(still; free=(:frequencies,))
     @test r.value == r.start_value && length(r.history) == 1
     ψ0 = qt_ket(OP_SYS, [(1, 1), (2, 1)]); run(loss; kw...) = optimize_pulse(loss, OP_SYS, [EG_KEYS[1] => OP_START], ψ0; max_amplitude=0.4, kw...)
+    @test_logs op_run(; callback=at_once)                                # the callback stopped it, and the loss is not to blame
     n = Ref(0); drifting = ψ -> (n[] += 1; (J, y) = eg_loss(ψ); (n[] > 1 ? 1.2J : J, y))      # the second value is that of the check
     d = @test_logs (:warn, r"hundred times tighter") match_mode = :any run(drifting; callback=at_once)
     @test d.check ≈ 1.2d.value rtol = 1e-3
@@ -131,12 +142,12 @@ end
     s = @test_logs (:warn, r"Interrupt") match_mode = :any run(stopped)
     @test length(s.history) == 3 && isnan(s.check) && s.solution === nothing && string(s.retcode) == "Failure"
     n = Ref(0); fragile = ψ -> ((n[] += 1) > 1 && error("tight"); eg_loss(ψ))
-    c = @test_logs (:warn, r"tight") (:warn, r"nothing moved") match_mode = :any run(fragile; callback=at_once)
+    c = @test_logs (:warn, r"tight") run(fragile; callback=at_once)
     @test isnan(c.check) && c.value == c.start_value                     # an error in the check does not lose the pulse
     below = run(ψ -> (eg_loss(ψ)[1] - 5, eg_loss(ψ)[2]); logarithm=false, maxiters=3)
     @test below.value < below.start_value < 0
     # two equal transmons share their excitation, and the warning about that label comes once and not at each point
-    equal = eg_solve(eg_root(9), merge(EG_θ, (E_J2=30.0, E_C2=1.2, n_g1=0.0, n_g2=0.0))); logger = Test.TestLogger()
+    equal = eg_solve(OP_ROOT, merge(EG_θ, (E_J2=30.0, E_C2=1.2, n_g1=0.0, n_g2=0.0))); logger = Test.TestLogger()
     Base.CoreLogging.with_logger(logger) do
         optimize_pulse(gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), equal, [EG_KEYS[1] => OP_START]; max_amplitude=0.4, maxiters=2)
     end

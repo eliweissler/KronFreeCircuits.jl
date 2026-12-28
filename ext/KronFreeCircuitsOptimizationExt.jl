@@ -49,20 +49,21 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
     objective = gradient ? OptimizationBase.OptimizationFunction(f; grad) : OptimizationBase.OptimizationFunction(f)
     box = mapped ? (;) : _box(moving)
     options = solver === nothing ? _default_options(logarithm) : (;)
-    solution, check = nothing, NaN
+    solution, check, stopped = nothing, NaN, Ref(false)
+    told = (state, l) -> (stop = callback(state, l); stopped[] = stop === true; stop)
     try
         solution = OptimizationBase.solve(OptimizationBase.OptimizationProblem(objective, u; box...),
                                           solver === nothing ? _default_solver() : solver; maxiters, maxtime,
-                                          options..., (callback === nothing ? (;) : (; callback))...)
+                                          options..., (callback === nothing ? (;) : (; callback=told))...)
         final = _drives_at(problem, run.best.pulses)
         check = _loss_value(loss, sys, final, ψ0..., T, node; problem.kwargs..., reltol=reltol / 100, abstol=abstol / 100, maxlog=nothing)
     catch e
         solution === nothing && run.visits == 1 && rethrow()               # the solver itself failed, and nothing is lost
         @warn "optimize_pulse: stopped by an error. The result is the best pulse up to there, without the check at a " *
-              "tighter tolerance.\n" * sprint(showerror, e)
+              "tighter tolerance.\n" * sprint(showerror, e) exception = (e, catch_backtrace())
     end
     best = run.best
-    run.visits == 1 && solution !== nothing && @warn "optimize_pulse: the solver stopped at the start and nothing moved. The " *
+    run.visits == 1 && solution !== nothing && !stopped[] && @warn "optimize_pulse: the solver stopped at the start and nothing moved. The " *
         "loss may have no slope there along the free parameters. Start from another pulse or free other parameters"
     abs(check - best.value) > max(0.1abs(best.value), 1e-8) && @warn "optimize_pulse: the loss is $(best.value), but $check at a " *
         "hundred times tighter tolerance. Run again from the result with a smaller reltol than $reltol"
@@ -209,8 +210,8 @@ end
 function _drives_at(problem, pulses)
     θ = problem.sys.θ
     return map(eachindex(problem.ports)) do k
-        i = findfirst(m -> k in m.drives, problem.moving); f, g = problem.parts[k]
-        i === nothing || (f = pulses[i])
+        i = findfirst(m -> k in m.drives, problem.moving); fixed, g = problem.parts[k]
+        f = i === nothing ? fixed : pulses[i]
         problem.ports[k] => (g === nothing ? f : (p, t) -> g(f(p, t), θ))
     end
 end
@@ -227,7 +228,8 @@ function _evaluate(problem, u)
     r = problem.gradient ? evolution_gradient(args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
     problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
         "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
-    penalties = [_penalty(pulse, m.amplitude) for (m, pulse) in zip(moving, pulses)]
+    # nothing in the run can lower a pulse that is held, so it gets no penalty
+    penalties = [isempty(m.parameters) ? (; value=0.0) : _penalty(pulse, m.amplitude) for (m, pulse) in zip(moving, pulses)]
     total = (problem.logarithm ? max(r.value, 0) : r.value) + sum(p -> p.value, penalties)
     point = (; pulses, value=Float64(r.value), objective=problem.logarithm ? log10(total + FLOOR) : total)
     problem.gradient || return point
