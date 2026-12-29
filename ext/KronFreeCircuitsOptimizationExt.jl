@@ -1,7 +1,8 @@
 # optimize_pulse through Optimization.jl (docstring in src/timeevolution/optimize_pulse.jl).
 #
-# The solver sees one vector u of scaled changes, zero at the start. One simulation at u gives the loss and its cotangent
-# along each drive, and the chain rule takes that through the map of the drive, the pulse and the scales to a gradient in u.
+# The solver sees one vector u of scaled changes, zero at the start. A line search asks for the loss at many u and for the
+# gradient at few of them, so a point gets the loss alone until its gradient is asked for. The gradient starts from the
+# cotangent along each drive, and the chain rule takes that through the map of the drive, the pulse and the scales to u.
 module KronFreeCircuitsOptimizationExt
 
 using ForwardDiff: ForwardDiff
@@ -19,6 +20,7 @@ const Pulse = Union{TonePulse,WaveformPulse}
 const FLOOR = 1e-12                       # in the logarithm of the loss
 const LIMIT = 0.998                       # the penalty starts at this part of max_amplitude
 const LEAST_GAIN = 1e-6                   # of a run, in the logarithm of the loss or as a part of the loss. Below it there is a warning
+const SAME_LOSS = 1e-3                    # between two values of one pulse. With rates they differ by up to 1e-4 of what the noise adds
 const EDGE = 0.01                         # a start this near a limit, per range, moves in, since the smooth map has no slope there
 
 optimize_pulse(loss::GateLoss, sys::System, drives, node::Node=sys.root.node; kwargs...) =
@@ -39,14 +41,14 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
     mapped = !boxed || solver isa Union{Optim.NelderMead,Optim.SimulatedAnnealing}
     moving, parts = _moving(drives, max_amplitude, free, bounds, boxed)
     T = first(moving).start.T
-    problem = PulseProblem(loss, sys, ψ0, T, node, first.(drives), parts, moving, mapped, logarithm, gradient,
+    problem = PulseProblem(loss, sys, ψ0, T, node, first.(drives), parts, moving, mapped, logarithm,
                            (; kwargs..., reltol, abstol, alg))
     run = Run(problem)
     u = zeros(sum(m -> length(m.parameters), moving))
-    first_point = _visit!(run, u)                                          # an error here is thrown
+    first_point = _visit!(run, u, gradient)                                # an error here is thrown
 
-    f = (u, _) -> _visit!(run, u).objective
-    grad = (G, u, _=nothing) -> copyto!(G, _visit!(run, u).gradient)
+    f = (u, _) -> _visit!(run, u, false).objective
+    grad = (G, u, _=nothing) -> copyto!(G, _visit!(run, u, true).gradient)
     objective = gradient ? OptimizationBase.OptimizationFunction(f; grad) : OptimizationBase.OptimizationFunction(f)
     box = mapped ? (;) : _box(moving)
     options = solver === nothing ? _default_options(logarithm) : (;)
@@ -205,7 +207,6 @@ struct PulseProblem{L,S<:Tuple,K<:NamedTuple}
     moving::Vector
     mapped::Bool                           # whether the smooth map keeps the limits
     logarithm::Bool
-    gradient::Bool
     kwargs::K                              # of evolution_gradient
 end
 
@@ -231,7 +232,7 @@ function _drives_at(problem, pulses)
     end
 end
 
-function _evaluate(problem, u)
+function _evaluate(problem, u, with_gradient)
     moving = problem.moving
     i = 0
     moved = map(moving) do m
@@ -240,14 +241,14 @@ function _evaluate(problem, u)
     end
     pulses = [isempty(x) ? m.start : _with_parameters(m.start, m.free, first.(x)) for (m, x) in zip(moving, moved)]
     args = (problem.loss, problem.sys, _drives_at(problem, pulses), problem.ψ0..., problem.T, problem.node)
-    r = problem.gradient ? evolution_gradient(args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
+    r = with_gradient ? evolution_gradient(args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
     problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
         "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
     # nothing in the run can lower a pulse that is held, so it gets no penalty
     penalties = [isempty(m.parameters) ? (; value=0.0) : _penalty(pulse, m.amplitude) for (m, pulse) in zip(moving, pulses)]
     total = (problem.logarithm ? max(r.value, 0) : r.value) + sum(p -> p.value, penalties)
     point = (; pulses, value=Float64(r.value), objective=problem.logarithm ? log10(total + FLOOR) : total)
-    problem.gradient || return point
+    with_gradient || return point
 
     outer = problem.logarithm ? 1 / (log(10) * (total + FLOOR)) : 1.0
     seen = problem.logarithm && r.value < 0 ? 0.0 : 1.0                    # the logarithm takes a loss below zero as zero
@@ -289,20 +290,28 @@ mutable struct Run{P<:PulseProblem}
     const problem::P
     const history::Vector{Float64}
     const points::Dict{Vector{Float64},Any}    # u => what `_evaluate` returned
-    visits::Int                                # also counts a simulation that failed
+    visits::Int                                # the points, also one whose first simulation failed
     best::Any
     Run(problem) = new{typeof(problem)}(problem, Float64[], Dict{Vector{Float64},Any}(), 0, nothing)
 end
 
-# The point at u, from memory if a solver asks again, as it does for the gradient after the value.
-function _visit!(run::Run, u)
-    return get!(run.points, copy(u)) do
+# The point at u, from memory if a solver asks again. If it has no gradient yet and the solver wants it, both are simulated
+# once more. The point keeps its first value and objective, which the solver has seen.
+function _visit!(run::Run, u, with_gradient)
+    key = copy(u)
+    point = get!(run.points, key) do
         run.visits += 1
-        point = _evaluate(run.problem, u)
+        point = _evaluate(run.problem, u, with_gradient)
         push!(run.history, point.value)
         (run.best === nothing || point.objective < run.best.objective) && (run.best = point)
         point
     end
+    with_gradient && !haskey(point, :gradient) || return point
+    late = _evaluate(run.problem, u, true)
+    abs(late.value - point.value) <= SAME_LOSS * max(abs(late.value), abs(point.value)) + 1e-12 || throw(ArgumentError(
+        "the loss gave two different values for the same pulse, $(point.value) and then $(late.value). It must not depend on " *
+        "earlier calls or on random numbers. If it does not, run again with a smaller reltol"))
+    return run.points[key] = (; point..., late.gradient)
 end
 
 end # module

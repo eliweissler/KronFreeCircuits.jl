@@ -12,7 +12,8 @@ solver of Optimization.jl. The defaults are a quick start. They find a minimum n
 there is, so a good gate may take several starts.
 
 The first form is for a gate and takes a [`gate_loss`](@ref). The second form takes a loss of your own and its start
-states `ψ0`, both as in [`evolution_gradient`](@ref).
+states `ψ0`, both as in [`evolution_gradient`](@ref). A run may call the loss twice for one pulse, once for its value and
+once more for the gradient, and both calls must give the same answer.
 
 ```julia
 using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox, OptimizationOptimJL
@@ -75,13 +76,14 @@ The result is a named tuple.
   from a limit. There is a warning when the run finds nothing better than the start.
 - `check` is `value` again at a hundred times tighter tolerances. There is a warning when the two differ by more than 10%
   and by more than 1e-8. Run again from the result with a smaller `reltol` then.
-- `history` has the loss of every simulation, the first one at the start.
+- `history` has the loss of every pulse that the run tried, the first one at the start.
 - `retcode` and `solution` are those of the solver. A stop by the callback or by `maxtime` gives `Failure`, and so does a
   line search that finds nothing better. The pulses are good all the same.
 
 The result is the best point of the run, by the loss with its penalty. An error or an interrupt during the run gives a
-warning and not a lost result. Then `retcode` is `Failure`, `check` is `NaN` and `solution` is `nothing`. If only the
-last check fails, `check` alone is `NaN`. An error at the start is thrown.
+warning and not a lost result. Then `retcode` is `Failure`, `check` is `NaN` and `solution` is `nothing`. The best pulse
+may then be one whose gradient failed. If only the last check fails, `check` alone is `NaN`. An error at the start is
+thrown.
 
 Some things to look at before you trust a pulse
 - Repeat the last evolution with more kept states, or with `basis=:bare`. A strong pulse can use more of them than the

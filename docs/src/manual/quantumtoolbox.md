@@ -545,7 +545,7 @@ key = (:phi_1, nport())
 n01 = abs(port(sys, key...)[i1, i2])
 start = TonePulse(Tg; frequencies=[E[i2] - E[i1]], cosine=[1 / (2 * n01 * 0.54Tg)])
 rough = optimize_pulse(xgate, small, [key => start]; max_amplitude=limit, maxiters=20)
-(; before=rough.start_value, after=rough.value, simulations=length(rough.history), rough.retcode)
+(; before=rough.start_value, after=rough.value, tried=length(rough.history), rough.retcode)
 ```
 
 The amplitudes of the cosine and the sine and the frequency have moved.
@@ -642,7 +642,7 @@ For the CZ it gives no error, but the loss has no slope there, and the run ends 
 - The optimizer finds a minimum near the start and not the best pulse there is.
   Try several starts.
 - BFGS may stall on a waveform with hundreds of parameters, or still creep downward when `maxiters` ends the run.
-  `history` has the loss of every simulation and shows whether it still gains.
+  `history` has the loss of every pulse that was tried and shows whether the run still gains.
   Run it again from the result, or give a narrower band.
 - `max_amplitude` is kept by a penalty, so a gate that needs more can end above it, with a warning from 1 % on.
   Make the pulse longer then.

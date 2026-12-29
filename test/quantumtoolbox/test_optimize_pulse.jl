@@ -1,6 +1,6 @@
 # optimize_pulse on an X gate of the first of two transmons, and the value of evolution_gradient without its gradient. The
 # circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl, here with enough kept states for strong pulses.
-using OptimizationOptimJL: NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
+using OptimizationOptimJL: LBFGS, NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
 
 const OP_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsOptimizationExt)
 op_leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(7), ports=[EG_KEYS[i]])
@@ -53,13 +53,13 @@ const OP_SYS = eg_solve(OP_ROOT)
     @test warned("max_amplitude = 0.4") + warned("nothing better than the start") == length(logs)
     @test_throws "frequencies" optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, solver=ParticleSwarm())
 
-    # the best pulse survives an error in the middle and an own callback can stop
-    n = Ref(0); fails = ψ -> ((n[] += 1) > 6 && error("broken"); eg_loss(ψ))
+    # the best pulse survives an error in the middle, here in the first value of the fourth pulse, and an own callback can stop
+    n = Ref(0); fails = ψ -> ((n[] += 1) > 5 && error("broken"); eg_loss(ψ))
     logs, e = Test.collect_test_logs(() -> optimize_pulse(fails, sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4))
     (thrown, trace) = only(logs).kwargs[:exception]                       # the logger prints both, so the message leaves them out
     @test only(logs).message == "optimize_pulse: stopped by an error. The result is the best pulse up to there, without the check at a tighter tolerance"
     @test thrown == ErrorException("broken") && !isempty(trace)
-    @test e.value == minimum(e.history) && length(e.history) == 6
+    @test e.value == minimum(e.history) && length(e.history) == 3
     @test length(optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, callback=(s, l) -> s.iter >= 2).history) < length(r.history)
 
     @test_throws "logarithm=false" optimize_pulse(ψ -> (eg_loss(ψ)[1] - 5, eg_loss(ψ)[2]), sys, [key => start], qt_ket(sys, ls); max_amplitude=0.4)
@@ -107,13 +107,13 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     @test isempty(moving[2].parameters) && moving[1].drives == [1, 3]
     moving, parts = OP_X._moving(drives, [0.05, 0.04], (:sigma, :cosine, :frequencies, :sine), (sigma=(1.0, 2.0), frequencies=(-0.1, 0.3)), false)
     problem = OP_X.PulseProblem(eg_loss, OP_SYS, (qt_ket(OP_SYS, EG_LABELS),), 4.0, OP_SYS.root.node, first.(drives), parts, moving, true,
-                                logarithm, true, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()))
+                                logarithm, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()))
     n = sum(m -> length(m.parameters), moving); u = [0.2sin(3i) for i in 1:n]
-    r = OP_X._evaluate(problem, u)
+    r = OP_X._evaluate(problem, u, true)
     @test length(moving) == 2 && n == 4 + length(wave.coefficients)
     @test all(OP_X._penalty(p, m.amplitude).value > 1e-3 for (m, p) in zip(moving, r.pulses))
     for i in (logarithm ? (1:n) : (1, 3, n))
-        fd = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:n) .== i)).objective, 1e-4)       # small, since the penalty has kinks in its slope
+        fd = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:n) .== i), false).objective, 1e-4)       # small, since the penalty has kinks in its slope
         @test r.gradient[i] ≈ fd atol = 1e-7 * maximum(abs, r.gradient)
     end
 end
@@ -123,9 +123,9 @@ end
 function op_still_gradient(drive, basis; reltol=1e-8, abstol=reltol / 10, alg=QuantumToolbox.Vern7(), kw...)
     sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
     moving, parts = OP_X._moving([EG_COS[1] => drive], 8.0, (:cosine, :sine), (;), false)
-    problem = OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false, true,
+    problem = OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false,
                                 (; basis, reltol, abstol, alg, kw...))
-    return OP_X._evaluate(problem, zeros(length(moving[1].parameters))).gradient
+    return OP_X._evaluate(problem, zeros(length(moving[1].parameters)), true).gradient
 end
 # a waveform is a cubic spline, so its error is the largest here, about 1e-5
 @testset "the gradient resolves the highest tone of a pulse ($basis, $name)" for basis in (:dressed, :bare), (name, drive) in (
@@ -149,13 +149,57 @@ end
     @test eg_pop(ψ)[1] ≈ r.check atol = 1e-8
 end
 
-@testset "optimize_pulse simulates each point once, on a child of the root and with rates" begin
-    for solver in (nothing, SimulatedAnnealing())                        # the second goes back to a point that it left
-        seen = Any[]; counted = ψ -> (push!(seen, copy(ψ)); eg_loss(ψ))
-        r = optimize_pulse(counted, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [(1, 1), (2, 1)]); max_amplitude=0.4, maxiters=6,
-                           solver, bounds=(frequencies=(-0.05, 0.05),))
-        @test length(seen) == length(r.history) + 1 && allunique(seen)   # one more for `check`
+# A loss that keeps the states it was called with and counts the calls of evolution_gradient, each with one solve backward in time
+struct OPCounted
+    seen::Vector{Any}
+    gradients::Base.RefValue{Int}
+end
+(l::OPCounted)(ψ) = (push!(l.seen, copy(ψ)); eg_loss(ψ))
+function KronFreeCircuits.TimeEvolution.evolution_gradient(l::OPCounted, sys::KronFreeCircuits.System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node; kw...)
+    l.gradients[] += 1
+    return invoke(evolution_gradient, Tuple{Any,KronFreeCircuits.System,AbstractVector,QuantumObject,Real,Node}, l, sys, drives, ψ0, T, node; kw...)
+end
+@testset "optimize_pulse simulates no more than its solver needs ($name)" for (name, solver, basis) in (
+        ("a line search on values", nothing, :dressed), ("the same in the bare basis", nothing, :bare),
+        ("a line search on gradients", LBFGS(), :dressed), ("no gradients", SimulatedAnnealing(), :dressed))   # this one goes back to a point that it left
+    l = OPCounted(Any[], Ref(0)); r = optimize_pulse(l, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [(1, 1), (2, 1)]; basis); max_amplitude=0.4,
+                                                     maxiters=6, solver, bounds=(frequencies=(-0.05, 0.05),), basis)
+    tried = length(r.history)
+    @test length(unique(l.seen)) == tried + 1                             # one more for `check`
+    if solver === nothing                                                # the start has its gradient at once, and the others get it in a call of their own
+        @test 1 < l.gradients[] == r.solution.stats.gevals < tried
+        @test length(l.seen) == tried + 1 + l.gradients[] - 1
+    else
+        @test length(l.seen) == tried + 1
     end
+end
+
+# The value alone, taken from evolution_gradient
+struct OPSlow end
+(::OPSlow)(ψ) = eg_loss(ψ)
+KronFreeCircuits.TimeEvolution._loss_value(l::OPSlow, sys::KronFreeCircuits.System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node; maxlog=10, kw...) =
+    evolution_gradient(l, sys, drives, ψ0, T, node; kw...).value
+@testset "values alone lead a run the same way as those of evolution_gradient ($basis)" for basis in (:dressed, :bare)
+    a, b = (optimize_pulse(l, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [(1, 1), (2, 1)]; basis); max_amplitude=0.4, maxiters=6, basis) for l in (eg_loss, OPSlow()))
+    @test a.history == b.history && a.check == b.check
+    @test all(k -> getfield(a.pulses[1], k) == getfield(b.pulses[1], k), (:cosine, :sine, :frequencies))
+end
+
+# J grows by the part `drift` with every call
+op_drifting(drift) = (n = Ref(0); ψ -> ((J, y) = eg_loss(ψ); (J * (1 + drift * (n[] += 1)), y)))
+@testset "a point keeps its first value, and a loss with two values for one pulse is refused" begin
+    moving, parts = OP_X._moving([EG_KEYS[1] => OP_START], 0.4, (:cosine,), (;), false)
+    run(drift) = OP_X.Run(OP_X.PulseProblem(op_drifting(drift), OP_SYS, (qt_ket(OP_SYS, [(1, 1), (2, 1)]),), 4.0, OP_SYS.root.node, [EG_KEYS[1]], parts, moving,
+                                            true, true, (; reltol=1e-7)))
+    r = run(5e-4); u = [0.1]; alone, both = OP_X._visit!(r, u, false), OP_X._visit!(r, u, true)
+    @test !haskey(alone, :gradient) && isfinite(only(both.gradient))
+    @test both.value === alone.value === r.best.value === only(r.history) && both.objective === alone.objective
+    @test OP_X._visit!(r, u, false) === OP_X._visit!(r, u, true) === both && r.visits == 1
+    r = run(5e-3); OP_X._visit!(r, u, false)
+    @test_throws "two different values for the same pulse" OP_X._visit!(r, u, true)
+end
+
+@testset "optimize_pulse on a child of the root and with rates" begin
     leaf = Node([:phi_1 => ChargeBasis(8)]; keep=lowest(6), ports=[EG_KEYS[1]])
     sys = eg_solve(Node([leaf, eg_leaf(2)]; solver=Dense(), keep=lowest(9))); R = [i < j ? 1e-3 : 0.0 for i in 1:6, j in 1:6]
     l = gate_loss([0 1; 1 0], [1, 2]; correction=U -> Diagonal(cis.(-angle.([U[1, 2], U[2, 1]]))))
@@ -164,6 +208,8 @@ end
     @test q.value < q.start_value && e.noise > 1e-4
     @test q.value ≈ e.value atol = 1e-7
     @test q.check ≈ e.value atol = 1e-7
+    a = (l, sys, q.drives, 4.0, leaf); kw = (; jumps=R, reltol=1e-8, alg=QuantumToolbox.Vern7())      # as optimize_pulse has them
+    @test abs(KronFreeCircuits.TimeEvolution._loss_value(a...; kw...) - evolution_gradient(a...; kw...).value) <= 1e-7 * e.value
 end
 
 @testset "limits of the parameters" begin
@@ -201,7 +247,16 @@ end
     n = Ref(0); stopped = ψ -> ((n[] += 1) > 3 && throw(InterruptException()); eg_loss(ψ))
     logs, s = Test.collect_test_logs(() -> run(stopped))
     @test occursin("stopped by an error", only(logs).message) && first(only(logs).kwargs[:exception]) isa InterruptException
-    @test length(s.history) == 3 && isnan(s.check) && s.solution === nothing && string(s.retcode) == "Failure"
+    @test length(s.history) == 2 && isnan(s.check) && s.solution === nothing && string(s.retcode) == "Failure"
+    # an error in a gradient that comes after its value. The pulse with that value is in the history and may be the best one
+    seen = Any[]; once = ψ -> (ψ in seen && error("broken"); push!(seen, copy(ψ)); eg_loss(ψ))
+    logs, s = Test.collect_test_logs(() -> run(once))
+    @test occursin("stopped by an error", only(logs).message) && first(only(logs).kwargs[:exception]) == ErrorException("broken")
+    @test s.value == minimum(s.history) == last(s.history) < s.start_value && length(s.history) == length(seen) && isnan(s.check)
+    logs, s = Test.collect_test_logs(() -> run(op_drifting(0.01)))
+    @test occursin("stopped by an error", only(logs).message) && occursin("two different values", first(only(logs).kwargs[:exception]).msg)
+    @test s.value == minimum(s.history) && length(s.history) > 1
+    @test_throws "broken" run(ψ -> error("broken"))                       # at the start there is nothing to save
     n = Ref(0); fragile = ψ -> ((n[] += 1) > 1 && error("tight"); eg_loss(ψ))
     c = @test_logs (:warn, r"stopped by an error") run(fragile; callback=at_once)
     @test isnan(c.check) && c.value == c.start_value                     # an error in the check does not lose the pulse
