@@ -100,6 +100,24 @@ if CUDA.functional()
         speeds(A, As, A); @test CUDA.@allocated(speeds(A, As, A)) < sizeof(A) / 10          # no matrix is formed in a step
         @test EG_X._size(A) ≈ EG_X._size(Array(A))
     end
+    # The norm of the error sets the steps, so it is the solver's own to the last bit
+    @testset "the norm of the solver on the GPU" begin
+        default = QuantumToolbox.OrdinaryDiffEqCore.ODE_DEFAULT_NORM
+        for x in (sin.(1:1000), cis.(1:1000) ./ (1:1000), [sin(i * j) for i in 1:60, j in 1:4], [cis(i * j) / i for i in 1:1000, j in 1:8])
+            u = CuArray(x); @test EG_X._solver_options(u).internalnorm(u, 0.0) === default(u, 0.0)
+            x[7] = NaN; u = CuArray(x); @test isnan(EG_X._norm(u, 0.0)) && isnan(default(u, 0.0))
+        end
+    end
+    # CUDA counts how often the host waits for the card, at most twice for each number it reads. In a step the solver reads one norm,
+    # and on the way back also the speeds of all drives at once. The cap from shortest_feature gives a step of T / steps.
+    pkgversion(CUDA) < v"6.6" || @testset "a step waits for the GPU only for its norm and its panels ($basis)" for basis in (:dressed, :bare)
+        sys = eg_solve(eg_root(9)); steps = 100; T = 0.5; drives = [EG_KEYS[k] => (p, t) -> 0.04cos(80t + j) for (j, k) in enumerate((1, 2, 1))]
+        a = (eg_loss, sys, drives, qt_ket(sys, EG_LABELS; basis), T); options = (; basis, on=CuArray, shortest_feature=3T / steps)
+        for (f, most) in ((KronFreeCircuits.TimeEvolution._loss_value, 3), (evolution_gradient, 8))
+            f(a...; options...)
+            @test (CUDA.@timed f(a...; options...)).gpu_syncstats.sync_count < most * steps
+        end
+    end
     @testset "the warning of the top population on the GPU" begin
         sys = eg_solve(eg_root(9)); strong = [EG_KEYS[1] => (p, t) -> 2.0cos(2π * 16.0t)]; a = (eg_loss, sys, strong, qt_ket(sys, EG_LABELS), 1.0)
         for f in (evolution_gradient, KronFreeCircuits.TimeEvolution._loss_value)

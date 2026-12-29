@@ -178,7 +178,10 @@ end
 # The solver looks for NaN in the state after each step. A device would have to be waited for each time, so there it does not, and
 # the state is looked at once, after the solve. An entry that is not finite stays so in every step that follows. The host needs
 # this last look too, since the solver does not look after the last step.
-_solver_options(u) = u isa Array ? (;) : (; unstable_check=Returns(false))
+_solver_options(u) = u isa Array ? (;) : (; unstable_check=Returns(false), internalnorm=_norm)
+# The norm of the solver on a CuArray counts the entries on the card, which is one more wait in each step. This is the same number.
+_norm(u::AbstractArray{<:Union{AbstractFloat,Complex}}, t) = sqrt(sum(abs2, u) / length(u))
+_norm(args...) = SOLVER_NORM(args...)                                      # among others for one number, and for dual numbers
 _check_finite(u, direction, t) = all(isfinite, u) || error(
     "the solve $direction in time ended at t = $t with a state that is not finite. A drive may have returned NaN or Inf")
 

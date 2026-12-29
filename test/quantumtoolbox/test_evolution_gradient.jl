@@ -220,6 +220,15 @@ end
 
 # Solvers whose order is not known. The solvers of variable order say 1.
 const EG_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumToolboxExt)
+using ForwardDiff: ForwardDiff
+# On a device the solver gets a norm of our own, for plain arrays alone. An array of dual numbers counts the partials too.
+@testset "the norm of the solver" begin
+    default = QuantumToolbox.OrdinaryDiffEqCore.ODE_DEFAULT_NORM; d = [ForwardDiff.Dual(3.0, 4.0), ForwardDiff.Dual(1.0, 2.0)]
+    for u in (-2.0, 3.0 + 4.0im, first(d), d)
+        @test EG_X._norm(u, 0.0) === default(u, 0.0)
+    end
+    @test EG_X._solver_options(ones(ComplexF64, 2)) == (;)
+end
 struct EGNoOrder <: EG_X.SciMLBase.AbstractODEAlgorithm end
 struct EGVariableOrder <: EG_X.SciMLBase.AbstractODEAlgorithm end
 EG_X.SciMLBase.alg_order(::EGVariableOrder) = 1

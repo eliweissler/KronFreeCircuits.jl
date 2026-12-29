@@ -18,6 +18,7 @@ import KronFreeCircuits.TimeEvolution: qt_hamiltonian, qt_operator, qt_ket, to_d
 
 const SMO = QuantumToolbox.SciMLOperators
 const SciMLBase = QuantumToolbox.SciMLBase
+const SOLVER_NORM = QuantumToolbox.OrdinaryDiffEqCore.ODE_DEFAULT_NORM     # of the error of a step
 
 const _Key = Union{Tuple{Symbol,Port},AbstractVector{<:Tuple{Symbol,Port}}}
 
