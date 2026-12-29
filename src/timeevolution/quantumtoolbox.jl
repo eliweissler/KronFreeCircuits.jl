@@ -584,6 +584,8 @@ The bare basis
 - Every step of the solver applies the whole Hamiltonian, so a node that fits the dressed basis is slower here. The solver
   also follows the couplings between the children. On a 12 ns gate the value was off by 1.4e-5 at the default `reltol`,
   against 5e-6 in the dressed basis, and by 1.4e-8 with `Vern7` at 1e-8.
+- For a joint port the threshold `reltol` of the `times` is relative to each factor, so a joint term just above it can be
+  missed. This leaves an error of about the number of children times `reltol` of the largest derivative.
 
 Noise beyond the first order is not supported.
 
