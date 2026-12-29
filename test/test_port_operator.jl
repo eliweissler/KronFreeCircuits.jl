@@ -56,9 +56,13 @@ end
         f === optimize_pulse && @test occursin("OptimizationOptimJL", sprint(showerror, err))
         f === to_lab && @test occursin("to_lab(frame, ψ, t)", sprint(showerror, err))
     end
-    # ForwardDiff loads with QuantumToolbox, and no test file before this one loads it
-    @test_throws "load ForwardDiff" KronFreeCircuits.TimeEvolution._gate_cotangent(gate_loss([0 1; 1 0], [1, 2]), ComplexF64[0 1; 1 0])
-    @test_throws "load ForwardDiff" KronFreeCircuits.TimeEvolution._pull(TonePulse(1.0; frequencies=[1.0], cosine=[1.0]), (:cosine,), [0.5], [1.0])
+    # the hint is for a session without ForwardDiff, which another test file may have loaded
+    if Base.get_extension(KronFreeCircuits, :KronFreeCircuitsForwardDiffExt) === nothing
+        @test_throws "load ForwardDiff" KronFreeCircuits.TimeEvolution._gate_cotangent(gate_loss([0 1; 1 0], [1, 2]), ComplexF64[0 1; 1 0])
+        @test_throws "load ForwardDiff" KronFreeCircuits.TimeEvolution._pull(TonePulse(1.0; frequencies=[1.0], cosine=[1.0]), (:cosine,), [0.5], [1.0])
+    else
+        @info "ForwardDiff is loaded, so its hint is not tested in this session"
+    end
 end
 
 @testset "port_operator: ports a child did not form" begin

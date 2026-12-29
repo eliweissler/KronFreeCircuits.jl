@@ -29,8 +29,8 @@ fine = optimize_pulse(loss, sys, [(:phi_1, nport()) => full]; max_amplitude=0.8,
 - `port => (pulse, (x, θ) -> value)` drives the port with a function of the value `x` of the pulse and of the circuit
   parameters `θ`, which are `sys.θ`. A flux pulse on an inductor is `(pulse, (x, θ) -> θ.E_L * x)`. ForwardDiff takes
   the derivative along `x`. The gradient resolves tones up to four times the highest one of the pulse. A map with
-  sharper structure needs `shortest_feature`, such as a sine that the pulse drives through more than two periods, or a
-  map with a kink or a clip.
+  sharper structure, such as a kink, a clip or a sine that the pulse drives through more than two periods, needs
+  `shortest_feature`.
 - `port => f` with a function `f(p, t)` stays fixed, and so does `port => (f, (x, θ) -> value)`.
 - The same pulse object under several ports is one pulse. Two pulses with equal numbers are two.
 
@@ -72,7 +72,7 @@ The result is a named tuple.
 - `drives` has these pulses and their maps as plain `port => f` pairs, for [`drive_hamiltonian`](@ref),
   [`drive_liouvillian`](@ref) or `evolution_gradient`.
 - `value` is the loss of these pulses, without the penalty. `start_value` is the loss at the start, after any move away
-  from a limit.
+  from a limit. There is a warning when the run finds nothing better than the start.
 - `check` is `value` again at a hundred times tighter tolerances. There is a warning when the two differ by more than 10%
   and by more than 1e-8. Run again from the result with a smaller `reltol` then.
 - `history` has the loss of every simulation, the first one at the start.

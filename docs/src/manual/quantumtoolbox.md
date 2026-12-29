@@ -516,6 +516,7 @@ It changes the pulse with the gradient of [`evolution_gradient`](@ref) and a sol
 The example is an X gate on transmon 1 in 1.8 ns, short enough that leakage matters.
 The root keeps only 16 of the 36 product states, which makes each simulation fast.
 A check at the end tells whether 16 are enough.
+From the sections above come `E`, the energies of `sys`, and `qubit`, `i1` and `i2`, the labels and the indices of its two logical states.
 
 ```@example qt
 using OptimizationOptimJL
@@ -535,23 +536,29 @@ The correction takes out phases that are free, as [Phases corrected in software]
 
 A [`TonePulse`](@ref) is a sum of tones under one envelope, a Gaussian unless you choose another.
 Start on the transition with an amplitude that is roughly right.
-For a π pulse this is about `1/(2 n₀₁ a)`, with `n₀₁` the matrix element of the port and `a` the area of the envelope in ns.
+For a π pulse this is about `1 / (2 * n01 * a)` in GHz, with `n01` the matrix element of the port and `a` the area of the envelope in ns.
+The default Gaussian has an area of about `0.54 * Tg`.
 
 ```@example qt
 Tg, limit = 1.8, 0.6                                                 # the length in ns and the largest amplitude in GHz
 key = (:phi_1, nport())
-start = TonePulse(Tg; frequencies=[E[i2] - E[i1]], cosine=[0.5])
-rough = optimize_pulse(xgate, small, [key => start]; max_amplitude=limit)
-(before=rough.start_value, after=rough.value, simulations=length(rough.history))
+n01 = abs(port(sys, key...)[i1, i2])
+start = TonePulse(Tg; frequencies=[E[i2] - E[i1]], cosine=[1 / (2 * n01 * 0.54Tg)])
+rough = optimize_pulse(xgate, small, [key => start]; max_amplitude=limit, maxiters=20)
+(; before=rough.start_value, after=rough.value, simulations=length(rough.history), rough.retcode)
 ```
 
 The amplitudes of the cosine and the sine and the frequency have moved.
 The new pulse is `rough.pulses[1]`.
+`retcode` says how the run ended, and `MaxIters` means that it used up `maxiters`.
+The default is 200, but here all 200 would lower the loss by less than 1 % more.
 
 ### Then the whole waveform
 
 A [`WaveformPulse`](@ref) frees the whole waveform inside a frequency band.
 The band says what your hardware can send, so it has no default.
+Here the transition of the gate lies at 15.7 GHz, and the next one up, from state 2 to state 3 of the transmon, at 14.2 GHz.
+A band from 13 to 19 GHz holds both and gives the pulse room to avoid the leakage.
 Now is also the time to add decay and dephasing, in the tables `jumps` and `dephasing` of [`drive_liouvillian`](@ref).
 
 ```@example qt
@@ -566,6 +573,7 @@ Almost all of the error that is left is the decay.
 
 A flux pulse on an inductor drives `phiport()` with `E_L` times the flux.
 Write it as `(:phi_1, phiport()) => (pulse, (x, θ) -> θ.E_L * x)`, and the amplitudes and `max_amplitude` stay in rad.
+The estimate for a π pulse then needs another division by `E_L`, as `1 / (2 * E_L * φ01 * a)` with `φ01` the matrix element of the phase.
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` runs every simulation on a GPU.
 On an RTX A4500 a gradient with four start states was faster than on 8 CPU cores from 500 to 600 kept states in the dressed basis, and from about 350 product states of three children in the bare basis.
@@ -622,8 +630,12 @@ cz = gate_loss(Diagonal([1, 1, 1, -1]), [(1, 1), (2, 1), (1, 2), (2, 2)]; correc
 nothing # hide
 ```
 
-A phase has no derivative where its matrix element is zero.
-A pulse that moves nothing gives an error for that reason, so start from one that already does part of the gate.
+While the conditional phase is off by a small `δ`, this is not the best choice of the two rotations, and the loss is `3δ²/20` where the best one gives `δ²/20`.
+Both vanish for a perfect CZ.
+
+Start from a pulse that already does part of the gate.
+A pulse that moves nothing gives an error for the X gate, since a phase has no derivative where its matrix element is zero.
+For the CZ it gives no error, but the loss has no slope there, and the run ends where it began with a warning.
 
 ### When a run falls short
 

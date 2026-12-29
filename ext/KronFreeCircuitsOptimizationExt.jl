@@ -18,6 +18,7 @@ const Pulse = Union{TonePulse,WaveformPulse}
 
 const FLOOR = 1e-12                       # in the logarithm of the loss
 const LIMIT = 0.998                       # the penalty starts at this part of max_amplitude
+const LEAST_GAIN = 1e-6                   # of a run, in the logarithm of the loss or as a part of the loss. Below it there is a warning
 const EDGE = 0.01                         # a start this near a limit, per range, moves in, since the smooth map has no slope there
 
 optimize_pulse(loss::GateLoss, sys::System, drives, node::Node=sys.root.node; kwargs...) =
@@ -63,8 +64,10 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
               "tighter tolerance" exception = (e, catch_backtrace())
     end
     best = run.best
-    run.visits == 1 && solution !== nothing && !stopped[] && @warn "optimize_pulse: the solver stopped at the start and nothing moved. The " *
-        "loss may have no slope there along the free parameters. Start from another pulse or free other parameters"
+    gain = (first_point.objective - best.objective) / (logarithm ? 1 : abs(first_point.objective))
+    solution !== nothing && !stopped[] && !(gain > LEAST_GAIN) && @warn "optimize_pulse: the run found nothing better than the start. The start " *
+        "may be an optimum, or the loss may have no slope there along the free parameters, as for a pulse that moves nothing. In the " *
+        "second case start from another pulse or free other parameters"
     abs(check - best.value) > max(0.1abs(best.value), 1e-8) && @warn "optimize_pulse: the loss is $(best.value), but $check at a " *
         "hundred times tighter tolerance. Run again from the result with a smaller reltol than $reltol"
     for (m, pulse) in zip(moving, best.pulses)

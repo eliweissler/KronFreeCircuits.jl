@@ -48,8 +48,9 @@ const OP_SYS = eg_solve(OP_ROOT)
         optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, bounds=(frequencies=(-0.05, 0.05),), solver=ParticleSwarm(), maxiters=5, reltol=1e-6)
     end
     peak = maximum(t -> abs(ps.pulses[1](t)), OP_X._grid(ps.pulses[1], 10))
-    @test ps.value <= ps.start_value && length(logs) == (peak > 0.4 * 1.01)
-    @test all(l -> occursin("max_amplitude = 0.4", l.message), logs)
+    warned(text) = count(l -> occursin(text, l.message), logs)
+    @test ps.value <= ps.start_value && warned("max_amplitude = 0.4") == (peak > 0.4 * 1.01)
+    @test warned("max_amplitude = 0.4") + warned("nothing better than the start") == length(logs)
     @test_throws "frequencies" optimize_pulse(loss, sys, [key => start]; max_amplitude=0.4, solver=ParticleSwarm())
 
     # the best pulse survives an error in the middle and an own callback can stop
@@ -168,8 +169,13 @@ end
 
 @testset "optimize_pulse says when a result is not what it seems" begin
     still = [EG_KEYS[1] => TonePulse(4.0; frequencies=[15.7], cosine=[0.0])]
-    r = @test_logs (:warn, r"nothing moved") match_mode = :any op_run(still; free=(:frequencies,))
+    r = @test_logs (:warn, r"nothing better than the start") match_mode = :any op_run(still; free=(:frequencies,))
     @test r.value == r.start_value && length(r.history) == 1
+    # the correction of a CZ has a derivative at the identity, so this run tries a few pulses and ends with success where it began
+    cz_phases(U) = (φ = angle.(diag(U)); Diagonal(cis.([-φ[1], -φ[2], -φ[3], φ[1] - φ[2] - φ[3]])))
+    cz = gate_loss(Diagonal([1, 1, 1, -1]), [(1, 1), (2, 1), (1, 2), (2, 2)]; correction=cz_phases)
+    r = @test_logs (:warn, r"nothing better than the start") match_mode = :any optimize_pulse(cz, OP_SYS, still; max_amplitude=0.4)
+    @test r.value ≈ r.start_value && length(r.history) > 1
     ψ0 = qt_ket(OP_SYS, [(1, 1), (2, 1)]); run(loss; kw...) = optimize_pulse(loss, OP_SYS, [EG_KEYS[1] => OP_START], ψ0; max_amplitude=0.4, kw...)
     @test_logs op_run(; callback=at_once)                                # the callback stopped it, and the loss is not to blame
     n = Ref(0); drifting = ψ -> (n[] += 1; (J, y) = eg_loss(ψ); (n[] > 1 ? 1.2J : J, y))      # the second value is that of the check
