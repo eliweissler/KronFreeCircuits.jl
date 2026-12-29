@@ -87,7 +87,8 @@ end
 _size(P::AbstractMatrix) = _takes_svd(P) ? opnorm(Array(P)) : sqrt(opnorm(P, 1) * opnorm(P, Inf))
 _takes_svd(P) = P isa AbstractMatrix && !KronFreeCircuits.issparse(P) && size(P, 1) <= 1000
 
-# An upper bound where the norm takes an SVD, and `_size` for all else. Where the two are equal, rounding put the bound below the
-# computed norm in 10% of the matrices tried, by up to 2e-14 of it, hence the margin. The roots are taken apart so that a tiny
-# matrix does not underflow to zero.
+# An upper bound for a dense matrix, whose norm takes an SVD, and `_size` for all else. Where the two are equal, rounding put the
+# bound below the computed norm in 10% of the matrices tried, by up to 2e-14 of it, hence the margin. The roots are taken apart
+# so that a tiny matrix does not underflow to zero.
 _size_bound(P) = _takes_svd(P) ? sqrt(opnorm(P, 1)) * sqrt(opnorm(P, Inf)) * (1 + 1e-10) : _size(P)
+_size_bound(L::SMO.MatrixOperator) = _size_bound(L.A)

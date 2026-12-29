@@ -169,6 +169,7 @@ KronFreeCircuits.TimeEvolution._loss_gradient(with_ports, l::OPCounted, sys, dri
         @test length(l.seen) == tried + 1 + l.gradients[] - 1
     else
         @test length(l.seen) == tried + 1
+        @test l.gradients[] == (solver isa LBFGS ? tried : 0)
     end
 end
 

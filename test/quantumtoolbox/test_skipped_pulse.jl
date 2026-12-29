@@ -148,8 +148,9 @@ end
 # A step of one's own from 1 to 3 ns under a drive with the given port, where `p` is the height of a pulse in its second half
 sp_step(alg, reltol=1e-6; p=nothing) = (; tprev=1.0, t=3.0, p, alg, opts=(; reltol), sol=(; prob=(; tspan=(0.0, 20.0))))
 sp_half(p, t) = t < 2 ? 0.0 : p
-function sp_check(P)
-    H, _ = drive_hamiltonian(SP_SYS, [EG_KEYS[1] => sp_half]; frame=:interaction); H.data.op.ops[1] .= P
+function sp_check(Ps...)                                                 # a port for each drive
+    H, _ = drive_hamiltonian(SP_SYS, [k => sp_half for (k, _) in zip(EG_KEYS, Ps)]; frame=:interaction)
+    foreach((O, P) -> O .= P, H.data.op.ops, Ps)
     return skipped_pulse_check(H).condition
 end
 sp_verdict(check, p) = sp_message(() -> check(1.0, 3.0, sp_step(SP_SOLVERS.DP5; p)))
@@ -165,6 +166,9 @@ const SP_WIDE, SP_NARROW = I(9) - fill(2 / 9, 9, 9), diagm(1.0:9)         # the 
         @test sp_verdict(check, 1.05most) != "" && occursin("up to 0.0012 rad of drive 1", sp_verdict(check, 1.2most))
         @test sp_verdict(check, 0.95most) == "" && check(0.0, 3.0, sp_step(SP_SOLVERS.DP5; p=1.05most)) == false     # as before the norm was taken
     end
+    # each drive is judged by the norm of its own port
+    two = sp_check(SP_WIDE, 5SP_WIDE); most = 1e-3 / (5opnorm(SP_WIDE) * SP_X._unseen(sp_half, 1.0, 1.0, 3.0, 5, 1e-3))
+    @test sp_verdict(two, 0.95most) == "" && occursin("up to 0.0012 rad of drive 2", sp_verdict(two, 1.2most))
     @test_throws ArgumentError sp_check(fill(NaN, 9, 9))(1.0, 3.0, sp_step(SP_SOLVERS.DP5; p=0.0))
     # a whole run that stays clear of the limit
     H, _ = drive_hamiltonian(SP_SYS, eg_drives(); frame=:interaction); check = skipped_pulse_check(H)
@@ -183,7 +187,7 @@ end
 end
 
 @testset "the bound of a norm holds after rounding" begin
-    for P in (ones(1000, 1000), fill(1e-170, 3, 3), cis.((1:50) .* (1:50)'), SP_WIDE)
+    for P in (ones(1000, 1000), ones(700, 700), fill(0.1, 100, 100), fill(1e-170, 3, 3), cis.((1:50) .* (1:50)'), SP_WIDE)
         @test 0 < SP_X._size(P) <= SP_X._size_bound(P)
     end
 end
@@ -230,6 +234,10 @@ end
     @test sizes(drive_liouvillian(SP_SYS, d; basis=:bare, kernels=:fast)[1]) ≈ 2child
     L = liouvillian(drive_hamiltonian(SP_SYS, d)[1])
     @test all(exact .< sizes(L) .< 2.001exact)
+    # the matrices inside the operators of QuantumToolbox get the bound too and no SVD
+    bounds(H) = [s for (_, s) in SP_X._drives(H.data, SP_X._size_bound)]
+    @test bounds(drive_hamiltonian(SP_SYS, d)[1]) ≈ bounds(drive_hamiltonian(SP_SYS, d; frame=:interaction)[1])
+    @test all(bounds(drive_hamiltonian(SP_SYS, d)[1]) .> 1.2exact) && all(bounds(L) .> 1.2sizes(L))
     P = port(SP_SYS, EG_KEYS[1]...); bound = only(sizes(QobjEvo(to_sparse(Qobj(P)), d[1][2])))      # an upper bound for a sparse matrix
     @test opnorm(P) <= bound < 2opnorm(P)
     both = [EG_KEYS => d[1][2]]                                            # one drive on the product of two ports
