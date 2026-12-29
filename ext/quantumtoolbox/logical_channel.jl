@@ -14,13 +14,8 @@ function logical_channel(sys::System, L::AbstractQuantumObject, frame::Frame, la
         ψs = evolve_states(L, [Qobj(W[:, k]; dims=N) for k in 1:d], T; kwargs...)
         return W' * reduce(hcat, lab.(ψs))
     end
-    basis = TimeEvolution._hermitian_basis(d)
-    ρs = evolve_states(L, [Qobj(W * B * W'; dims=N) for B in basis], T; kwargs...)
-    S = sum(vec(W' * lab(ρ) * W) * vec(B)' for (ρ, B) in zip(ρs, basis))                   # the map on vec(ρ)
-    return function channel(ρ::AbstractMatrix)
-        size(ρ) == (d, d) || throw(DimensionMismatch("the channel acts on $d logical states, got a matrix of size $(size(ρ))"))
-        return reshape(S * vec(ρ), d, d)
-    end
+    ρs = evolve_states(L, [Qobj(W * B * W'; dims=N) for B in TimeEvolution._hermitian_basis(d)], T; kwargs...)
+    return TimeEvolution._channel(stack(W' * lab(ρ) * W for ρ in ρs))
 end
 
 # The dressed states of `labels`, as columns in the basis of the solve.

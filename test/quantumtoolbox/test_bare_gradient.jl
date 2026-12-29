@@ -170,6 +170,26 @@ end
     end
 end
 
+# With every state kept a state of the dressed basis fits the bare one by its size. The logger counts as in a session.
+@testset "a start state that may be in the wrong basis gives a warning" begin
+    ls = [(1, 1), (2, 1)]; ψ0 = qt_ket(BG_SYS, ls; basis=:bare); loss = gate_loss([0 1; 1 0], ls)
+    few = eg_solve(bg_root(5)); pulse = [EG_KEYS[1] => TonePulse(1.0; frequencies=[16.0], cosine=[0.1])]; V = eigenvectors(BG_SYS)
+    io = IOBuffer(); logger = Test.Logging.ConsoleLogger(io, Test.Logging.Warn)
+    said(f) = (Test.Logging.with_logger(f, logger); count("ψ0 is read as amplitudes on the 36 product states", String(take!(io))))
+    grad(sys, ψ0...; loss=eg_loss, basis=:bare) = evolution_gradient(loss, sys, pulse, ψ0..., 1.0; basis)
+    run(loss, ψ0...) = optimize_pulse(loss, BG_SYS, pulse, ψ0...; max_amplitude=0.4, maxiters=4, basis=:bare)
+    @test said(() -> foreach(_ -> grad(BG_SYS, ψ0), 1:5)) == 5
+    @test said(() -> grad(BG_SYS, qt_ket(BG_SYS, (2, 1)))) == 1          # a dressed ket, the case that it is for
+    @test said(() -> KronFreeCircuits.TimeEvolution._loss_value(eg_loss, BG_SYS, pulse, ψ0, 1.0; basis=:bare)) == 1
+    @test said(() -> run(eg_loss, ψ0)) == 4                              # three times for the trial pulses and once for the final one
+    @test said(() -> run(eg_loss, ψ0)) == 4
+    columns(k) = Qobj(ComplexF64.(V[:, k]); dims=k isa Int ? 36 : ((36,), (length(k),)))
+    for silent in (() -> grad(BG_SYS; loss), () -> run(loss), () -> grad(BG_SYS, columns([4, 2])), () -> grad(BG_SYS, columns(3)),
+                   () -> grad(few, qt_ket(few, ls; basis=:bare)), () -> grad(BG_SYS, qt_ket(BG_SYS, ls); basis=:dressed))
+        @test said(silent) == 0
+    end
+end
+
 @testset "the bare gradient refuses requests that would go wrong" begin
     sys = BG_SYS; ls = [(1, 1), (2, 1)]; loss = gate_loss([0 1; 1 0], ls); ψ0 = qt_ket(sys, ls; basis=:bare)
     grad(d=eg_drives(), ψ0=ψ0, loss=eg_loss, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; basis=:bare, kw...)

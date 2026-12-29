@@ -1,5 +1,6 @@
 # gate_loss against a loss written by hand, against average_gate_fidelity of logical_channel, and against central
-# differences. The circuit and its drives are those of test_evolution_gradient.jl.
+# differences. The circuit and its drives are those of test_evolution_gradient.jl. The loss of a noisy gate is at the end, on
+# matrices alone.
 using ForwardDiff: ForwardDiff
 
 @testset "gate_loss" begin
@@ -72,4 +73,56 @@ end
     @test_throws "not one of the 9 kept states" grad(gate_loss(X, [1, 10]))
     loss = gate_loss(X, [1, 2])
     @test_throws "leave out ψ0" evolution_gradient(loss, sys, eg_drives(), qt_ket(sys, [1, 2]), EG_T)
+end
+
+# The blocks that a master equation gives for the start matrices B_k, here from Kraus operators. `gl_matrix` has no symmetry.
+gl_matrix(d, s) = [cis(s * i * j^2) / (i + 2j) for i in 1:d, j in 1:d]
+gl_blocks(Ks) = stack(sum(K * B * K' for K in Ks) for B in KronFreeCircuits.TimeEvolution._hermitian_basis(size(Ks[1], 2)))
+const GL_X, GL_CZ = ComplexF64[0 1; 1 0], ComplexF64.(Diagonal([1, 1, 1, -1]))
+gl_x_phases(U) = Diagonal(cis.(-angle.(diag(U * GL_X'))))                # those of the manual
+function gl_cz_phases(U)
+    φ = angle.(diag(U))
+    return Diagonal(cis.([-φ[1], -φ[2], -φ[3], φ[1] - φ[2] - φ[3]]))
+end
+gl_size(U) = Diagonal(cis.(abs2.(U[:, 1]) .* axes(U, 1)))                # sees the size of the matrix that it gets, and no phase
+const GL_GATES = ((GL_X, gl_x_phases), (GL_CZ, gl_cz_phases))
+
+@testset "the gate loss of a noisy gate on $(size(V, 1)) states" for (V, phases) in GL_GATES
+    TE = KronFreeCircuits.TimeEvolution; d = size(V, 1)
+    unitary(n, s) = Matrix(qr(gl_matrix(n, s)).Q)
+    K1 = unitary(d + 2, 0.7)[1:d, 1:d]                                   # a gate with leakage
+    K2 = gl_matrix(d, 1.9); K2 -= dot(K1, K2) / dot(K1, K1) * K1; K2 *= sqrt(0.2) * norm(K1) / norm(K2)
+    R = gl_blocks([K1, K2]); ρ = gl_matrix(d, 0.4)                       # not Hermitian
+    @test TE._channel(R)(ρ) ≈ K1 * ρ * K1' + K2 * ρ * K2' rtol = 1e-13
+    K = TE._main_kraus(R)                                                # K1, since the two are orthogonal and K1 has the larger weight
+    @test abs(dot(K1, K)) ≈ norm(K1)^2 && norm(K) ≈ norm(K1)
+    D = cat((gl_matrix(d, 0.3k) for k in 1:d^2)...; dims=3)              # blocks that are not Hermitian
+    for correction in (I, unitary(d, 1.3), phases, gl_size)
+        loss = gate_loss(V, 1:d; correction); C = correction isa Function ? correction(K1) : correction
+        J, B = TE._gate_cotangent(loss, R)
+        @test J ≈ 1 - average_gate_fidelity([K1, K2], V; correction=C) rtol = 1e-12
+        @test J == TE._value(loss, R) && size(B) == size(R)
+        @test real(dot(B, D)) ≈ (TE._value(loss, R + 1e-6D) - TE._value(loss, R - 1e-6D)) / 2e-6 rtol = 1e-7
+    end
+end
+
+@testset "without noise the loss of a noisy gate is that of the block, on $(size(V, 1)) states" for (V, phases) in GL_GATES
+    TE = KronFreeCircuits.TimeEvolution; d = size(V, 1)
+    U = V + 0.2gl_matrix(d, 0.7); D = gl_matrix(d, 1.1); basis = TE._hermitian_basis(d)
+    for correction in (I, Matrix(qr(D).Q), phases, gl_size)
+        loss = gate_loss(V, 1:d; correction)
+        J, B = TE._gate_cotangent(loss, gl_blocks([U])); j, b = TE._gate_cotangent(loss, U)
+        @test J ≈ j atol = 1e-13
+        @test real(dot(B, stack(D * S * U' + U * S * D' for S in basis))) ≈ real(dot(b, D)) rtol = 1e-10      # along dU = D
+    end
+end
+
+@testset "a correction is a unitary matrix that does not depend on the phase of the whole gate" begin
+    TE = KronFreeCircuits.TimeEvolution
+    value(V, correction, K=V + 0.2gl_matrix(size(V, 1), 0.7)) = TE._value(gate_loss(V, axes(V, 1); correction), gl_blocks([K, 0.1K']))
+    @test_throws "unitary" value(GL_X, U -> 2I(2))
+    @test_throws "phase of the whole gate" value(GL_X, U -> Diagonal([1, cis(-angle(U[2, 1]))]))
+    @test_throws "phase of the whole gate" value(GL_CZ, U -> Diagonal([1, 1, 1, conj(det(U)) / abs(det(U))]))       # four times that phase
+    @test value(GL_X, U -> Diagonal([1, cis(angle(U[1, 2] / U[2, 1]))])) ≈ value(GL_X, gl_x_phases)      # one relative phase is enough
+    @test value(GL_X, U -> I) == value(GL_X, I)
 end

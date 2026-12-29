@@ -363,12 +363,19 @@ function _drive_port(sys, key, node, n)
     return P
 end
 
-function _check_start(ψ0, n, T, basis=:dressed)
+# In the bare basis V holds the dressed states as its columns, on the product states.
+function _check_start(ψ0, n, T, V=nothing, run=nothing)
     isket(ψ0) || isoper(ψ0) || throw(ArgumentError("the start state must be a ket or a stack of kets from qt_ket, got a $(ψ0.type)"))
     size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node " *
-        (basis === :dressed ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
+        (V === nothing ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
          "has $n product states. Build it with qt_ket and basis=:bare, or from columns of eigenvectors(sys, node)")))
     0 < T < Inf || throw(ArgumentError("T must be positive and finite, got $T"))
+    # With every state kept a state of the dressed basis fits by its size. Columns of V, which a gate loss takes too, are right.
+    # Without any coupling these are product states themselves, so a dressed ket then goes unnoticed.
+    V !== nothing && size(V, 2) == n && !all(ψ -> any(==(ψ), eachcol(V)), eachcol(Array(ψ0.data))) &&
+        @warn "evolution_gradient: ψ0 is read as amplitudes on the $n product states. The node keeps as many dressed states, so a " *
+            "state of the dressed basis fits too and gives a wrong loss. A gate_loss, or columns of eigenvectors(sys, node) as " *
+            "ψ0, avoid the question" maxlog=_warnings(run) _id=(:start_state, run)
     return nothing
 end
 

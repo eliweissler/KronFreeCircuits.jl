@@ -63,6 +63,16 @@ function _hermitian_basis(d)
     end
 end
 
+# The map ρ -> d×d matrix that takes the k-th matrix of _hermitian_basis(d) to R[:, :, k]
+function _channel(R)
+    S = _map_matrix(R); d = size(R, 1)
+    return function channel(ρ::AbstractMatrix)
+        size(ρ) == (d, d) || throw(DimensionMismatch("the channel acts on $d logical states, got a matrix of size $(size(ρ))"))
+        return reshape(S * vec(ρ), d, d)
+    end
+end
+_map_matrix(R) = sum(vec(A) * vec(B)' for (A, B) in zip(eachslice(R; dims=3), _hermitian_basis(size(R, 1))))    # on vec(ρ)
+
 # correction† * target, which the gate itself is compared with
 function _corrected_target(target, correction)
     d = LinearAlgebra.checksquare(target)
