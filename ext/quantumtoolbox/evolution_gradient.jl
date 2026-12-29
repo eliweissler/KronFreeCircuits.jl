@@ -58,7 +58,7 @@ function TimeEvolution._loss_gradient(with_ports, loss, sys, drives, ψ0, T, nod
     end
     # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=adapt(on, lab(cotangent ./ scale, -T)), tspan=(T, 0.0)), alg;
-                              save_everystep=false, dense=false, calck=true, _solver_options(Ω)...)
+                              save_everystep=false, dense=false, calck=true, _solver_options(forward.u[end])...)
     top = adapt(on, collect(_top_states(E))); reached = max.(_top_populations(block.states[1], top), _top_populations(forward.u[end], top))
     squares = adapt(on, [abs2(P[a, b]) for a in 1:n, b in 1:n, P in ports]); tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
     ω = abs.(Ω .- Ω'); M² = similar(ω)
@@ -226,7 +226,7 @@ _along(on, v) = adapt(on, reshape(v, 1, 1, :))
 # states live.
 function _in_order(block::PointBlock, drives)
     order = reverse(eachindex(block.all_times)); drives = [adapt(Array, d) for d in drives]
-    return block.all_times[order], block.all_weights[order], [d[j] for j in order, d in drives]
+    return block.all_times[order], block.all_weights[order], Float64[d[j] for j in order, d in drives]
 end
 
 # The integrals over the points so far. With r = −ix a point has G = Σ_j y_j r_j† = [y | −iy] [Re r | Im r]ᵀ, and for real

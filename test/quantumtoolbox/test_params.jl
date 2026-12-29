@@ -385,7 +385,8 @@ end
 end
 
 # The update is inferred, whatever the type of p, with two drives and with eight. The operators hold the functions of the drives
-# without their types, so each call puts p and t on the heap, which takes 32 bytes for these p, and nothing else.
+# without their types, so each call puts p and t on the heap, which takes 32 bytes for these p, and nothing else. More plain
+# numbers than two in p cost more, since they are copied once per call. An array does not.
 @testset "update_coefficients! is inferred and allocates for the calls of the drives alone ($kind)" for (kind, sys) in SYSTEMS
     k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
     more = [k2 => (p, t) -> 0.01, k1 => (p, t) -> 0.01 * t, k2 => (p, t) -> _aw(p)[1] * sin(t), k1 => (p, t) -> 0.02 * cos(3t),

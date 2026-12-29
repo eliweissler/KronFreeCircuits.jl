@@ -140,7 +140,11 @@ end
     byhand = [-2 * real(conj(s) * conj(V[a]) * phases[a] / 3 * (-2im * π * EG_T)) for a in 1:9]
     byhand[1] -= sum(byhand)                                       # the energies count from the lowest one
     @test r.energies ≈ byhand atol = 1e-8
-    @test r.parameters == (;) && isempty(r.ports) && size(r.drives, 2) == 0
+    @test r.parameters == (;) && isempty(r.ports)
+    bare = evolution_gradient(eg_loss, sys, [], qt_ket(sys, EG_LABELS; basis=:bare), EG_T; basis=:bare)
+    for g in (r, bare)
+        @test g.drives isa Matrix{Float64} && size(g.drives) == (length(g.times), 0)
+    end
 end
 
 # A drive that is off does not shorten the solver's steps, but its cotangent still oscillates at the circuit's frequencies.
