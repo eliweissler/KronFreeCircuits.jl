@@ -69,8 +69,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     add_block()
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
 
-    dR, dg = noise === nothing ? (nothing, nothing) : _rate_derivatives(noise)
-    added = noise === nothing ? 0.0 : dot(noise.rates, dR) + dot(noise.g, dg)
+    dR, dg, added = noise === nothing ? (nothing, nothing, 0.0) : _rate_derivatives(noise)
     dR, dg = adapt(Array, (dR, dg))
     _warn_unreliable(reached, added, n)
 
@@ -133,10 +132,13 @@ function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Arr
     forward = _solve_forward(problem, alg; dense=noise !== nothing)
     added = 0.0
     if noise !== nothing
-        rule = _gauss_rule(_points_per_panel(alg)); x = similar(forward.u[end])
+        rule = _gauss_rule(_points_per_panel(alg)); block = PointBlock(forward.u[end])
+        add_block() = _add_noise!(noise, block.states[1], block.weights)
         for (a, b) in zip(forward.t, Iterators.drop(forward.t, 1)), (t, w) in _gauss_points(a, b, 1, rule)
-            added += w * _noise_rate(noise, forward(x, t))
+            _add_point!(add_block, block, (forward,), t, w)
         end
+        add_block()
+        added = last(_rate_derivatives(noise))
     end
     top = adapt(on, collect(_top_states(E)))
     _warn_unreliable(maximum(ψ -> _top_population(ψ, top), forward.u), added, length(E); maxlog)

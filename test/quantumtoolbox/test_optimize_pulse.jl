@@ -69,11 +69,28 @@ const OP_SYS = eg_solve(OP_ROOT)
 end
 
 @testset "the value without the gradient" begin
-    sys = OP_SYS; R = [i < j ? 1e-4 : 0.0 for i in 1:30, j in 1:30]
+    sys = OP_SYS; R = [i < j ? 1e-4 : 0.0 for i in 1:30, j in 1:30]; g = fill(1e-4, 30)
+    value(a...; kw...) = KronFreeCircuits.TimeEvolution._loss_value(a...; kw...)
     for kw in ((;), (; jumps=R))
-        l = gate_loss([0 1; 1 0], [(1, 1), (2, 1)]); a = (l, sys, eg_drives(), EG_T)
-        @test KronFreeCircuits.TimeEvolution._loss_value(a...; EG_TIGHT..., kw...) ≈ evolution_gradient(a...; EG_TIGHT..., kw...).value atol = 1e-9
+        a = (gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), sys, eg_drives(), EG_T)
+        @test value(a...; EG_TIGHT..., kw...) ≈ evolution_gradient(a...; EG_TIGHT..., kw...).value atol = 1e-9
     end
+    # a ket, a stack, one that takes the noise through the density, and a solve with fewer points than a block of the quadrature
+    for (labels, T) in (((2, 1), EG_T), (EG_LABELS, EG_T), (collect(1:7), EG_T), (EG_LABELS, 0.01))
+        a = (eg_loss, sys, eg_drives(), qt_ket(sys, labels), T)
+        for kw in ((; jumps=R), (; dephasing=g))
+            exact = evolution_gradient(a...; EG_TIGHT..., kw...)
+            @test exact.noise > 1e-7
+            for on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+                @test value(a...; EG_TIGHT..., kw..., on) ≈ exact.value atol = 1e-9
+            end
+        end
+        @test value(a...; jumps=zeros(30, 30)) == value(a...)
+    end
+    points(a; kw...) = 3 * (length(EG_X._solve_forward(EG_X._forward_problem(a..., sys.root.node; on=Array, kw...).problem, QuantumToolbox.DP5(); dense=true).t) - 1)
+    @test points((sys, eg_drives(), qt_ket(sys, EG_LABELS), 0.01); EG_TIGHT...) < 16
+    a = (sys, eg_drives(), qt_ket(sys, (2, 1)), EG_T); extra() = (@allocated value(eg_loss, a...; jumps=R)) - @allocated value(eg_loss, a...)
+    extra(); @test extra() < 8 * 30^2 * points(a)                          # less than one matrix on the kept states for each point
 end
 
 at_once(state, l) = true                                                 # stops a solver at the start

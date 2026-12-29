@@ -98,12 +98,13 @@ function _add_noise!(noise::FirstOrderNoise, ψ, w)
     return nothing
 end
 
-# ∂J/∂R and ∂J/∂g from the sums. J is linear in the rates, so its noise part is their product with the rates
+# ∂J/∂R and ∂J/∂g from the sums, and the noise part of J. It is linear in the rates, so it is their product with these
 function _rate_derivatives(noise::FirstOrderNoise)
     a, c = _stack_factors(noise.ψ)
     dR = a .* noise.s' .- c .* noise.squares
     dR[diagind(dR)] .= 0
-    return dR, 2 .* (a .* noise.s .- 2c .* noise.s²)
+    dg = 2 .* (a .* noise.s .- 2c .* noise.s²)
+    return dR, dg, dot(noise.rates, dR) + dot(noise.g, dg)
 end
 
 # A size for y when the loss gives none, T times the largest source over the states at the steps of the forward solve. One time
