@@ -173,6 +173,7 @@ function eg_check_hidden(sys, key, Ω, O, X, C, νs; T=3.0, kw...)
     for ν in νs
         @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ eg_exact(Ω, O, X, C, ν, T) rtol = 1e-4
     end
+    return r
 end
 
 @testset "evolution_gradient sees a fast term that is small next to the others" begin
@@ -273,7 +274,7 @@ function eg_nan(run, alg, bad, back=false; kw...)
     over = Ref(!back); drive = [EG_KEYS[1] => (_, t) -> over[] && bad(t) ? NaN : 0.02]
     return sprint(showerror, try run(drive, () -> over[] = true; alg, kw...) catch e; e end)
 end
-@testset "a state that is not finite is an error ($basis, $on)" for basis in (:dressed,), on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+@testset "a state that is not finite is an error ($basis, $on)" for basis in (:dressed, :bare), on in (CUDA.functional() ? (Array, CuArray) : (Array,))
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS; basis); gate = gate_loss([0 1; 1 0], [(1, 1), (2, 1)])
     gradient(d, over; kw...) = evolution_gradient(ψ -> (over(); eg_loss(ψ)), sys, d, ψ0, 1.0; basis, on, kw...)
     value(d, over; kw...) = KronFreeCircuits.TimeEvolution._loss_value(gate, sys, d, 1.0; basis, on, kw...)

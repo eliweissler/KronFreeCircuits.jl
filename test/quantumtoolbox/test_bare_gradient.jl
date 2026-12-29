@@ -31,6 +31,18 @@ end
     strong = [EG_KEYS[1] => (p, t) -> 2.0 * eg_env(t) * cos(2π * 16.0t)]
     @test_logs (:warn, r"child") match_mode = :any evolution_gradient(gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), eg_solve(eg_root(9)), strong, EG_T; basis=:bare)
 end
+# A drive far from resonance reaches the third state of the first child, and the end of the evolution does not show it.
+@testset "the top population is the largest of all children and of all times ($on)" for on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+    sys = eg_solve(eg_root(9)); T = 2.0; ψ0 = qt_ket(sys, (1, 1); basis=:bare); pulse = [EG_KEYS[1] => (p, t) -> 3.0 * sin(π * t / T)^2]
+    r = evolution_gradient(eg_loss, sys, pulse, ψ0, T; basis=:bare, on, reltol=1e-8)
+    sol = sesolve(drive_hamiltonian(sys, pulse; basis=:bare)[1], ψ0, range(0, T, 401); reltol=1e-9, abstol=1e-11, progress_bar=Val(false))
+    top(ψ) = (p = reshape(abs2.(ψ.data), 3, 3); max(sum(p[3, :]), sum(p[:, 3])))
+    @test r.top_population ≈ maximum(top, sol.states) rtol = 0.05
+    @test r.top_population > 2top(sol.states[end])
+    @test_logs (:warn, r"child on modes phi_1") match_mode = :any KronFreeCircuits.TimeEvolution._loss_value(eg_loss, sys, pulse, ψ0, T; basis=:bare, on)
+    grids = eg_solve(Node([:phi_1 => PeriodicGrid(9), :phi_2 => PeriodicGrid(9)]; solver=Dense(), keep=lowest(4), ports=EG_KEYS))    # no state is missing
+    @test evolution_gradient(eg_loss, grids, [EG_KEYS[1] => (p, t) -> 0.1], qt_ket(grids, (1, 1); basis=:bare), 0.1; basis=:bare, on).top_population == 0
+end
 @testset "optimize_pulse in the bare basis" begin
     X = [0 1; 1 0]; l = gate_loss(X, [(1, 1), (2, 1)]; correction=U -> Diagonal(cis.(-angle.(diag(U * X')))))
     p = TonePulse(5.0; frequencies=[16.0], cosine=[0.1])
@@ -102,6 +114,31 @@ end
     for δ in (0.1, 0.02)
         eg_check_hidden(sys, key, Ω, O, eg_columns(starts...), eg_columns(cotangent(δ)...), [Ω[LinearIndices((6, 6))[fast...]] / 2π]; basis=:bare)
     end
+end
+
+# The sizes of the terms by their definition, on the axes of the children. The second port is a constant and moves no child.
+@testset "the speeds of the terms of all ports in the bare basis ($on)" for on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+    dims = (3, 4, 5); children = [(; left=prod(dims[1:a-1]), n, turns=[abs(i^2 - j^2) + 0.1a for i in 1:n, j in 1:n]) for (a, n) in enumerate(dims)]
+    factor(a, s) = (P = [abs(sin(s * i + j^2))^6 for i in 1:dims[a], j in 1:dims[a]]; (; a, P=on(P), P²=abs2.(P)))
+    ports = [[factor(1, 0.3)], [factor(1, 0.3)][1:0], [factor(3, 0.7), factor(2, 1.1)], [factor(2, 1.3), factor(1, 0.2), factor(3, 0.4)]]
+    y, x = ([abs(cos(s * i * j))^5 for i in 1:60, j in 1:2] for s in (0.9, 1.7)); Y, X = (reshape(v, dims..., 2) for v in (y, x))
+    function speeds((; a, P²), port, r)
+        moved = foldl((v, q) -> mapslices(w -> Array(q.P) * w, v; dims=q.a), filter(q -> q.a != a, port); init=X)
+        M = [sum(selectdim(Y, a, i) .* selectdim(moved, a, j)) for i in 1:dims[a], j in 1:dims[a]]
+        return EG_X._term_speeds(M .^ 2, P², children[a].turns, r)
+    end
+    for r in (1e-6, 0.3), ks in (1:4, 2:3, 2:2, 1:0)
+        @test EG_X._product_speeds(ports[ks], on(y), on(x), children, r) == [reduce((s, f) -> s .+ speeds(f, p, r), p; init=(0.0, 0.0)) for p in ports[ks]]
+    end
+end
+
+# Equal steps that fill the last block of points to the end
+@testset "a last block of points that is full ($basis, $on)" for basis in (:dressed, :bare), on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+    sys = eg_still(); V = basis === :bare ? I : Matrix{ComplexF64}(eigenvectors(sys)); Ω = drive_hamiltonian(sys, []; basis, frame=:interaction)[2].ω
+    O = V' * (port_operator(sys, EG_COS[1]) * Matrix{ComplexF64}(I, 36, 36)) * V; X, C = eg_columns([(1, 1) => 1]), eg_columns([(1, 1) => 1, (3, 1) => 0.1])
+    Euler = parentmodule(typeof(QuantumToolbox.DP5())).Euler()             # exact for states that sit still
+    r = eg_check_hidden(sys, EG_COS[1], Ω, O, V' * X, V' * C, [Ω[basis === :bare ? 3 : dressed_index(sys, (3, 1))] / 2π]; basis, on, alg=Euler, tstops=range(0, 3, 65))
+    @test length(r.times) % 16 == 0
 end
 
 @testset "a phase correction gives the same loss in both bases, at the default tolerances" begin

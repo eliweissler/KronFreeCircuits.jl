@@ -20,9 +20,10 @@ function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs
     dT = scale * (slope(H.H0) + sum(fs[k](problem.p, T) * slope(ports[k]) for k in eachindex(fs); init=0.0))
 
     u .*= cis.(H.Ω .* T)                                                   # back into the frame of the solve
-    backward = SciMLBase.init(SciMLBase.remake(problem; u0=copy(u), tspan=(T, 0.0)), alg; save_everystep=false, dense=false, calck=true)
+    backward = SciMLBase.init(SciMLBase.remake(problem; u0=copy(u), tspan=(T, 0.0)), alg; save_everystep=false, dense=false,
+                              calck=true, _solver_options(u)...)
     factors = [_factors(P, on) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
-    block = PointBlock(u); K = length(block.times); along = [Float64[] for _ in ports]
+    block = PointBlock(u); K = length(block.times); along = [similar(u, Float64, 0) for _ in ports]
     X = similar(u, N, m, K); AX = similar(X)
     function add_block()
         U = only(block.states); phase = cis.(-H.Ω .* _along(on, block.times))             # both states in the lab frame
@@ -30,23 +31,25 @@ function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs
         for (P, d) in zip(ports, along)
             _apply!(P, AX, X, true, false)
             AX .*= conj.(phase .* view(U, :, m+1:2m, :))
-            append!(d, scale .* block.weights .* imag.(vec(Array(sum(AX; dims=(1, 2))))))
+            append!(d, imag.(vec(sum(AX; dims=(1, 2)))))
         end
     end
     for step in backward
         size_u = abs.(step.u); size_x, size_y = view(size_u, :, 1:m), view(size_u, :, m+1:2m)
-        speed = maximum(_panel_speed(_product_speeds(P, size_y, size_x, children, minimum(reltol)), q, tone) for (P, tone) in zip(factors, tones); init=0.0)
+        speeds = _product_speeds(factors, size_y, size_x, children, minimum(reltol))
+        speed = maximum(_panel_speed(terms, q, tone) for (terms, tone) in zip(speeds, tones); init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             _add_point!(add_block, block, (step,), t, w)
         end
     end
     add_block()
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
+    _check_finite(backward.u, "backward", backward.t)
 
     _warn_children(reached, children)
-    times, weights, drive_cotangents = _in_order(block, along)
+    times, weights, slopes = _in_order(block, along)
     return (; value, noise=0.0, parameters=(;), T=dT, energies=nothing, ports=nothing, times, weights,
-            drives=drive_cotangents, jumps=nothing, dephasing=nothing, top_population=maximum(reached))
+            drives=scale .* weights .* slopes, jumps=nothing, dephasing=nothing, top_population=maximum(reached))
 end
 
 # The value alone, from the solve forward in time
@@ -73,37 +76,40 @@ function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, 
     end
     problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
                              callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
-    return (; problem, H=H.data.op, fs, frame.ω, children=_children(sys, node, dims))
+    return (; problem, H=H.data.op, fs, frame.ω, children=_children(sys, node, dims, on))
 end
 @noinline _dressed_only(name, why) =
     throw(ArgumentError("$name works with basis=:dressed only. $why. Leave it out or take the dressed basis"))
 
 # The final states, and the largest population in the highest states of each child during the solve
 function _bare_forward(problem, alg, children)
-    forward = SciMLBase.init(problem, alg; save_everystep=false, dense=false)
-    top(u) = [maximum(sum(view(_child_populations(u, c), c.top, :); dims=1)) for c in children]
-    reached = top(forward.u)
-    for step in forward
-        reached = max.(reached, top(step.u))
+    forward = SciMLBase.init(problem, alg; save_everystep=false, dense=false, _solver_options(problem.u0)...)
+    reached = [_child_top_populations(forward.u, c) for c in children]
+    for step in forward, (r, c) in zip(reached, children)
+        r .= max.(r, _child_top_populations(step.u, c))
     end
     forward.t == problem.tspan[2] || error("the solve forward in time stopped at t = $(forward.t) with $(forward.sol.retcode)")
-    return forward.u, reached
+    _check_finite(forward.u, "forward", forward.t)
+    return forward.u, maximum.(reached)
 end
 
 # ---- the children of the node, the axes of its product basis
 
-function _children(sys, node, dims)
+function _children(sys, node, dims, on)
     return map(enumerate(_axis_frequencies(sys, node))) do (a, ω)
         ch = node.children[a]; basis = ch isa Pair
         # the points of a periodic grid cover the circle, so none of them stands for a state that is missing
         top = basis && ch.second isa KronFreeCircuits.PeriodicGrid ? (1:0) : _top_states(ω)
         cure = basis ? "Enlarge its basis" : ch isa Node ? "Raise its keep" : "Give it more states"
-        (; left=prod(dims[1:a-1]), n=dims[a], turns=abs.(ω .- ω'), top, modes=join(KronFreeCircuits._child_modes(ch), ", "), cure)
+        (; left=prod(dims[1:a-1]), n=dims[a], turns=abs.(ω .- ω'), top=adapt(on, collect(top)), modes=join(KronFreeCircuits._child_modes(ch), ", "), cure)
     end
 end
 
-# The population of each state of one child, for each column of a block on the product basis, on the host
-_child_populations(ψ, c) = Array(reshape(sum(abs2, reshape(ψ, c.left, c.n, :, size(ψ, 2)); dims=(1, 3)), c.n, size(ψ, 2)))
+# The population in the highest states of one child, for each column of a block on the product basis
+function _child_top_populations(ψ, c)
+    populations = reshape(sum(abs2, reshape(ψ, c.left, c.n, :, size(ψ, 2)); dims=(1, 3)), c.n, :)
+    return sum(@inbounds(view(populations, c.top, :)); dims=1)             # a check of the indices would wait for a device
+end
 
 # The factors P of a port, each with the number of its child, |P| where the states live and |P|² on the host
 function _factors(port, on)
@@ -111,15 +117,20 @@ function _factors(port, on)
     return [(; a, P=adapt(on, P), P²=abs2.(P)) for (a, P) in ops]
 end
 
-# The two frequencies of `_term_speeds` for ⟨y|O|x⟩ from the sizes |y| and |x|, where a joint port adds those of its factors. The term
-# of the elements i and j of one factor has the size |P_ij| M_ij with M_ij = Σ |y_i| (|Q| |x|)_j, summed over the other children
-# and the columns. Q are the other factors, which move their children in the same term.
-function _product_speeds(factors, y, x, children, reltol)
-    return mapfoldl((a, b) -> a .+ b, factors; init=(0.0, 0.0)) do (; a, P²)
-        moved = foldl((v, q) -> q.a == a ? v : _on_child(q.P, v, children[q.a]), factors; init=x)
-        M = Array(_by_child(y, children[a]) * _by_child(moved, children[a])')
-        _term_speeds(M .* M, P², children[a].turns, reltol)
+# For each port the two frequencies of `_term_speeds` for ⟨y|O|x⟩ from the sizes |y| and |x|, where a joint port adds those of its
+# factors. The term of the elements i and j of one factor has the size |P_ij| M_ij with M_ij = Σ |y_i| (|Q| |x|)_j, summed over the
+# other children and the columns. Q are the other factors, which move their children in the same term. All M come in one read.
+function _product_speeds(ports, y, x, children, reltol)
+    speeds = [(0.0, 0.0) for _ in ports]
+    moved(port, a) = foldl((v, q) -> q.a == a ? v : _on_child(q.P, v, children[q.a]), port; init=x)
+    Ms = [_by_child(y, children[a]) * _by_child(moved(port, a), children[a])' for port in ports for (; a) in port]
+    isempty(Ms) && return speeds                                           # no port moves a child
+    entries = Array(reduce(vcat, vec.(Ms))); used = 0
+    for (k, port) in enumerate(ports), (; a, P²) in port
+        M = reshape(entries[used .+ eachindex(P²)], size(P²)); used += length(P²)
+        speeds[k] = speeds[k] .+ _term_speeds(M .* M, P², children[a].turns, reltol)
     end
+    return speeds
 end
 # A block on the product basis with the states of one child as its rows, and a matrix applied to that child
 _by_child(v, c) = reshape(permutedims(reshape(v, c.left, c.n, :), (2, 1, 3)), c.n, :)
