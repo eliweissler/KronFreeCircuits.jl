@@ -8,6 +8,8 @@
 #
 #   julia --project=bench -t 8 --gcthreads=1 bench/coupled_zero_pi/run.jl
 #
+# This diagonalizes the dense root, which takes far longer than the times in the README. Those are with ZP_ROOT=lobpcg.
+#
 # The circuit comes from circuit-quantization (quantize.py -> specs/coupled_zero_pi.json). The reference is the
 # pipeline's npz, reduced by reference.py to reference/<name>.json.
 #

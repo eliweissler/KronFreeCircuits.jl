@@ -217,7 +217,7 @@ For QuantumToolbox's own `mesolve` with collapse operators, use a lab-frame dres
 H, _ = drive_hamiltonian(sys, drive)                                 # dressed basis, lab frame
 C = sqrt(0.05) * triu(port(sys, :phi_1, nport()), 1)                 # a decay through the charge of transmon 1
 ρ0 = ket2dm(qt_ket(sys, (2, 1)))                                     # transmon 1 excited
-ρ = mesolve(H, ρ0, [0.0, 20.0], [Qobj(C; dims=36)]; tol..., progress_bar=Val(false)).states[end]
+ρ = mesolve(H, ρ0, [0.0, 1.0], [Qobj(C; dims=36)]; tol..., progress_bar=Val(false)).states[end]
 nothing # hide
 ```
 
@@ -577,6 +577,8 @@ The estimate for a π pulse then needs another division by `E_L`, as `1 / (2 * E
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` runs every simulation on a GPU.
 On an RTX A4500 a gradient with four start states was faster than on 8 CPU cores from 500 to 600 kept states in the dressed basis, and from about 350 product states of three children in the bare basis.
+On the CPU the threads of BLAS can cost time in a small problem, and `BLAS.set_num_threads(1)` of `LinearAlgebra` turns them off.
+In one case with 157 kept states and two start states, a gradient took 1.45 s with 8 BLAS threads and 1.14 s with one, on a machine with 8 cores.
 
 ### Checking the pulse
 
