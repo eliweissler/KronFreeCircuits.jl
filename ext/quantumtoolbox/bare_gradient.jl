@@ -43,7 +43,7 @@ function _bare_gradient(run, loss, sys, drives, ψ0, T, node; on, alg, reltol, k
         end
     end
     add_block()
-    backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
+    backward.t == 0 || _stopped("backward", backward.t, backward.sol.retcode)
     _check_finite(backward.u, "backward", backward.t)
 
     _warn_children(run, reached, children)
@@ -88,7 +88,7 @@ function _bare_forward(problem, alg, children)
     for step in forward, (r, c) in zip(reached, children)
         r .= max.(r, _child_top_populations(step.u, c))
     end
-    forward.t == problem.tspan[2] || error("the solve forward in time stopped at t = $(forward.t) with $(forward.sol.retcode)")
+    forward.t == problem.tspan[2] || _stopped("forward", forward.t, forward.sol.retcode)
     _check_finite(forward.u, "forward", forward.t)
     return forward.u, maximum.(reached)
 end

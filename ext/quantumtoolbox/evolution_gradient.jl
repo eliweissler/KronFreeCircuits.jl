@@ -18,9 +18,13 @@
 # The bare basis has no matrix G and stores no states, see bare_gradient.jl.
 
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
-    TimeEvolution._loss_gradient(nothing, loss, sys, drives, ψ0, T, node; kwargs...)
+    _direct_gradient(loss, sys, drives, ψ0, T, node; kwargs...)
 evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...) =
-    TimeEvolution._loss_gradient(nothing, loss, sys, drives, T, node; kwargs...)
+    _direct_gradient(loss, sys, drives, T, node; kwargs...)
+function _direct_gradient(args...; kwargs...)
+    TimeEvolution._check_keywords("evolution_gradient", kwargs, EVOLUTION_KEYWORDS)
+    return TimeEvolution._loss_gradient(nothing, args...; kwargs...)
+end
 
 function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basis::Symbol=:dressed, on=Array, shortest_feature=nothing,
                                       wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6, abstol=reltol / 10,
@@ -76,7 +80,7 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
         end
     end
     add_block()
-    backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
+    backward.t == 0 || _stopped("backward", backward.t, backward.sol.retcode)
     _check_finite(backward.u, "backward", backward.t)
 
     dR, dg, added = noise === nothing ? (nothing, nothing, 0.0) : _rate_derivatives(noise)
@@ -90,6 +94,8 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
             drives=drive_cotangents, jumps=dR, dephasing=dg, top_population)
 end
+const EVOLUTION_KEYWORDS = Base.kwarg_decl(only(methods(TimeEvolution._loss_gradient)))      # it has one method so far
+TimeEvolution._evolution_keywords() = EVOLUTION_KEYWORDS
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
 _check_basis(basis) = basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
@@ -171,7 +177,7 @@ end
 _start_on(on, ψ0) = Qobj(adapt(on, Array{ComplexF64}(ψ0.data)); type=ψ0.type, dims=ψ0.dimensions)
 function _solve_forward(problem, alg; dense)
     forward = SciMLBase.solve(problem, alg; save_everystep=true, dense, _solver_options(problem.u0)...)
-    SciMLBase.successful_retcode(forward) || error("the solve forward in time stopped with $(forward.retcode)")
+    SciMLBase.successful_retcode(forward) || _stopped("forward", forward.t[end], forward.retcode)
     _check_finite(forward.u[end], "forward", forward.t[end])
     return forward
 end
@@ -183,6 +189,8 @@ _solver_options(u) = u isa Array ? (;) : (; unstable_check=Returns(false), inter
 # The norm of the solver on a CuArray counts the entries on the card, which is one more wait in each step. This is the same number.
 _norm(u::AbstractArray{<:Union{AbstractFloat,Complex}}, t) = sqrt(sum(abs2, u) / length(u))
 _norm(args...) = SOLVER_NORM(args...)                                      # among others for one number, and for dual numbers
+@noinline _stopped(direction, t, retcode) = error("the solve $direction in time stopped at t = $t with $retcode" *
+    (retcode == SciMLBase.ReturnCode.Unstable ? ". A drive may have returned NaN or Inf" : ""))
 _check_finite(u, direction, t) = all(isfinite, u) || error(
     "the solve $direction in time ended at t = $t with a state that is not finite. A drive may have returned NaN or Inf")
 

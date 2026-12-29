@@ -1,6 +1,6 @@
 # optimize_pulse on an X gate of the first of two transmons, and the value of evolution_gradient without its gradient. The
 # circuit, its drives and `eg_loss` are those of test_evolution_gradient.jl, here with enough kept states for strong pulses.
-using OptimizationOptimJL: LBFGS, NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
+using OptimizationOptimJL: BFGS, LBFGS, NelderMead, Newton, ParticleSwarm, SimulatedAnnealing
 
 const OP_X = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsOptimizationExt)
 op_leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(7), ports=[EG_KEYS[i]])
@@ -236,8 +236,10 @@ end
     # the correction of a CZ has a derivative at the identity, so this run tries a few pulses and ends with success where it began
     cz_phases(U) = (φ = angle.(diag(U)); Diagonal(cis.([-φ[1], -φ[2], -φ[3], φ[1] - φ[2] - φ[3]])))
     cz = gate_loss(Diagonal([1, 1, 1, -1]), [(1, 1), (2, 1), (1, 2), (2, 2)]; correction=cz_phases)
-    r = @test_logs (:warn, r"nothing better than the start") match_mode = :any optimize_pulse(cz, OP_SYS, still; max_amplitude=0.4)
-    @test r.value ≈ r.start_value && length(r.history) > 1
+    for logarithm in (true, false)
+        r = @test_logs (:warn, r"retcode Success and nothing better than the start") match_mode = :any optimize_pulse(cz, OP_SYS, still; max_amplitude=0.4, logarithm)
+        @test r.value ≈ r.start_value && length(r.history) > 1
+    end
     ψ0 = qt_ket(OP_SYS, [(1, 1), (2, 1)]); run(loss; kw...) = optimize_pulse(loss, OP_SYS, [EG_KEYS[1] => OP_START], ψ0; max_amplitude=0.4, kw...)
     @test_logs op_run(; callback=at_once)                                # the callback stopped it, and the loss is not to blame
     n = Ref(0); drifting = ψ -> (n[] += 1; (J, y) = eg_loss(ψ); (n[] > 1 ? 1.2J : J, y))      # the second value is that of the check
@@ -294,6 +296,8 @@ end
     @test_throws "ramp of zero" op_run(flat(0.0); free=(:ramp,), bounds=(ramp=(0.0, 1.5),))
     @test_throws "twice" op_run(; free=(:cosine, :cosine))
     @test_throws "with the comma" op_run(; free=:cosine)
+    @test_throws "free=(:cosine, :sine)" op_run(; free=[:cosine, :sine])
+    @test_throws "free=(:cosine,)" op_run(; free=[:cosine])
     @test_throws "with the comma" op_run(; bounds=(1.0, 2.0))
     @test_throws "parameters of this pulse are" op_run(; free=(:cosin,))
     @test_throws "add it to free" op_run(; bounds=(sigma=(1.0, 3.0),))
@@ -306,9 +310,18 @@ end
     @test_throws "pulse first" op_run([EG_KEYS[1] => ((x, θ) -> x, OP_START)])
     @test_throws "got a tuple" op_run([EG_KEYS[1] => (OP_START,)])
     @test_throws "wrt" op_run(; wrt=:g)
-    @test_throws "with_ports" op_run(; with_ports=true)                   # the switch inside evolution_gradient is no keyword
+    for name in (:max_iters, :noise, :ports, :with_ports, :run, :maxlog)  # the last four are names inside the package
+        @test_throws ["ArgumentError", "optimize_pulse has no keyword $name", "maxiters", "jumps"] op_run(; (; name => 3)...)
+    end
+    @test !occursin("wrt", sprint(showerror, try op_run(; noise=1) catch e; e end))
     @test_throws "derivative along cosine" op_run([EG_KEYS[1] => (OP_START, (x, θ) -> x + 0sqrt(zero(x)))])
     @test_throws "leave out ψ0" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]); max_amplitude=0.4)
     @test_throws "second derivatives" op_run(; solver=Newton())
+    @test_throws "as in BFGS()" op_run(; solver=BFGS)
+    @test_throws "as in BFGS()" op_run(; solver=:BFGS)
+    for more in ((), (OP_SYS.root.node,))                                # evolution_gradient takes the time there
+        @test_throws "Leave out the time" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], 4.0, more...; max_amplitude=0.4)
+        @test_throws "Leave out the time" optimize_pulse(eg_loss, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]), 4.0, more...; max_amplitude=0.4)
+    end
     @test_throws "maxiters" op_run(; maxiters=0)                         # an error of the solver before its first step, not a warning
 end

@@ -10,7 +10,7 @@ using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
 using KronFreeCircuits: System, Node
 using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered,
-                                      _parameters, _with_parameters, _pull
+                                      _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
 import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency
 
 const OptimizationBase = OptimizationOptimJL.OptimizationBase
@@ -27,12 +27,19 @@ optimize_pulse(loss::GateLoss, sys::System, drives, node::Node=sys.root.node; kw
     _optimize(_numbered(loss, sys, node), sys, drives, (), node; kwargs...)
 optimize_pulse(loss, sys::System, drives, ψ0::QuantumObject, node::Node=sys.root.node; kwargs...) =
     _optimize(loss, sys, drives, (ψ0,), node; kwargs...)
+# with the time that evolution_gradient takes there
+optimize_pulse(loss, ::System, drives, ::Real, node...; kwargs...) = _no_time()
+optimize_pulse(loss, ::System, drives, ::QuantumObject, ::Real, node...; kwargs...) = _no_time()
+_no_time() = throw(ArgumentError("optimize_pulse takes no time T, since the gate ends with the pulses. Leave out the time"))
 
 function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :sine, :frequencies), bounds=(;), logarithm=true,
                    solver=nothing, maxiters=200, maxtime=nothing, callback=nothing, reltol=1e-8, abstol=reltol / 10,
                    alg=QuantumToolbox.Vern7(), kwargs...)
     haskey(kwargs, :wrt) && throw(ArgumentError(
         "wrt asks for derivatives that optimize_pulse does not return. Leave it out and call evolution_gradient on the final drives"))
+    _check_keywords("optimize_pulse", kwargs, union(KEYWORDS, setdiff(_evolution_keywords(), [:wrt])))
+    solver isa Union{Type,Symbol} && throw(ArgumentError("solver must be an algorithm of Optimization.jl and not its name, got " *
+        "$(repr(solver)). Pass an instance, as in BFGS()"))
     solver !== nothing && SciMLBase.requireshessian(solver) && throw(ArgumentError("solver = $(nameof(typeof(solver))) needs second " *
         "derivatives, which optimize_pulse does not have. Take one that needs the gradient at most, such as BFGS() or LBFGS()"))
     gradient = solver === nothing || SciMLBase.requiresgradient(solver)
@@ -67,9 +74,10 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
     end
     best = run.best
     gain = (first_point.objective - best.objective) / (logarithm ? 1 : abs(first_point.objective))
-    solution !== nothing && !stopped[] && !(gain > LEAST_GAIN) && @warn "optimize_pulse: the run found nothing better than the start. The start " *
-        "may be an optimum, or the loss may have no slope there along the free parameters, as for a pulse that moves nothing. In the " *
-        "second case start from another pulse or free other parameters"
+    solution !== nothing && !stopped[] && !(gain > LEAST_GAIN) && @warn "optimize_pulse: the run ended with retcode " *
+        "$(solution.retcode) and nothing better than the start. The start may be an optimum, or the loss may have no slope there " *
+        "along the free parameters, as for a pulse that moves nothing. In the second case start from another pulse or free other " *
+        "parameters"
     abs(check - best.value) > max(0.1abs(best.value), 1e-8) && @warn "optimize_pulse: the loss is $(best.value), but $check at a " *
         "hundred times tighter tolerance. Run again from the result with a smaller reltol than $reltol"
     for (m, pulse) in zip(moving, best.pulses)
@@ -78,6 +86,7 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
     return (; best.pulses, drives=_drives_at(problem, best.pulses), best.value, start_value=first_point.value, check, run.history,
             retcode=solution === nothing ? SciMLBase.ReturnCode.Failure : solution.retcode, solution)
 end
+const KEYWORDS = filter(!=(Symbol("kwargs...")), Base.kwarg_decl(only(methods(_optimize))))
 
 # BFGS with a line search that needs no gradient, and a first step of a tenth of the scales
 _default_solver() = Optim.BFGS(; linesearch=Optim.LineSearches.BackTracking(order=3), initial_stepnorm=0.1)
@@ -131,6 +140,8 @@ function _moving(drives, max_amplitude, free, bounds, boxed)
                                            "TonePulse or a WaveformPulse, or port => (pulse, (x, θ) -> value)"))
     allequal(p.T for p in pulses) || throw(ArgumentError(
         "all pulses must have the same length T, got $(join([p.T for p in pulses], ", ", " and ")) ns"))
+    free isa AbstractVector{Symbol} && throw(ArgumentError(
+        "free takes its names in a tuple, as in free=$(Tuple(free)). A vector holds one tuple per pulse"))
     A, names, limits = _per_pulse.((max_amplitude, free, bounds), (:max_amplitude, :free, :bounds), length(pulses))
     shared = !(bounds isa AbstractVector) && any(p -> p isa TonePulse, pulses)
     moving = map(pulses, A, names, limits) do pulse, a, free, b

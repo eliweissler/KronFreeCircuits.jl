@@ -110,5 +110,15 @@ function _loss_value end
 # the same extension.
 function _loss_gradient end
 
+# The keywords of both, read off the method in the same extension, so that there is one list of them
+function _evolution_keywords end
+
+# Refuses a keyword that the function `name` does not have. The error of Julia would name a function inside the package.
+function _check_keywords(name, given, known)
+    for key in keys(given)
+        key in known || throw(ArgumentError("$name has no keyword $key. Its keywords are $(join(known, ", "))"))
+    end
+end
+
 # A gate loss with the numbers of the kept states as its labels, so that a run looks these up once, in the same extension.
 function _numbered end

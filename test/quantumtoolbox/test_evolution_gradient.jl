@@ -294,7 +294,7 @@ end
     steps = range(0, 1, 129); fixed = (; tstops=steps); Euler = parentmodule(typeof(QuantumToolbox.DP5())).Euler(); at(k) = t -> t == steps[k]
     forward, backward = "the solve forward in time ended at t = 1.0 with a state that is not finite", "the solve backward in time ended at t = 0.0 with a state that is not finite"
     for run in (gradient, value)
-        @test occursin("the solve forward in time stopped", eg_nan(run, QuantumToolbox.DP5(), >(0.4)))
+        @test occursin(r"the solve forward in time stopped.*A drive may have returned NaN or Inf", eg_nan(run, QuantumToolbox.DP5(), >(0.4)))
         @test occursin(forward, eg_nan(run, Euler, at(128); fixed...))     # the last step, after which no solver looks at the state
         for k in (1, 60)
             @test occursin(on === Array ? "the solve forward in time stopped" : forward, eg_nan(run, Euler, at(k); fixed...))
@@ -311,6 +311,13 @@ end
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); d = eg_drives()
     grad(loss=eg_loss, sys=sys, d=d, ψ0=ψ0, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; kw...)
     @test_throws "drives must be a Vector" grad(eg_loss, sys, d[1])
+    for name in (:noise, :shortest_features, :ports, :with_ports, :run, :maxlog, :maxiters), f in (grad, (; kw...) -> evolution_gradient(gate_loss([0 1; 1 0], [1, 2]), sys, d, EG_T; kw...))
+        @test_throws ArgumentError("evolution_gradient has no keyword $name. Its keywords are basis, on, shortest_feature, wrt, params, reltol, abstol, " *
+                                   "alg, tstops, jumps, dephasing") f(; (; name => :first_order)...)
+    end
+    for basis in (:dressed, :bare)                                          # the form of a drive that optimize_pulse takes
+        @test_throws ["ArgumentError", "optimize_pulse", "result.drives", "(p, t) ->"] grad(eg_loss, sys, [EG_KEYS[1] => (eg_f1, (x, θ) -> x)]; basis)
+    end
     @test_throws "return real numbers" grad(eg_loss, sys, [EG_KEYS[1] => (p, t) -> 0.1im])
     @test_throws "8 rows" grad(eg_loss, sys, d, qt_ket(sys, EG_LABELS; n=8))
     @test_throws "a ket or a stack of kets" grad(eg_loss, sys, d, qt_ket(sys, (1, 1))')

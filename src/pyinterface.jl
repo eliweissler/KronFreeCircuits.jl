@@ -113,7 +113,18 @@ function _extension_hint(io::IO, exc::MethodError, argtypes, kwargs)
     exc.f === TimeEvolution.to_lab && print(io, "\nto_lab takes a frame, a state and a time, as in to_lab(frame, ψ, t)")
 end
 
+# An UndefVarError on an export of TimeEvolution says how to get it, for code from before the names moved there. Only where the
+# name was asked of this package, as in KronFreeCircuits.qt_ket, or in a module that has this package without TimeEvolution.
+# Elsewhere it is another name.
+function _moved_hint(io::IO, exc::UndefVarError)
+    Base.isexported(TimeEvolution, exc.var) && isdefined(exc, :scope) && exc.scope isa Module || return
+    asked = Base.binding_module(exc.scope, exc.var) === @__MODULE__
+    asked || isdefined(exc.scope, :KronFreeCircuits) && !isdefined(exc.scope, :TimeEvolution) || return
+    print(io, "\n$(exc.var) is in the module $TimeEvolution. Add `using $TimeEvolution`")
+end
+
 function __init__()
     Base.Experimental.register_error_hint(_extension_hint, MethodError)
+    Base.Experimental.register_error_hint(_moved_hint, UndefVarError)
     TimeEvolution._REMINDED[] = false            # once per session, also when a precompile image baked the flag in
 end

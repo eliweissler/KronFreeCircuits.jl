@@ -15,6 +15,7 @@ Features whose interface may still change are on [Experimental](experimental.md)
 ## Time evolution
 
 This package's functions for time evolution come with `using KronFreeCircuits.TimeEvolution`.
+They used to come with `using KronFreeCircuits` alone, so older code needs this line too.
 
 - **No error.** In an interaction frame `e_ops` are evaluated on the rotated state, so only populations of the frame's basis states come out right.
   For other observables solve with `frame=:lab`, or convert the saved states with `to_lab` and call `expect`.

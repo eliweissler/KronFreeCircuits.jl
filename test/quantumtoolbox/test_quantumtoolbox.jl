@@ -134,6 +134,10 @@ end
         m = errmsg(() -> build(sys, d, sys.root.node.children[1]; basis))
         @test m isa String && occursin("drives must be a Vector of pairs key => f", m)
     end
+    for build in (drive_hamiltonian, drive_liouvillian), basis in (:dressed, :bare)      # the form of a drive that optimize_pulse takes
+        m = errmsg(() -> build(sys, [key => (f, (x, θ) -> x)]; basis))
+        @test m isa String && occursin("belongs to optimize_pulse", m)
+    end
 end
 
 # The old name of the bare basis is rejected by every function that takes `basis`, on every path

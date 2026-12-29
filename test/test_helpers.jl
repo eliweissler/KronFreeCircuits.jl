@@ -33,6 +33,23 @@ end
                :evolve_states, :evolution_gradient, :top_population, :skipped_pulse_check, :average_gate_fidelity, :logical_channel)
     TE = KronFreeCircuits.TimeEvolution
     @test all(n -> Base.isexported(TE, n), names14)
+    @test Set(names(TE)) == Set([names14..., :TonePulse, :WaveformPulse, :gate_loss, :optimize_pulse, :TimeEvolution])     # and no others
     @test !any(n -> isdefined(KronFreeCircuits, n), names14)
     @test Base.ispublic(KronFreeCircuits, :TimeEvolution)
+end
+
+@testset "the error for a name of TimeEvolution says how to get it" begin
+    message(scope, name=:qt_ket) = sprint(showerror, UndefVarError(name, scope)); hint = "`using KronFreeCircuits.TimeEvolution`"
+    user = Module(); Core.eval(user, :(using KronFreeCircuits))
+    @test occursin("qt_ket is in the module KronFreeCircuits.TimeEvolution. Add $hint", sprint(showerror, try Core.eval(user, :(qt_ket(1))) catch e; e end))
+    @test occursin(hint, message(KronFreeCircuits))                       # KronFreeCircuits.qt_ket
+    named = Module(); redirect_stderr(() -> Core.eval(named, :(using KronFreeCircuits: qt_ket)), devnull)      # Julia warns too
+    VERSION < v"1.12" || @test occursin(hint, message(named))
+    @test !occursin("TimeEvolution", message(user, :qt_kets))
+    @test !occursin("TimeEvolution", message(user, :_loss_value))        # in the module, but not an export
+    @test !occursin("TimeEvolution", message(:local, :Frame)) && !occursin("TimeEvolution", message(:static_parameter, :Frame))
+    @test !occursin("TimeEvolution", message(Module(), :Frame))          # a module that does not use the package
+    @test !occursin("TimeEvolution", sprint(showerror, UndefVarError(:Frame)))
+    # the module is there already, so the name is not defined for another reason, such as a second package with the same name
+    Core.eval(user, :(using KronFreeCircuits.TimeEvolution)); @test !occursin(hint, message(user))
 end
