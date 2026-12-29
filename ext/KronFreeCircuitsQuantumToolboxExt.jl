@@ -53,13 +53,13 @@ function _moves(on, x)
     y = try adapt(on, x) catch; return false end
     return !(y isa Array) && eltype(y) === eltype(x) && size(y) == size(x)
 end
+_check_basis(basis) = basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
 
 # The validated retained count `n` of a request as an `Int` (all kept when `nothing`), after checking `basis` and `on`.
 # `n` belongs to the dressed basis. The bare basis keeps every product state and refuses any `n`. `device` tells that the
 # request also works off the host in the dressed basis.
 function _check_request(sys::System, node::Node, basis::Symbol, n, on; device::Bool=false)
-    basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
-    _check_on(on)
+    _check_basis(basis); _check_on(on)
     basis === :bare && n !== nothing &&
         throw(ArgumentError("n = $n applies to the dressed basis, the bare basis keeps every product state of the node"))
     nk = length(energies(sys, node))
@@ -943,7 +943,7 @@ function drive_liouvillian(sys::System, drives::AbstractVector, node::Node=sys.r
                            c_ops=nothing, jumps=nothing, dephasing=nothing, n=nothing, frame::Symbol=:interaction,
                            on=Array, kernels=:reference)
     _check_node(sys, node)
-    basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
+    _check_basis(basis)
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
     kernels === :reference || kernels === :fast ||
         throw(ArgumentError("kernels must be :reference or :fast, got $(repr(kernels))"))

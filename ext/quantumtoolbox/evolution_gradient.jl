@@ -98,8 +98,6 @@ const EVOLUTION_KEYWORDS = Base.kwarg_decl(only(methods(TimeEvolution._loss_grad
 TimeEvolution._evolution_keywords() = EVOLUTION_KEYWORDS
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
-_check_basis(basis) = basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
-
 # A gate loss sees the block of the final states on the dressed states of its labels, and the evolution starts from the same
 # states. These are the columns of W, in either basis.
 function TimeEvolution._loss_gradient(run, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed, kwargs...)
@@ -111,18 +109,16 @@ function TimeEvolution._loss_gradient(run, loss::TimeEvolution.GateLoss, sys, dr
     return TimeEvolution._loss_gradient(run, on_states, sys, drives, ψ0, T, node; basis, kwargs...)
 end
 function _gate_start(loss, sys, node, basis)
-    _check_node(sys, node)
-    _check_basis(basis)
+    _check_node(sys, node); _check_basis(basis)                            # first, or the labels would get the blame
     N = _basis_dim(sys, node, basis, length(energies(sys, node)))
     W = _logical_states(sys, node, Frame(nothing, false, basis), loss.labels, N)
     return W, Qobj(W; type=Operator(), dims=((N,), (size(W, 2),)))
 end
-function _gate_labels(loss, sys, node)
+function TimeEvolution._numbered(loss::TimeEvolution.GateLoss, sys::System, node::Node)
     _check_node(sys, node)
-    return _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
+    labels = _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
+    return TimeEvolution.GateLoss(loss.target, labels, loss.correction)
 end
-TimeEvolution._numbered(loss::TimeEvolution.GateLoss, sys::System, node::Node) =
-    TimeEvolution.GateLoss(loss.target, _gate_labels(loss, sys, node), loss.correction)
 
 # The `value` of evolution_gradient from the solve forward in time alone, for the same loss
 function TimeEvolution._loss_value(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node=sys.root.node;
@@ -187,7 +183,7 @@ end
 # this last look too, since the solver does not look after the last step.
 _solver_options(u) = u isa Array ? (;) : (; unstable_check=Returns(false), internalnorm=_norm)
 # The norm of the solver on a CuArray counts the entries on the card, which is one more wait in each step. This is the same number.
-_norm(u::AbstractArray{<:Union{AbstractFloat,Complex}}, t) = sqrt(sum(abs2, u) / length(u))
+_norm(u::AbstractArray{<:Union{AbstractFloat,Complex{<:AbstractFloat}}}, t) = sqrt(sum(abs2, u) / length(u))
 _norm(args...) = SOLVER_NORM(args...)                                      # among others for one number, and for dual numbers
 @noinline _stopped(direction, t, retcode) = error("the solve $direction in time stopped at t = $t with $retcode" *
     (retcode == SciMLBase.ReturnCode.Unstable ? ". A drive may have returned NaN or Inf" : ""))

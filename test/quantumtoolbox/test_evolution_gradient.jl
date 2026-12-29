@@ -231,6 +231,7 @@ using ForwardDiff: ForwardDiff
     for u in (-2.0, 3.0 + 4.0im, first(d), d)
         @test EG_X._norm(u, 0.0) === default(u, 0.0)
     end
+    @test which(EG_X._norm, (Vector{Complex{eltype(d)}}, Float64)) == which(EG_X._norm, (typeof(d), Float64)) != which(EG_X._norm, (Vector{ComplexF64}, Float64))
     @test EG_X._solver_options(ones(ComplexF64, 2)) == (;)
 end
 struct EGNoOrder <: EG_X.SciMLBase.AbstractODEAlgorithm end
