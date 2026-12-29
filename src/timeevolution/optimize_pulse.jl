@@ -88,7 +88,7 @@ thrown.
 Some things to look at before you trust a pulse
 - Repeat the last evolution with more kept states, or with `basis=:bare`. A strong pulse can use more of them than the
   start did. A warning comes when the final pulse reaches the highest quarter of the kept states. During the run the same
-  warning can come from a pulse that was only tried.
+  warning can come up to three times from pulses that were only tried.
 - The noise of `jumps` and `dephasing` counts to first order. Check the result with `drive_liouvillian` and
   [`logical_channel`](@ref).
 - The limit of the amplitude is kept on a grid with at least 200 points and 16 per period of the highest tone. The width
@@ -101,11 +101,13 @@ Defined by an extension, so $_OPTIMIZE_HINT.
 """
 function optimize_pulse end
 
-# The `value` of `evolution_gradient` from the solve forward in time alone. The method is in the QuantumToolbox extension.
+# The `value` of `evolution_gradient` from the solve forward in time alone, with the name of a run as the keyword `run`. The method is
+# in the QuantumToolbox extension.
 function _loss_value end
 
-# `evolution_gradient` with one more argument in front. Where it is false, `ports` is `nothing`, which saves 7 to 25 % of the time.
-# It is no keyword, since a user could then get `ports = nothing`. The methods are in the same extension.
+# `evolution_gradient` with one more argument in front, `nothing` or the name of a run of `optimize_pulse`. In a run `ports` is
+# `nothing`, which saves 7 to 25 % of the time, and each warning comes a few times for all of its pulses together. The methods are in
+# the same extension.
 function _loss_gradient end
 
 # A gate loss with the numbers of the kept states as its labels, so that a run looks these up once, in the same extension.

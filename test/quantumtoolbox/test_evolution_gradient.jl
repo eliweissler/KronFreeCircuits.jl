@@ -114,9 +114,9 @@ eg_pop(ψ) = (sum(eg_weights(ψ) .* abs2.(ψ)), 2 .* eg_weights(ψ) .* ψ)
     end
 end
 
-# What optimize_pulse asks for. The switch is no keyword, so a user cannot turn off what `ports` holds
+# What optimize_pulse asks for
 @testset "the gradient without the derivatives along the ports" begin
-    without(loss, sys, d, start...; kw...) = KronFreeCircuits.TimeEvolution._loss_gradient(false, loss, sys, d, start..., EG_T, sys.root.node; kw...)
+    without(loss, sys, d, start...; kw...) = KronFreeCircuits.TimeEvolution._loss_gradient(:run, loss, sys, d, start..., EG_T, sys.root.node; kw...)
     transmons = eg_solve(eg_root()); fluxonium = materialize(eg_grid(EG_CHARGE), EG_FLUXONIUM, EG_FLUX_θ); charge = [EG_CHARGE => (_, t) -> 0.12eg_env(t) * cos(2π * 1.7t)]
     for (sys, d, forms) in ((transmons, eg_drives(), ((eg_loss, qt_ket(transmons, EG_LABELS)), (gate_loss([0 1; 1 0], [(1, 1), (2, 1)]),))), (fluxonium, charge, ((eg_pop, EG_TWO),))),
             (loss, start...) in forms, noisy in (false, true)

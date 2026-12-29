@@ -4,7 +4,7 @@
 # f_k(t) is 2π Im ⟨y(t)|O_k|x(t)⟩, taken here from the states themselves. The forward states are not stored. The solve
 # backward carries x next to y, as one stack [x y] of 2m kets under the same H.
 
-function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs...)
+function _bare_gradient(run, loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs...)
     (; problem, H, fs, ω, children) = _bare_problem(sys, drives, ψ0, T, node; on, reltol, kwargs...)
     uT, reached = _bare_forward(problem, alg, children)
     ψT = TimeEvolution._rotate_back(ω, Array(uT), T, false)
@@ -46,17 +46,17 @@ function _bare_gradient(loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
     _check_finite(backward.u, "backward", backward.t)
 
-    _warn_children(reached, children)
+    _warn_children(run, reached, children)
     times, weights, slopes = _in_order(block, along)
     return (; value, noise=0.0, parameters=(;), T=dT, energies=nothing, ports=nothing, times, weights,
             drives=scale .* weights .* slopes, jumps=nothing, dephasing=nothing, top_population=maximum(reached))
 end
 
 # The value alone, from the solve forward in time
-function _bare_value(value, sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+function _bare_value(value, sys, drives, ψ0, T, node; alg, run, kwargs...)
     (; problem, ω, children) = _bare_problem(sys, drives, ψ0, T, node; kwargs...)
     uT, reached = _bare_forward(problem, alg, children)
-    _warn_children(reached, children; maxlog)
+    _warn_children(run, reached, children)
     return Float64(value(TimeEvolution._rotate_back(ω, Array(uT), T, false)))
 end
 
@@ -136,10 +136,11 @@ end
 _by_child(v, c) = reshape(permutedims(reshape(v, c.left, c.n, :), (2, 1, 3)), c.n, :)
 _on_child(P, v, c) = reshape(permutedims(reshape(P * _by_child(v, c), c.n, c.left, :), (2, 1, 3)), size(v))
 
-function _warn_children(reached, children; maxlog=10)
+function _warn_children(run, reached, children)
     for (p, c) in zip(reached, children)
         p > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(p; sigdigits=2)) in the highest " *
-            "quarter of the $(c.n) states of the child on modes $(c.modes), which may be too few. $(c.cure) and compare" maxlog
+            "quarter of the $(c.n) states of the child on modes $(c.modes), which may be too few. $(c.cure) and " *
+            "compare" maxlog=_warnings(run) _id=(c.modes, run)
     end
     return nothing
 end

@@ -42,7 +42,7 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
     moving, parts = _moving(drives, max_amplitude, free, bounds, boxed)
     T = first(moving).start.T
     problem = PulseProblem(loss, sys, ψ0, T, node, first.(drives), parts, moving, mapped, logarithm,
-                           (; kwargs..., reltol, abstol, alg))
+                           (; kwargs..., reltol, abstol, alg), gensym(:run))
     run = Run(problem)
     u = zeros(sum(m -> length(m.parameters), moving))
     first_point = _visit!(run, u, gradient)                                # an error here is thrown
@@ -59,7 +59,7 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :
                                           solver === nothing ? _default_solver() : solver; maxiters, maxtime,
                                           options..., (callback === nothing ? (;) : (; callback=told))...)
         final = _drives_at(problem, run.best.pulses)
-        check = _loss_value(loss, sys, final, ψ0..., T, node; problem.kwargs..., reltol=reltol / 100, abstol=abstol / 100, maxlog=nothing)
+        check = _loss_value(loss, sys, final, ψ0..., T, node; problem.kwargs..., reltol=reltol / 100, abstol=abstol / 100)
     catch e
         solution === nothing && run.visits == 1 && rethrow()               # the solver itself failed, and nothing is lost
         @warn "optimize_pulse: stopped by an error. The result is the best pulse up to there, without the check at a " *
@@ -208,6 +208,7 @@ struct PulseProblem{L,S<:Tuple,K<:NamedTuple}
     mapped::Bool                           # whether the smooth map keeps the limits
     logarithm::Bool
     kwargs::K                              # of evolution_gradient
+    run::Symbol                            # a name for the count of the warnings
 end
 
 # A drive with a map, which goes to QuantumToolbox as it is and so must be a Function. evolution_gradient asks each drive for its
@@ -241,7 +242,8 @@ function _evaluate(problem, u, with_gradient)
     end
     pulses = [isempty(x) ? m.start : _with_parameters(m.start, m.free, first.(x)) for (m, x) in zip(moving, moved)]
     args = (problem.loss, problem.sys, _drives_at(problem, pulses), problem.ψ0..., problem.T, problem.node)
-    r = with_gradient ? _loss_gradient(false, args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
+    r = with_gradient ? _loss_gradient(problem.run, args...; problem.kwargs...) :
+        (; value=_loss_value(args...; problem.kwargs..., problem.run))
     problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
         "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
     # nothing in the run can lower a pulse that is held, so it gets no penalty

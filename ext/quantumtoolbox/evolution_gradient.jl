@@ -18,20 +18,21 @@
 # The bare basis has no matrix G and stores no states, see bare_gradient.jl.
 
 evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
-    TimeEvolution._loss_gradient(true, loss, sys, drives, ψ0, T, node; kwargs...)
+    TimeEvolution._loss_gradient(nothing, loss, sys, drives, ψ0, T, node; kwargs...)
 evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...) =
-    TimeEvolution._loss_gradient(true, loss, sys, drives, T, node; kwargs...)
+    TimeEvolution._loss_gradient(nothing, loss, sys, drives, T, node; kwargs...)
 
-function TimeEvolution._loss_gradient(with_ports, loss, sys, drives, ψ0, T, node; basis::Symbol=:dressed, on=Array,
-                                      shortest_feature=nothing, wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6,
-                                      abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basis::Symbol=:dressed, on=Array, shortest_feature=nothing,
+                                      wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6, abstol=reltol / 10,
+                                      alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
     loss isa TimeEvolution.GateLoss && _no_start()
     drives isa AbstractVector || _drives_form(drives)
     _check_node(sys, node)
     _check_basis(basis); _check_on(on)
     _check_drives(drives)
-    basis === :bare && return _bare_gradient(loss, sys, drives, ψ0, T, node; on, shortest_feature, wrt, params, reltol, abstol,
+    basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; on, shortest_feature, wrt, params, reltol, abstol,
                                              alg, tstops, jumps, dephasing)
+    with_ports = run === nothing
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
     with_ports || isempty(dcircuit) || throw(ArgumentError(
         "the derivatives along wrt need those along the ports. Leave out wrt or call evolution_gradient"))
@@ -80,7 +81,7 @@ function TimeEvolution._loss_gradient(with_ports, loss, sys, drives, ψ0, T, nod
 
     dR, dg, added = noise === nothing ? (nothing, nothing, 0.0) : _rate_derivatives(noise)
     dR, dg = adapt(Array, (dR, dg)); top_population = maximum(reached)
-    _warn_unreliable(top_population, added, n)
+    _warn_unreliable(run, top_population, added, n)
 
     dE, dP = adapt(Array, integral.energies), with_ports ? [adapt(Array, dP) for dP in integral.port_sums] : nothing
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
@@ -95,13 +96,13 @@ _check_basis(basis) = basis in (:dressed, :bare) || throw(ArgumentError("basis m
 
 # A gate loss sees the block of the final states on the dressed states of its labels, and the evolution starts from the same
 # states. These are the columns of W, in either basis.
-function TimeEvolution._loss_gradient(with_ports, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed, kwargs...)
+function TimeEvolution._loss_gradient(run, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed, kwargs...)
     W, ψ0 = _gate_start(loss, sys, node, basis)
     function on_states(ψ)
         J, B = TimeEvolution._gate_cotangent(loss, W' * ψ)
         return J, W * B
     end
-    return TimeEvolution._loss_gradient(with_ports, on_states, sys, drives, ψ0, T, node; basis, kwargs...)
+    return TimeEvolution._loss_gradient(run, on_states, sys, drives, ψ0, T, node; basis, kwargs...)
 end
 function _gate_start(loss, sys, node, basis)
     _check_node(sys, node)
@@ -117,23 +118,23 @@ end
 TimeEvolution._numbered(loss::TimeEvolution.GateLoss, sys::System, node::Node) =
     TimeEvolution.GateLoss(loss.target, _gate_labels(loss, sys, node), loss.correction)
 
-# The `value` of evolution_gradient from the solve forward in time alone, for the same loss. `maxlog=nothing` always warns.
+# The `value` of evolution_gradient from the solve forward in time alone, for the same loss
 function TimeEvolution._loss_value(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node=sys.root.node;
-                                   alg=QuantumToolbox.DP5(), maxlog=10, kwargs...)
+                                   alg=QuantumToolbox.DP5(), run=nothing, kwargs...)
     loss isa TimeEvolution.GateLoss && _no_start()
-    return _forward_value(ψ -> first(_checked_loss(loss(copy(ψ)), ψ)), sys, drives, ψ0, T, node; alg, maxlog, kwargs...)
+    return _forward_value(ψ -> first(_checked_loss(loss(copy(ψ)), ψ)), sys, drives, ψ0, T, node; alg, run, kwargs...)
 end
 function TimeEvolution._loss_value(loss::TimeEvolution.GateLoss, sys::System, drives::AbstractVector, T::Real,
                                    node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, alg=QuantumToolbox.DP5(),
-                                   maxlog=10, kwargs...)
+                                   run=nothing, kwargs...)
     W, ψ0 = _gate_start(loss, sys, node, basis)
-    return _forward_value(ψ -> TimeEvolution._value(loss, W' * ψ), sys, drives, ψ0, T, node; basis, on, alg, maxlog, kwargs...)
+    return _forward_value(ψ -> TimeEvolution._value(loss, W' * ψ), sys, drives, ψ0, T, node; basis, on, alg, run, kwargs...)
 end
-function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, alg, maxlog, kwargs...)
+function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, alg, run, kwargs...)
     _check_node(sys, node)
     _check_basis(basis); _check_on(on)
     _check_drives(drives)
-    basis === :bare && return _bare_value(value, sys, drives, ψ0, T, node; on, alg, maxlog, kwargs...)
+    basis === :bare && return _bare_value(value, sys, drives, ψ0, T, node; on, alg, run, kwargs...)
     (; E, noise, problem, frame) = _forward_problem(sys, drives, ψ0, T, node; on, kwargs...)
     forward = _solve_forward(problem, alg; dense=noise !== nothing)
     added = 0.0
@@ -148,7 +149,7 @@ function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Arr
     end
     top = adapt(on, collect(_top_states(E)))
     reached = mapreduce(ψ -> _top_populations(ψ, top), (a, b) -> a .= max.(a, b), forward.u)
-    _warn_unreliable(maximum(reached), added, length(E); maxlog)
+    _warn_unreliable(run, maximum(reached), added, length(E))
     return Float64(value(to_lab(frame, adapt(Array, forward.u[end]), T; density=false)) + added)
 end
 
@@ -185,11 +186,16 @@ _norm(args...) = SOLVER_NORM(args...)                                      # amo
 _check_finite(u, direction, t) = all(isfinite, u) || error(
     "the solve $direction in time ended at t = $t with a state that is not finite. A drive may have returned NaN or Inf")
 
-function _warn_unreliable(reached, added, n; maxlog=10)
+# Every call warns, but the trial pulses of one `run` of optimize_pulse share a few warnings. A logger is silent about an id once its
+# number is used up, whatever a later call asks for, so each run has ids of its own.
+_warnings(run) = run === nothing ? nothing : 3
+function _warn_unreliable(run, reached, added, n)
+    maxlog = _warnings(run)
     reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
-        "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept states" maxlog
+        "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept " *
+        "states" maxlog _id=(:kept_states, run)
     added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *
-        "order in them. Use drive_liouvillian" maxlog
+        "order in them. Use drive_liouvillian" maxlog _id=(:rates, run)
     return nothing
 end
 

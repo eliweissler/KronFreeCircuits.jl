@@ -107,7 +107,7 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     @test isempty(moving[2].parameters) && moving[1].drives == [1, 3]
     moving, parts = OP_X._moving(drives, [0.05, 0.04], (:sigma, :cosine, :frequencies, :sine), (sigma=(1.0, 2.0), frequencies=(-0.1, 0.3)), false)
     problem = OP_X.PulseProblem(eg_loss, OP_SYS, (qt_ket(OP_SYS, EG_LABELS),), 4.0, OP_SYS.root.node, first.(drives), parts, moving, true,
-                                logarithm, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()))
+                                logarithm, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()), :run)
     n = sum(m -> length(m.parameters), moving); u = [0.2sin(3i) for i in 1:n]
     r = OP_X._evaluate(problem, u, true)
     @test length(moving) == 2 && n == 4 + length(wave.coefficients)
@@ -124,7 +124,7 @@ function op_still_gradient(drive, basis; reltol=1e-8, abstol=reltol / 10, alg=Qu
     sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
     moving, parts = OP_X._moving([EG_COS[1] => drive], 8.0, (:cosine, :sine), (;), false)
     problem = OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false,
-                                (; basis, reltol, abstol, alg, kw...))
+                                (; basis, reltol, abstol, alg, kw...), :run)
     return OP_X._evaluate(problem, zeros(length(moving[1].parameters)), true).gradient
 end
 # a waveform is a cubic spline, so its error is the largest here, about 1e-5
@@ -155,8 +155,8 @@ struct OPCounted
     gradients::Base.RefValue{Int}
 end
 (l::OPCounted)(ψ) = (push!(l.seen, copy(ψ)); eg_loss(ψ))
-KronFreeCircuits.TimeEvolution._loss_gradient(with_ports, l::OPCounted, sys, drives, ψ0, T, node; kw...) =
-    (l.gradients[] += !with_ports; KronFreeCircuits.TimeEvolution._loss_gradient(with_ports, ψ -> l(ψ), sys, drives, ψ0, T, node; kw...))
+KronFreeCircuits.TimeEvolution._loss_gradient(run, l::OPCounted, sys, drives, ψ0, T, node; kw...) =
+    (l.gradients[] += run !== nothing; KronFreeCircuits.TimeEvolution._loss_gradient(run, ψ -> l(ψ), sys, drives, ψ0, T, node; kw...))
 @testset "optimize_pulse simulates no more than its solver needs ($name)" for (name, solver, basis) in (
         ("a line search on values", nothing, :dressed), ("the same in the bare basis", nothing, :bare),
         ("a line search on gradients", LBFGS(), :dressed), ("no gradients", SimulatedAnnealing(), :dressed))   # this one goes back to a point that it left
@@ -176,7 +176,7 @@ end
 # The value alone, taken from evolution_gradient
 struct OPSlow end
 (::OPSlow)(ψ) = eg_loss(ψ)
-KronFreeCircuits.TimeEvolution._loss_value(l::OPSlow, sys::KronFreeCircuits.System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node; maxlog=10, kw...) =
+KronFreeCircuits.TimeEvolution._loss_value(l::OPSlow, sys::KronFreeCircuits.System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node; run=nothing, kw...) =
     evolution_gradient(l, sys, drives, ψ0, T, node; kw...).value
 @testset "values alone lead a run the same way as those of evolution_gradient ($basis)" for basis in (:dressed, :bare)
     a, b = (optimize_pulse(l, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [(1, 1), (2, 1)]; basis); max_amplitude=0.4, maxiters=6, basis) for l in (eg_loss, OPSlow()))
@@ -189,7 +189,7 @@ op_drifting(drift) = (n = Ref(0); ψ -> ((J, y) = eg_loss(ψ); (J * (1 + drift *
 @testset "a point keeps its first value, and a loss with two values for one pulse is refused" begin
     moving, parts = OP_X._moving([EG_KEYS[1] => OP_START], 0.4, (:cosine,), (;), false)
     run(drift) = OP_X.Run(OP_X.PulseProblem(op_drifting(drift), OP_SYS, (qt_ket(OP_SYS, [(1, 1), (2, 1)]),), 4.0, OP_SYS.root.node, [EG_KEYS[1]], parts, moving,
-                                            true, true, (; reltol=1e-7)))
+                                            true, true, (; reltol=1e-7), :run))
     r = run(5e-4); u = [0.1]; alone, both = OP_X._visit!(r, u, false), OP_X._visit!(r, u, true)
     @test !haskey(alone, :gradient) && isfinite(only(both.gradient))
     @test both.value === alone.value === r.best.value === only(r.history) && both.objective === alone.objective
@@ -267,10 +267,21 @@ end
         optimize_pulse(gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), equal, [EG_KEYS[1] => OP_START]; max_amplitude=0.4, maxiters=2)
     end
     @test count(l -> occursin("has overlap only", l.message), logger.logs) == 1
-    # the warning about the kept states comes for every final pulse, not only ten times in a session
-    strong = [EG_KEYS[1] => (p, t) -> 3sinpi(t / 4)^2 * cos(2π * 15.7t)]; logger = Test.TestLogger()
-    Base.CoreLogging.with_logger(() -> foreach(_ -> KronFreeCircuits.TimeEvolution._loss_value(eg_loss, OP_SYS, strong, ψ0, 4.0; maxlog=nothing), 1:11), logger)
-    @test count(l -> occursin("highest quarter", l.message), logger.logs) == 11
+end
+
+# The logger of a session counts the warnings of each id and is silent once their number is used up. A fixed drive reaches the highest
+# states here in every simulation.
+@testset "a run leaves the warnings of later calls alone ($basis)" for basis in (:dressed, :bare)
+    drives = [EG_KEYS[1] => OP_START, EG_KEYS[1] => (p, t) -> 3sinpi(t / 4)^2 * cos(2π * 15.7t)]; ψ0 = qt_ket(OP_SYS, [(1, 1), (2, 1)]; basis)
+    kw = basis === :bare ? (; basis) : (; jumps=[i < j ? 0.1 : 0.0 for i in 1:30, j in 1:30])
+    texts = basis === :bare ? ("states of the child on modes phi_1",) : ("highest quarter of the 30 kept states", "too much for the first order")
+    io = IOBuffer(); logger = Test.Logging.ConsoleLogger(io, Test.Logging.Warn)
+    counts(f) = (Test.Logging.with_logger(f, logger); said = String(take!(io)); [count(text, said) for text in texts])
+    direct(n) = counts(() -> foreach(_ -> evolution_gradient(eg_loss, OP_SYS, drives, ψ0, 4.0; kw...), 1:n))
+    run() = counts(() -> optimize_pulse(eg_loss, OP_SYS, drives, ψ0; max_amplitude=0.4, maxiters=4, kw...))
+    @test all(==(12), direct(12))
+    @test all(==(4), run()) && all(==(4), run())                         # three times for the trial pulses and once for the final one
+    @test all(==(2), direct(2))
 end
 
 @testset "optimize_pulse refuses requests that would go wrong" begin
