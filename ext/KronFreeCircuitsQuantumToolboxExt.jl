@@ -358,12 +358,26 @@ function QuantumToolbox.expect(O::_BareObservable, ρ::QuantumObject{Operator})
     return ComplexF64(sum(diag(_observe(O, ρ.data))))
 end
 
-# The coefficients f_k(p, t) into `c`, by recursion over the tuple so that every call is concretely typed.
+# The function of a drive without its type. The operators hold their drives like this, so a solver is compiled once and not again
+# for each new function. What depends on the kind of a drive, as its highest tone does, takes the function itself.
+struct AnyDrive <: Function
+    f::Any
+    AnyDrive(f) = new(f isa AnyDrive ? f.f : f)
+end
+(d::AnyDrive)(p, t) = d.f(p, t)
+# its values at some times, with one look at the type of the function
+_values(f, p, ts) = [f(p, t) for t in ts]
+_values(d::AnyDrive, p, ts) = _values(d.f, p, ts)
+
+# The coefficients f_k(p, t) into `c`, by recursion over the tuple. The type of an `AnyDrive` is looked up once for each value, and
+# the value is stored where its type is known, so that only p and t go on the heap.
 _coefficients!(c, ::Tuple{}, p, t, k=1) = c
 function _coefficients!(c, fs::Tuple, p, t, k=1)
-    c[k] = first(fs)(p, t)
+    _coefficient!(c, k, first(fs), (p, t))
     return _coefficients!(c, Base.tail(fs), p, t, k + 1)
 end
+_coefficient!(c, k, f, (p, t)) = (c[k] = f(p, t); nothing)
+_coefficient!(c, k, d::AnyDrive, at) = _coefficient!(c, k, d.f, at)
 
 _bare_qobjevo(F, N) = QobjEvo(F; type=Operator(), dims=N)
 
@@ -511,7 +525,7 @@ _real_port(x) = ". Its port is real in the dressed basis and the lab frame keeps
 _real_liouvillian(x) = " of type $(typeof(x)). The coefficients of drive_liouvillian must be real. A complex value is " *
                        "taken only when its imaginary part is exactly zero"
 # the coefficients of a master equation
-_real_drives(drives) = Tuple(RealCoefficient(f, k, string(key), _real_liouvillian) for (k, (key, f)) in enumerate(drives))
+_real_drives(drives) = Tuple(AnyDrive(RealCoefficient(f, k, string(key), _real_liouvillian)) for (k, (key, f)) in enumerate(drives))
 
 function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.root.node; basis::Symbol=:dressed,
                            frame::Symbol=:lab, n=nothing, on=Array, batch::Bool=false)
@@ -531,12 +545,12 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     if lab
         H0 = qt_hamiltonian(sys, node; n)
         isempty(drives) && return QobjEvo(H0), Frame(nothing, false, :dressed)
-        terms = [(Qobj(P; type=Operator(), dims=n), eltype(P) <: Real ? RealCoefficient(f, i, string(k), _real_port) : f)
+        terms = [(Qobj(P; type=Operator(), dims=n), AnyDrive(eltype(P) <: Real ? RealCoefficient(f, i, string(k), _real_port) : f))
                  for (i, ((k, f), P)) in enumerate(zip(drives, ports))]
         return QobjEvo((H0, terms...)), Frame(nothing, false, :dressed)
     end
     Ω = 2π .* (energies(sys, node)[1:n] .- _ground_energy(sys, node))
-    L = _dressed_driven(DressedInteraction(adapt(on, Ω), Tuple(adapt(on, P) for P in ports), Tuple(f for (_, f) in drives)))
+    L = _dressed_driven(DressedInteraction(adapt(on, Ω), Tuple(adapt(on, P) for P in ports), Tuple(AnyDrive(f) for (_, f) in drives)))
     return QobjEvo(L; type=Operator(), dims=n), Frame(Ω, false, :dressed)
 end
 
@@ -546,8 +560,8 @@ include("quantumtoolbox/bare_frame.jl")
 #      H_I(t) = e^{iΩt} [2π(H0 − E₀) − diag Ω + Σ_k f_k(t) 2π O_k] e^{−iΩt}.
 # Dressed: Ω is the diagonal of 2π(H0 − E₀). Bare: Ω is the frame of the individual subsystems (bare_frame.jl).
 # Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: an `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
-# are tuples (operators of different element types, one closure type per coefficient), applied by recursion so the loop
-# is unrolled and every call is concretely typed.
+# are tuples (operators of different element types), applied by recursion so the loop is unrolled and every product is
+# concretely typed.
 # The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
 # applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
@@ -575,7 +589,7 @@ end
 function _adjoint(A::InteractionApply, L)
     ops = map(O -> ishermitian(O.H) ? O : KronFreeApply(O.H', O.scale, O.shift), A.ops)
     X0 = similar(A.X, size(A.X, 1), 0)
-    B = InteractionApply(A.Ω, A.interaction, similar(A.ph), A.H0, ops, map(ConjugateCoefficient, A.fs), X0, similar(X0),
+    B = InteractionApply(A.Ω, A.interaction, similar(A.ph), A.H0, ops, map(_conjugate, A.fs), X0, similar(X0),
                          conj.(A.c), A.t)
     return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant, L.busy)
 end
@@ -740,6 +754,8 @@ struct ConjugateCoefficient{F}
     f::F
 end
 (g::ConjugateCoefficient)(p, t) = conj(g.f(p, t))
+_conjugate(f) = ConjugateCoefficient(f)
+_conjugate(d::AnyDrive) = AnyDrive(ConjugateCoefficient(d.f))
 
 # The coefficients (mapped by `fc`) and the phases of `L` are read under its flag, as an update writes them.
 function _mirrored(L::_DressedDriven, ops::Tuple, fs::Tuple, fc)
@@ -754,7 +770,7 @@ function _mirrored(L::_DressedDriven, ops::Tuple, fs::Tuple, fc)
     return _dressed_driven(M)
 end
 Base.transpose(L::_DressedDriven) = _mirrored(L, map(permutedims, L.op.ops), L.op.fs, identity)
-Base.conj(L::_DressedDriven) = _mirrored(L, map(conj, L.op.ops), map(ConjugateCoefficient, L.op.fs), conj)
+Base.conj(L::_DressedDriven) = _mirrored(L, map(conj, L.op.ops), map(_conjugate, L.op.fs), conj)
 _adjoint(::DressedInteraction, L) = conj(transpose(L))
 
 # No operator has an inverse. Without these methods SciMLOperators' fallbacks call each other until the stack overflows.
@@ -772,7 +788,7 @@ function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
     Ωd = Ω === nothing ? similar(H.diag, Float64, 0) : adapt(on, Ω)
     X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply in a frame
     A = InteractionApply(Ωd, Ω !== nothing, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, _ground_energy(sys, node)),
-                         ops, Tuple(f for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
+                         ops, Tuple(AnyDrive(f) for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
     return KronFreeSciMLOperator(A, N, batch; hermitian=isempty(drives), constant=false)
 end
 

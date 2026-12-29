@@ -37,13 +37,18 @@ end
 
 @noinline _skipped_pulse(k, f, from, to, U) =
     error("the solver may have stepped over a pulse. Between t = $from and t = $to it can have missed up to " *
-          "$(round(U; sigdigits=2)) rad of drive $k$(f isa RealCoefficient ? ", $(f.name)" : ""). Give shortest_feature, the " *
+          "$(round(U; sigdigits=2)) rad of drive $k$(_drive_name(f)). Give shortest_feature, the " *
           "length in ns of the shortest pulse or gap in the drives, or a smaller one, or put tstops at both edges of the pulse")
+
+_drive_name(f) = f isa AnyDrive ? _drive_name(f.f) : f isa RealCoefficient ? ", $(f.name)" : ""
 
 # ∫ |f − Πf| dt from a to b, with four Gauss points in each panel and the points at most `spacing` apart on average
 function _unseen(f, p, a, b, order, spacing)
     points = collect(_gauss_points(a, b, max(cld(order + 1, 2), ceil(Int, (b - a) / 4spacing)), FOUR_POINTS))
-    rest = values = [f(p, t) for (t, _) in points]
+    return _misfit(_values(f, p, first.(points)), points, a, b, order)     # with the type of the values, which is not known here
+end
+function _misfit(values, points, a, b, order)
+    rest = values
     for k in 0:order-1
         L = [_legendre(k, (2t - a - b) / (b - a)) for (t, _) in points]
         rest = rest .- (2k + 1) / (b - a) * sum(w * l * v for ((_, w), l, v) in zip(points, L, values)) .* L

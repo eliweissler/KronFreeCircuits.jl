@@ -786,18 +786,19 @@ end
 end
 
 # The bytes of a call with a ride. The host forms α G + τ I in a buffer of the step, in place, and sums the riders'
-# share without a temporary, so a call with a fold, a fold after the adjoint pass, a join or three riders allocates no
-# more than a call of the same node without a ride, in both frames. The smallest of nine calls, as `@min_allocated`.
+# share without a temporary, so a product with a fold, a fold after the adjoint pass, a join or three riders allocates no
+# more than one of the same node without a ride, in both frames. The update before it allocates for the calls of the drives
+# alone. The smallest of nine calls, as `@min_allocated`.
 @testset "bare kernels=:fast, riding drives, a call with a ride allocates no more than one without" begin
     sys, ch, _ = mt_gnode([3, 4]; terms=Any[(0.07, [(1, :x), (2, :x)]), (0.02, [(2, :y)])])
     bytes(hd, frame) = (L = mt_build(sys, ch, hd, Array; frame); D = L.data; v = vec(mt_herm(12)); w = similar(v); D(w, v, v, nothing, 0.7);
-                        (minimum((@allocated D(w, v, v, nothing, 0.7)) for _ in 1:9), minimum((@allocated mul!(w, D, v)) for _ in 1:9), length(mt_rides(mt_fast(L)))))
+                        (minimum((@allocated QuantumToolbox.SciMLOperators.update_coefficients!(D, v, nothing, 0.7)) for _ in 1:9), minimum((@allocated mul!(w, D, v)) for _ in 1:9), length(mt_rides(mt_fast(L)))))
     for frame in (:lab, :interaction)
         base = bytes(Any[(1, :y) => MT_F0], frame)
-        @test base[3] == 0 && base[1] <= 1024
+        @test base[3] == 0 && base[1] <= 32 && base[2] <= 1024
         for (hd, nr) in ((Any[(1, :x) => MT_F0], 1), (Any[(2, :x) => MT_F0], 1), (Any[(2, :y) => MT_F0], 1), (Any[(2, :x) => MT_F0, (2, :x) => MT_F2, (2, :y) => MT_F3], 2))
             b = bytes(hd, frame)
-            @test b[3] == nr && b[1] <= base[1] && b[2] <= base[2]
+            @test b[3] == nr && b[1] <= 32length(hd) && b[2] <= base[2]
         end
     end
 end

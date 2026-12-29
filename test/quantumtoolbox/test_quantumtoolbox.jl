@@ -384,7 +384,7 @@ end
     Ω = [0.37i^2 for i in 1:n]
     H(ops, fs, t) = phase(Ω, t, sum(f(P0, t) * P for (P, f) in zip(ops, fs); init=zeros(ComplexF64, n, n)))
     @testset "$name" for (name, (ops, fs, summed)) in mixes
-        L = _QTX._dressed_driven(_QTX.DressedInteraction(Ω, ops, fs))
+        L = _QTX._dressed_driven(_QTX.DressedInteraction(Ω, ops, map(_QTX.AnyDrive, fs)))
         for m in (1, 2, 40, 5, 40), s in (t, 2t)                            # the width and the time change and change back
             QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, P0, s)
             M = H(ops, fs, s)
@@ -395,7 +395,8 @@ end
                 @test mul!(copy(w0), F, v, 2.0, -0.5) ≈ 2 * G * v - 0.5 * w0
             end
             w = similar(v)
-            @test (@min_allocated L(w, v, v, P0, s)) < 256
+            @test (@min_allocated mul!(w, L, v)) < 256
+            @test (@min_allocated QuantumToolbox.SciMLOperators.update_coefficients!(L, v, P0, s)) <= 32length(fs)
             m == 1 && @test isempty(L.op.M)                                 # no n×n buffer for a ket
         end
         @test isempty(L.op.M) == !summed                                   # nor where there is nothing to add up

@@ -156,7 +156,7 @@ end
 function _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
                           abstol=reltol / 10, tstops=Float64[], jumps=nothing, dephasing=nothing)
     E = energies(sys, node); n = length(E)
-    fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
+    fs = [AnyDrive(RealCoefficient(f, i, string(k), _real_gradient)) for (i, (k, f)) in enumerate(drives)]
     ports = [_drive_port(sys, k, node, n) for (k, _) in drives]
     R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
     ports = Matrix{R}[P for P in ports]
@@ -261,7 +261,7 @@ function _add_block!(integral::GradientIntegral{T}, on, block, fs, params, scale
         product .= conj.(product) .* left
         append!(d, real.(vec(sum(blocks(product); dims=(1, 2)))))
         isempty(port_sums) && continue
-        blocks(product) .= L .* _along(on, [f(params, t) for t in block.times])
+        blocks(product) .= L .* _along(on, _values(f, params, block.times))
         mul!(_real_rows(port_sums[k]), _real_rows(product), transpose(right), true, true)
     end
     return nothing

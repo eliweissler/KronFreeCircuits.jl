@@ -384,8 +384,9 @@ end
     @test_throws ErrorException("boom") mesolve(L, test_density(36), _TL_P; progress_bar=Val(false))
 end
 
-# The update is inferred and allocates nothing, whatever the type of p, with two drives and with eight
-@testset "update_coefficients! is inferred and does not allocate ($kind)" for (kind, sys) in SYSTEMS
+# The update is inferred, whatever the type of p, with two drives and with eight. The operators hold the functions of the drives
+# without their types, so each call puts p and t on the heap, which takes 32 bytes for these p, and nothing else.
+@testset "update_coefficients! is inferred and allocates for the calls of the drives alone ($kind)" for (kind, sys) in SYSTEMS
     k1 = (:phi_1, nport()); k2 = (:phi_2, nport())
     more = [k2 => (p, t) -> 0.01, k1 => (p, t) -> 0.01 * t, k2 => (p, t) -> _aw(p)[1] * sin(t), k1 => (p, t) -> 0.02 * cos(3t),
             k2 => (p, t) -> 0.001, k1 => (p, t) -> 0.002, k2 => _FP, k1 => (p, t) -> complex(0.01 * t)]   # the last complex, real valued
@@ -398,11 +399,31 @@ end
                                             (d -> drive_liouvillian(sys, d; n=36, c_ops=[0.1 * diagm(1 => ones(35))]), ρ))
         F = first(make([k1 => _FP, extra...])).data; w = similar(x)
         for p in (_PARAMS..., (0.05, 2.0))
-            @test allocs(F, x, p) == 0
+            @test allocs(F, x, p) <= 32 * (1 + length(extra))
             @test (@inferred _SMO.update_coefficients!(F, x, p, 0.7)) === nothing
             @test (@inferred F(w, x, x, p, 0.7)) === w
             @test (@inferred F(w, x, x, p, 0.7, 0.3 - 1.1im, -0.7 + 0.4im)) === w
         end
+    end
+end
+
+# A solver is compiled for the type of the operator, which is the same for every function. The compile time is that of a solve with
+# parameters of a new type, first with one function and then with another.
+struct _NewParams{K} end
+@testset "a new function as the drive compiles no solver again" begin
+    sys = SYSTEMS[1][2]; f, g = (_, t) -> 0.05cos(2t), (_, t) -> 0.04sin(3t)
+    @testset "$name" for (name, make, _) in _param_cases(sys)
+        a, b = make(f), make(g)
+        @test typeof(a) === typeof(b)
+        occursin("drive_hamiltonian", name) && @test typeof(a.data') === typeof(b.data')
+    end
+    seconds(run, f, p) = (@timed run(f, p)).compile_time
+    loss(ψ) = (y = zero(ψ); y[1] = 2ψ[1]; (abs2(ψ[1]), y))
+    gradient(f, p; basis) = evolution_gradient(loss, sys, [(:phi_1, nport()) => f], qt_ket(sys, (2, 1); basis), 0.5; basis, params=p)
+    master(f, p) = mesolve(first(drive_liouvillian(sys, [(:phi_1, nport()) => f]; n=36)), test_density(36), _TL_P; params=p, progress_bar=Val(false))
+    for (k, run) in enumerate(((f, p) -> gradient(f, p; basis=:dressed), (f, p) -> gradient(f, p; basis=:bare), master))
+        first_time = seconds(run, f, _NewParams{k}())
+        @test seconds(run, g, _NewParams{k}()) < first_time / 3
     end
 end
 

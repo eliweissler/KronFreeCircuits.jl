@@ -69,7 +69,7 @@ function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, 
     end
     dims = materialized(sys, node).dims; N = prod(dims)
     _check_start(ψ0, N, T, :bare)
-    fs = [RealCoefficient(f, i, string(k), _real_gradient) for (i, (k, f)) in enumerate(drives)]
+    fs = [AnyDrive(RealCoefficient(f, i, string(k), _real_gradient)) for (i, (k, f)) in enumerate(drives)]
     H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; basis=:bare, frame=:interaction, on, batch=true)
     for ((k, _), P) in zip(drives, H.data.op.ops)
         ishermitian(P.H) || _not_hermitian(k, "product states", "Hamiltonian")

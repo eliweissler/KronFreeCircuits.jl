@@ -165,7 +165,8 @@ end
                 @test Array(w) ≈ want
                 w = copy(w0); L(w, v, v, P0, t, 2.0, -0.5)
                 @test Array(w) ≈ 2want - 0.5 * Array(w0)
-                storage === Array && c_ops === nothing && @test (@min_allocated L(w, v, v, P0, t)) <= 256
+                storage === Array && c_ops === nothing && @test (@min_allocated mul!(w, L, v)) <= 256
+                @test (@min_allocated QuantumToolbox.SciMLOperators.update_coefficients!(L, v, P0, t)) <= 32length(drives)
                 m == 1 && from !== 1 && @test isempty(tables.M)             # no buffer before there is something to add up
                 from === nothing || m < from || @test !isempty(tables.M)
                 m == 3 && from === 3 && (tables.M = similar(tables.M, 0, 0))
