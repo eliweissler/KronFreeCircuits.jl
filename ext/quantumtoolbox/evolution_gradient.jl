@@ -7,7 +7,8 @@
 # integrals of 2π Re G_aa for the energy E_a, of 2π f_k G for P_k, and 2π Re Σ_ab conj(P_ab) G_ab for f_k(t) itself. When
 # every port is real only the real part of G matters, and only that is formed. The points of the integrals are collected and
 # added in blocks, with one product of matrices for each block. The states and all matrices live on `on`, and the loss and the
-# result are on the host.
+# result are on the host. In each step only the error norm of the solver and the choice of the panels wait for a device. All
+# else stays there until the solve is over.
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
 # panels in which no matrix element above `reltol` turns far, and the large ones by at most PANEL_PHASE. Within a step the
@@ -57,35 +58,36 @@ function TimeEvolution._loss_gradient(with_ports, loss, sys, drives, ψ0, T, nod
     end
     # calck keeps what step(t) needs to interpolate, which the solver otherwise drops when it saves nothing
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=adapt(on, lab(cotangent ./ scale, -T)), tspan=(T, 0.0)), alg;
-                              save_everystep=false, dense=false, calck=true)
-    top = adapt(on, collect(_top_states(E))); reached = _top_population(forward.u[end], top)
-    squares = [adapt(on, abs2.(P)) for P in ports]; tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
+                              save_everystep=false, dense=false, calck=true, _solver_options(Ω)...)
+    top = adapt(on, collect(_top_states(E))); reached = max.(_top_populations(block.states[1], top), _top_populations(forward.u[end], top))
+    squares = adapt(on, [abs2(P[a, b]) for a in 1:n, b in 1:n, P in ports]); tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
     ω = abs.(Ω .- Ω'); M² = similar(ω)
     function add_block()
-        reached = max(reached, _top_population(block.states[1], top))
+        reached .= max.(reached, _top_populations(block.states[1], top))
         noise === nothing || _add_noise!(noise, block.states[1], block.weights)     # before the phases, which it does not need
         _add_block!(integral, on, block, fs, params, scale)
     end
     for step in backward
         mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
-        speed = maximum(_panel_speed(_term_speeds(M², P², ω, minimum(reltol)), q, tone) for (P², tone) in zip(squares, tones); init=0.0)
+        speed = maximum(_panel_speed(terms, q, tone) for (terms, tone) in zip(_drive_speeds(M², squares, ω, minimum(reltol)), tones); init=0.0)
         for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
             _add_point!(add_block, block, (forward, step), t, w)
         end
     end
     add_block()
     backward.t == 0 || error("the solve backward in time stopped at t = $(backward.t) with $(backward.sol.retcode)")
+    _check_finite(backward.u, "backward", backward.t)
 
     dR, dg, added = noise === nothing ? (nothing, nothing, 0.0) : _rate_derivatives(noise)
-    dR, dg = adapt(Array, (dR, dg))
-    _warn_unreliable(reached, added, n)
+    dR, dg = adapt(Array, (dR, dg)); top_population = maximum(reached)
+    _warn_unreliable(top_population, added, n)
 
     dE, dP = adapt(Array, integral.energies), with_ports ? [adapt(Array, dP) for dP in integral.port_sums] : nothing
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times, weights, drive_cotangents = _in_order(block, integral.drives)
     return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
-            drives=drive_cotangents, jumps=dR, dephasing=dg, top_population=reached)
+            drives=drive_cotangents, jumps=dR, dephasing=dg, top_population)
 end
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
@@ -145,7 +147,8 @@ function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Arr
         added = last(_rate_derivatives(noise))
     end
     top = adapt(on, collect(_top_states(E)))
-    _warn_unreliable(maximum(ψ -> _top_population(ψ, top), forward.u), added, length(E); maxlog)
+    reached = mapreduce(ψ -> _top_populations(ψ, top), (a, b) -> a .= max.(a, b), forward.u)
+    _warn_unreliable(maximum(reached), added, length(E); maxlog)
     return Float64(value(to_lab(frame, adapt(Array, forward.u[end]), T; density=false)) + added)
 end
 
@@ -166,10 +169,18 @@ function _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothin
 end
 _start_on(on, ψ0) = Qobj(adapt(on, Array{ComplexF64}(ψ0.data)); type=ψ0.type, dims=ψ0.dimensions)
 function _solve_forward(problem, alg; dense)
-    forward = SciMLBase.solve(problem, alg; save_everystep=true, dense)
+    forward = SciMLBase.solve(problem, alg; save_everystep=true, dense, _solver_options(problem.u0)...)
     SciMLBase.successful_retcode(forward) || error("the solve forward in time stopped with $(forward.retcode)")
+    _check_finite(forward.u[end], "forward", forward.t[end])
     return forward
 end
+
+# The solver looks for NaN in the state after each step. A device would have to be waited for each time, so there it does not, and
+# the state is looked at once, after the solve. An entry that is not finite stays so in every step that follows. The host needs
+# this last look too, since the solver does not look after the last step.
+_solver_options(u) = u isa Array ? (;) : (; unstable_check=Returns(false))
+_check_finite(u, direction, t) = all(isfinite, u) || error(
+    "the solve $direction in time ended at t = $t with a state that is not finite. A drive may have returned NaN or Inf")
 
 function _warn_unreliable(reached, added, n; maxlog=10)
     reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
@@ -208,9 +219,10 @@ end
 # Numbers for each point, to multiply the states of a block
 _along(on, v) = adapt(on, reshape(v, 1, 1, :))
 
-# The times, the weights and the derivatives along each drive, earliest first. `drives` holds these for whole blocks.
+# The times, the weights and the derivatives along each drive, earliest first. `drives` holds these for whole blocks, where the
+# states live.
 function _in_order(block::PointBlock, drives)
-    order = reverse(eachindex(block.all_times))
+    order = reverse(eachindex(block.all_times)); drives = [adapt(Array, d) for d in drives]
     return block.all_times[order], block.all_weights[order], [d[j] for j in order, d in drives]
 end
 
@@ -224,13 +236,13 @@ struct GradientIntegral{T,A,RM,V}
     product::A
     energies::V
     port_sums::Vector{A}                  # empty without the derivatives along the ports
-    drives::Vector{Vector{Float64}}       # per drive, the weight of each point times ∂J/∂f_k(t)
+    drives::Vector{V}                     # per drive, the weight of each point times ∂J/∂f_k(t)
 end
 function GradientIntegral(on, ports::Vector{<:AbstractMatrix{T}}, ω, block, with_ports) where {T}
     n = length(ω); columns = 2length(first(block.states)) ÷ n; none(T, d...) = fill!(similar(ω, T, d...), 0)
     left, right = none(T, n, columns), none(Float64, n, columns); A = typeof(left)
     return GradientIntegral{T,A,typeof(right),typeof(ω)}(A[adapt(on, P) for P in ports], ω, left, right, similar(left), none(Float64, n),
-                                                         A[none(T, n, n) for _ in ports if with_ports], [Float64[] for _ in ports])
+                                                         A[none(T, n, n) for _ in ports if with_ports], [none(Float64, 0) for _ in ports])
 end
 
 # The points of a block added to the integrals. This turns the states of the block into the lab frame.
@@ -247,7 +259,7 @@ function _add_block!(integral::GradientIntegral{T}, on, block, fs, params, scale
     for (k, (P, f, d)) in enumerate(zip(ports, fs, drives))
         mul!(_real_rows(product), _real_rows(P), right)
         product .= conj.(product) .* left
-        append!(d, real.(vec(adapt(Array, sum(blocks(product); dims=(1, 2))))))
+        append!(d, real.(vec(sum(blocks(product); dims=(1, 2)))))
         isempty(port_sums) && continue
         blocks(product) .= L .* _along(on, [f(params, t) for t in block.times])
         mul!(_real_rows(port_sums[k]), _real_rows(product), transpose(right), true, true)
@@ -302,7 +314,7 @@ _tones(drives) = [2π * TimeEvolution._top_frequency(f) for (_, f) in drives]
 # ⟨y|P|x⟩, so the populations of the whole stack would count terms that do not occur. The sizes are those before any two terms
 # cancel. A weak term counts too, since a pulse at its frequency picks it out from under larger slow ones.
 function _term_speeds(M²::Array, P², ω, reltol)
-    total = dot(M², P²); large = all = 0.0
+    total = dot(vec(M²), vec(P²)); large = all = 0.0
     for k in eachindex(M², P², ω)
         size² = M²[k] * P²[k]
         large = size² > LARGE_TERM^2 * total ? max(large, ω[k]) : large
@@ -310,11 +322,15 @@ function _term_speeds(M²::Array, P², ω, reltol)
     end
     return large, all
 end
-# the same on a device, where a loop over the entries is out of the question
-function _term_speeds(M², P², ω, reltol)
-    total = dot(M², P²)
-    fastest(least) = mapreduce(identity, max, Broadcast.instantiate(Broadcast.broadcasted((m, p, w) -> m * p > least ? w : zero(w), M², P², ω)); init=0.0)
-    return fastest(LARGE_TERM^2 * total), fastest(reltol^2 * total)
+# These two for every drive, where P² holds the matrix of each. A device gives them all in one read and forms no matrix.
+_drive_speeds(M²::Array, P², ω, reltol) = [_term_speeds(M², P, ω, reltol) for P in eachslice(P²; dims=3)]
+function _drive_speeds(M², P², ω, reltol)
+    isempty(P²) && return Tuple{Float64,Float64}[]
+    over(op, f, args...) = mapreduce(identity, op, Broadcast.instantiate(Broadcast.broadcasted(f, args...)); dims=(1, 2), init=0.0)
+    total = over(+, *, M², P²)
+    fastest(least) = over(max, (m, p, w, all) -> m * p > least * all ? w : zero(w), M², P², ω, total)
+    speeds = Array(vcat(fastest(LARGE_TERM^2), fastest(reltol^2)))
+    return [(speeds[1, 1, k], speeds[2, 1, k]) for k in axes(speeds, 3)]
 end
 
 # For each parameter of `wrt`, the derivatives of the energies and of the drives' ports

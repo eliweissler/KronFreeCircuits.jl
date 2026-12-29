@@ -5,7 +5,7 @@
 # `drives` differ more than their sum.
 function gk_same(a, b; rtol=1e-7)
     @test b.value ≈ a.value atol = 1e-10
-    @test length(b.times) == length(a.times)
+    @test length(b.times) == length(a.times) && isapprox(b.times, a.times; rtol=1e-6)
     @test all(k -> isapprox(b.parameters[k], a.parameters[k]; rtol), keys(a.parameters))
     @test b.T ≈ a.T rtol = rtol
     @test b.energies ≈ a.energies rtol = rtol
@@ -88,9 +88,23 @@ if CUDA.functional()
     end
 
     @testset "the panels and the strength of a drive from arrays on the GPU" begin
-        n = 1100; M², P², ω = ([abs(sin(i * j + k))^4 for i in 1:n, j in 1:n] for k in 1:3)
-        @test EG_X._term_speeds(CuArray(M²), CuArray(P²), CuArray(ω), 1e-6) == EG_X._term_speeds(M², P², ω, 1e-6)
-        @test EG_X._size(CuArray(P²)) ≈ EG_X._size(P²)
+        speeds(M², P², ω) = EG_X._drive_speeds(M², P², ω, 1e-6); device(args...) = speeds(CuArray.(args)...)
+        for n in (5, 90, 1100), K in (0, 1, 3)
+            M², ω = ([abs(sin(i * j + k))^4 for i in 1:n, j in 1:n] for k in 1:2); P² = [abs(cos(i * j + k))^9 for i in 1:n, j in 1:n, k in 1:K]
+            @test device(M², P², ω) == speeds(M², P², ω)
+            @test device(round.(M²; digits=1), round.(P²; digits=1), round.(ω; digits=1)) == speeds(round.(M²; digits=1), round.(P²; digits=1), round.(ω; digits=1))
+            @test device(one.(M²), one.(P²), ω) == speeds(one.(M²), one.(P²), ω) == fill((n < 100 ? maximum(ω) : 0.0, maximum(ω)), K)
+            @test device(zero(M²), P², ω) == device(NaN .* M², P², ω) == fill((0.0, 0.0), K)
+        end
+        n = 1100; A = CUDA.rand(Float64, n, n); As = CUDA.rand(Float64, n, n, 3)
+        speeds(A, As, A); @test CUDA.@allocated(speeds(A, As, A)) < sizeof(A) / 10          # no matrix is formed in a step
+        @test EG_X._size(A) ≈ EG_X._size(Array(A))
+    end
+    @testset "the warning of the top population on the GPU" begin
+        sys = eg_solve(eg_root(9)); strong = [EG_KEYS[1] => (p, t) -> 2.0cos(2π * 16.0t)]; a = (eg_loss, sys, strong, qt_ket(sys, EG_LABELS), 1.0)
+        for f in (evolution_gradient, KronFreeCircuits.TimeEvolution._loss_value)
+            @test_logs (:warn, r"highest quarter") match_mode = :any f(a...; on=CuArray)
+        end
     end
 
     # Circuits of two and three children, and given systems with real, imaginary, complex and banded factors on every axis

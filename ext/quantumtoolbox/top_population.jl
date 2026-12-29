@@ -21,4 +21,6 @@ top_population(sys::System, states::AbstractVector{<:QuantumObject}, node::Node=
     maximum(ψ -> top_population(sys, ψ, node; kwargs...), states)
 
 _top_states(E) = partialsortperm(E, 1:max(1, length(E) ÷ 4); rev=true)
-_top_population(ψ, top) = maximum(sum(abs2, view(reshape(ψ, size(ψ, 1), :), top, :); dims=1))      # the largest over all kets
+_top_population(ψ, top) = maximum(_top_populations(ψ, top))
+# of each ket, at each point along the last dimension. A check of the indices would wait for a device.
+_top_populations(ψ, top) = sum(abs2, @inbounds(view(ψ, top, :, :)); dims=1)

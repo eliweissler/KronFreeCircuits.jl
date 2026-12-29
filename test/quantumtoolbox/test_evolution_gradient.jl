@@ -267,6 +267,32 @@ end
     end
 end
 
+# Euler() has no step control, so nothing but a look at the state can find a NaN in it. The drive is then NaN at one time alone, the
+# start of a step, where the check for skipped pulses has no point. With `back` it is NaN only after the solve forward in time.
+function eg_nan(run, alg, bad, back=false; kw...)
+    over = Ref(!back); drive = [EG_KEYS[1] => (_, t) -> over[] && bad(t) ? NaN : 0.02]
+    return sprint(showerror, try run(drive, () -> over[] = true; alg, kw...) catch e; e end)
+end
+@testset "a state that is not finite is an error ($basis, $on)" for basis in (:dressed,), on in (CUDA.functional() ? (Array, CuArray) : (Array,))
+    sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS; basis); gate = gate_loss([0 1; 1 0], [(1, 1), (2, 1)])
+    gradient(d, over; kw...) = evolution_gradient(ψ -> (over(); eg_loss(ψ)), sys, d, ψ0, 1.0; basis, on, kw...)
+    value(d, over; kw...) = KronFreeCircuits.TimeEvolution._loss_value(gate, sys, d, 1.0; basis, on, kw...)
+    steps = range(0, 1, 129); fixed = (; tstops=steps); Euler = parentmodule(typeof(QuantumToolbox.DP5())).Euler(); at(k) = t -> t == steps[k]
+    forward, backward = "the solve forward in time ended at t = 1.0 with a state that is not finite", "the solve backward in time ended at t = 0.0 with a state that is not finite"
+    for run in (gradient, value)
+        @test occursin("the solve forward in time stopped", eg_nan(run, QuantumToolbox.DP5(), >(0.4)))
+        @test occursin(forward, eg_nan(run, Euler, at(128); fixed...))     # the last step, after which no solver looks at the state
+        for k in (1, 60)
+            @test occursin(on === Array ? "the solve forward in time stopped" : forward, eg_nan(run, Euler, at(k); fixed...))
+        end
+    end
+    @test occursin("the solve backward in time stopped", eg_nan(gradient, QuantumToolbox.DP5(), <(0.4), true))
+    @test occursin(backward, eg_nan(gradient, Euler, at(2), true; fixed...))
+    for k in (60, 129)                                                      # the last one is NaN at T alone, which the solve forward in time does not use
+        @test occursin(on === Array ? "the solve backward in time stopped" : backward, eg_nan(gradient, Euler, at(k), k == 60; fixed...))
+    end
+end
+
 @testset "evolution_gradient refuses requests that would go wrong" begin
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); d = eg_drives()
     grad(loss=eg_loss, sys=sys, d=d, ψ0=ψ0, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; kw...)

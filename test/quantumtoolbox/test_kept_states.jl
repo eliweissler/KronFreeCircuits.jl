@@ -63,6 +63,7 @@ end
     many, R = @test_logs run(24)
     @test abs(r.value - R.value) > 1e-3                              # the warning is right
     @test R.top_population < 1e-6 < 1e-4 < r.top_population
+    @test_logs (:warn, r"highest quarter of the 6 kept states") KronFreeCircuits.TimeEvolution._loss_value(loss, few, pulse, qt_ket(few, 1), T)
     # the same number from an ordinary solve
     H, _ = drive_hamiltonian(few, pulse; frame=:interaction)
     sol = sesolve(H, qt_ket(few, 1), range(0, T, 401); reltol=1e-9, abstol=1e-11, progress_bar=Val(false))
