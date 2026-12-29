@@ -78,26 +78,28 @@ end
 # The blocks that a master equation gives for the start matrices B_k, here from Kraus operators. `gl_matrix` has no symmetry.
 gl_matrix(d, s) = [cis(s * i * j^2) / (i + 2j) for i in 1:d, j in 1:d]
 gl_blocks(Ks) = stack(sum(K * B * K' for K in Ks) for B in KronFreeCircuits.TimeEvolution._hermitian_basis(size(Ks[1], 2)))
+gl_unitary(d, s) = Matrix(qr(gl_matrix(d, s)).Q)
 const GL_X, GL_CZ = ComplexF64[0 1; 1 0], ComplexF64.(Diagonal([1, 1, 1, -1]))
 gl_x_phases(U) = Diagonal(cis.(-angle.(diag(U * GL_X'))))                # those of the manual
 function gl_cz_phases(U)
     φ = angle.(diag(U))
     return Diagonal(cis.([-φ[1], -φ[2], -φ[3], φ[1] - φ[2] - φ[3]]))
 end
+gl_row_phases(U) = Diagonal(cis.(-angle.(U[1, :]))) * gl_unitary(size(U, 1), 0.9)
 gl_size(U) = Diagonal(cis.(abs2.(U[:, 1]) .* axes(U, 1)))                # sees the size of the matrix that it gets, and no phase
-const GL_GATES = ((GL_X, gl_x_phases), (GL_CZ, gl_cz_phases))
+# two gates of the manual, and targets and corrections without any symmetry
+const GL_GATES = (("X", GL_X, gl_x_phases), ("CZ", GL_CZ, gl_cz_phases), (("$d states", gl_unitary(d, 1.7), gl_row_phases) for d in (2, 4, 8))...)
 
-@testset "the gate loss of a noisy gate on $(size(V, 1)) states" for (V, phases) in GL_GATES
+@testset "the gate loss of a noisy gate ($name)" for (name, V, phases) in GL_GATES
     TE = KronFreeCircuits.TimeEvolution; d = size(V, 1)
-    unitary(n, s) = Matrix(qr(gl_matrix(n, s)).Q)
-    K1 = unitary(d + 2, 0.7)[1:d, 1:d]                                   # a gate with leakage
+    K1 = gl_unitary(d + 2, 0.7)[1:d, 1:d]                                # a gate with leakage
     K2 = gl_matrix(d, 1.9); K2 -= dot(K1, K2) / dot(K1, K1) * K1; K2 *= sqrt(0.2) * norm(K1) / norm(K2)
     R = gl_blocks([K1, K2]); ρ = gl_matrix(d, 0.4)                       # not Hermitian
     @test TE._channel(R)(ρ) ≈ K1 * ρ * K1' + K2 * ρ * K2' rtol = 1e-13
     K = TE._main_kraus(R)                                                # K1, since the two are orthogonal and K1 has the larger weight
-    @test abs(dot(K1, K)) ≈ norm(K1)^2 && norm(K) ≈ norm(K1)
-    D = cat((gl_matrix(d, 0.3k) for k in 1:d^2)...; dims=3)              # blocks that are not Hermitian
-    for correction in (I, unitary(d, 1.3), phases, gl_size)
+    @test K ≈ K1 * dot(K1, K) / norm(K1)^2 && norm(K) ≈ norm(K1)
+    D = stack(gl_matrix(d, 0.3k) for k in 1:d^2)                         # blocks that are not Hermitian
+    for correction in (I, gl_unitary(d, 1.3), phases, gl_size)
         loss = gate_loss(V, 1:d; correction); C = correction isa Function ? correction(K1) : correction
         J, B = TE._gate_cotangent(loss, R)
         @test J ≈ 1 - average_gate_fidelity([K1, K2], V; correction=C) rtol = 1e-12
@@ -106,10 +108,10 @@ const GL_GATES = ((GL_X, gl_x_phases), (GL_CZ, gl_cz_phases))
     end
 end
 
-@testset "without noise the loss of a noisy gate is that of the block, on $(size(V, 1)) states" for (V, phases) in GL_GATES
+@testset "without noise the loss of a noisy gate is that of the block ($name)" for (name, V, phases) in (GL_GATES..., ("1 state", [cis(0.4);;], gl_size))
     TE = KronFreeCircuits.TimeEvolution; d = size(V, 1)
     U = V + 0.2gl_matrix(d, 0.7); D = gl_matrix(d, 1.1); basis = TE._hermitian_basis(d)
-    for correction in (I, Matrix(qr(D).Q), phases, gl_size)
+    for correction in (I, gl_unitary(d, 1.1), phases, gl_size, U -> I)
         loss = gate_loss(V, 1:d; correction)
         J, B = TE._gate_cotangent(loss, gl_blocks([U])); j, b = TE._gate_cotangent(loss, U)
         @test J ≈ j atol = 1e-13
@@ -118,11 +120,30 @@ end
 end
 
 @testset "a correction is a unitary matrix that does not depend on the phase of the whole gate" begin
-    TE = KronFreeCircuits.TimeEvolution
-    value(V, correction, K=V + 0.2gl_matrix(size(V, 1), 0.7)) = TE._value(gate_loss(V, axes(V, 1); correction), gl_blocks([K, 0.1K']))
+    TE = KronFreeCircuits.TimeEvolution; gate(V) = V + 0.2gl_matrix(size(V, 1), 0.7)
+    value(V, correction, K=gate(V)) = TE._value(gate_loss(V, axes(V, 1); correction), gl_blocks([K, 0.1gl_matrix(size(V, 1), 1.9)]))
     @test_throws "unitary" value(GL_X, U -> 2I(2))
     @test_throws "phase of the whole gate" value(GL_X, U -> Diagonal([1, cis(-angle(U[2, 1]))]))
     @test_throws "phase of the whole gate" value(GL_CZ, U -> Diagonal([1, 1, 1, conj(det(U)) / abs(det(U))]))       # four times that phase
     @test value(GL_X, U -> Diagonal([1, cis(angle(U[1, 2] / U[2, 1]))])) ≈ value(GL_X, gl_x_phases)      # one relative phase is enough
     @test value(GL_X, U -> I) == value(GL_X, I)
+    # Each angle jumps by 2π at a phase of its own, so an average of them jumps by π. For this perfect gate it is equally wrong at K and at
+    # cis(1) K, and two phases of the gate would not show it.
+    function average(U)
+        φ = angle.(diag(U * GL_CZ')); a, b = (φ[3] - φ[1] + φ[4] - φ[2]) / 2, (φ[2] - φ[1] + φ[4] - φ[3]) / 2
+        return Diagonal(cis.([0, -b, -a, -a - b]))
+    end
+    K = GL_CZ * Diagonal(cis.([0, 2.5, 2.5, 5])); R = gl_blocks([K])
+    @test TE._main_kraus(R) ≈ K                                          # its first large entry is positive, so equal gates give equal matrices
+    @test average(cis(1) * K) ≈ average(K) && average_gate_fidelity(K, GL_CZ; correction=average(K)) < 0.3
+    @test_throws "phase of the whole gate" TE._value(gate_loss(GL_CZ, 1:4; correction=average), R)
+    @test TE._value(gate_loss(GL_CZ, 1:4; correction=gl_cz_phases), R) ≈ 0 atol = 1e-13
+end
+
+@testset "a noisy gate with two main parts has nothing for a correction function to read" begin
+    TE = KronFreeCircuits.TimeEvolution; Ks = [GL_X, Diagonal([1, -1]) * GL_X] / √2; R = gl_blocks(Ks)
+    for f in (TE._value, TE._gate_cotangent)
+        @test_throws ["no single main part", "constant matrix"] f(gate_loss(GL_X, 1:2; correction=gl_x_phases), R)
+    end
+    @test first(TE._gate_cotangent(gate_loss(GL_X, 1:2), R)) ≈ 1 - average_gate_fidelity(Ks, GL_X)
 end

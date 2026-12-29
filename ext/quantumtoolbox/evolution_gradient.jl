@@ -102,12 +102,14 @@ TimeEvolution._evolution_keywords() = EVOLUTION_KEYWORDS
 # states. These are the columns of W, in either basis.
 function TimeEvolution._loss_gradient(run, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed, kwargs...)
     W, ψ0 = _gate_start(loss, sys, node, basis)
-    function on_states(ψ)
+    on_states = OwnStart() do ψ
         J, B = TimeEvolution._gate_cotangent(loss, W' * ψ)
         return J, W * B
     end
     return TimeEvolution._loss_gradient(run, on_states, sys, drives, ψ0, T, node; basis, kwargs...)
 end
+struct OwnStart{F}; f::F; end                                              # f of the final states that began in the states of a gate loss
+(g::OwnStart)(ψ) = g.f(ψ)
 function _gate_start(loss, sys, node, basis)
     _check_node(sys, node); _check_basis(basis)                            # first, or the labels would get the blame
     N = _basis_dim(sys, node, basis, length(energies(sys, node)))
@@ -130,7 +132,7 @@ function TimeEvolution._loss_value(loss::TimeEvolution.GateLoss, sys::System, dr
                                    node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, alg=QuantumToolbox.DP5(),
                                    run=nothing, kwargs...)
     W, ψ0 = _gate_start(loss, sys, node, basis)
-    return _forward_value(ψ -> TimeEvolution._value(loss, W' * ψ), sys, drives, ψ0, T, node; basis, on, alg, run, kwargs...)
+    return _forward_value(OwnStart(ψ -> TimeEvolution._value(loss, W' * ψ)), sys, drives, ψ0, T, node; basis, on, alg, run, kwargs...)
 end
 function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, alg, run, kwargs...)
     _check_node(sys, node)
@@ -363,19 +365,12 @@ function _drive_port(sys, key, node, n)
     return P
 end
 
-# In the bare basis V holds the dressed states as its columns, on the product states.
-function _check_start(ψ0, n, T, V=nothing, run=nothing)
+function _check_start(ψ0, n, T, basis=:dressed)
     isket(ψ0) || isoper(ψ0) || throw(ArgumentError("the start state must be a ket or a stack of kets from qt_ket, got a $(ψ0.type)"))
     size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node " *
-        (V === nothing ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
+        (basis === :dressed ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
          "has $n product states. Build it with qt_ket and basis=:bare, or from columns of eigenvectors(sys, node)")))
     0 < T < Inf || throw(ArgumentError("T must be positive and finite, got $T"))
-    # With every state kept a state of the dressed basis fits by its size. Columns of V, which a gate loss takes too, are right.
-    # Without any coupling these are product states themselves, so a dressed ket then goes unnoticed.
-    V !== nothing && size(V, 2) == n && !all(ψ -> any(==(ψ), eachcol(V)), eachcol(Array(ψ0.data))) &&
-        @warn "evolution_gradient: ψ0 is read as amplitudes on the $n product states. The node keeps as many dressed states, so a " *
-            "state of the dressed basis fits too and gives a wrong loss. A gate_loss, or columns of eigenvectors(sys, node) as " *
-            "ψ0, avoid the question" maxlog=_warnings(run) _id=(:start_state, run)
     return nothing
 end
 

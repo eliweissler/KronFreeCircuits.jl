@@ -23,7 +23,8 @@ the labels.
 With `noise=:master` the function gets the main Kraus operator of the noisy gate, the one with the largest weight. This is a
 `d×d` matrix like the block above, and without noise it is that block. Only its phase as a whole has no meaning. This phase
 may turn the correction as a whole and must not change it in any other way. The function of the example below is fine. One
-that takes out the phase of a single matrix element, and not that of the others, throws an error.
+that takes out the phase of a single matrix element, and not that of the others, throws an error. Take the angle of a ratio
+or a product of elements and do not average angles, since each angle jumps by 2π at a phase of its own.
 
 An X gate on the first of two qubits needs only the right populations if a rotation about Z after it is done in software.
 The correction then takes out the phases that the gate has at that moment.
@@ -56,13 +57,14 @@ function _value(loss::GateLoss, R::AbstractArray{<:Number,3})
     loss.correction isa Function || return 1 - average_gate_fidelity(_channel(R), loss.target; loss.correction)
     K = _main_kraus(R); correction = _correction(loss, K)
     J = 1 - average_gate_fidelity(_channel(R), loss.target; correction)                    # throws if it is not unitary
-    # The phase of K is arbitrary. One radian is no rational part of a turn, so no power of the phase hides in this test.
-    turned = _correction(loss, cis(1) * K)
-    d = size(loss.target, 1)
-    abs(abs(dot(turned' * loss.target, correction' * loss.target)) - d) <= 1e-6 || throw(ArgumentError(
+    # The phase of K has no meaning. A function that averages angles goes wrong at some phases alone, so the test takes many. None of
+    # them is a rational part of a turn, where a power of the phase would hide.
+    d = size(loss.target, 1); W = correction' * loss.target
+    all(φ -> abs(abs(dot(_correction(loss, cis(φ) * K)' * loss.target, W)) - d) <= 1e-6, 0.5:0.5:6) || throw(ArgumentError(
         "the correction of the gate loss depends on the phase of the whole gate, which has no meaning for a noisy gate. This " *
-        "phase may change the correction by a phase as a whole and by nothing else. If the function reads the phase of a " *
-        "matrix element that is zero, start from a pulse that already does part of the gate"))
+        "phase may change the correction by a phase as a whole and by nothing else. Take the angle of a ratio or a product of " *
+        "matrix elements and do not average angles. If the function reads the phase of a matrix element that is zero, start from " *
+        "a pulse that already does part of the gate"))
     return J
 end
 
@@ -75,19 +77,32 @@ end
 @noinline _no_phase() = throw(ArgumentError("the correction of the gate loss or its derivative is not finite. It may read " *
     "the phase of a matrix element that is zero. Start from a pulse that already does part of the gate"))
 
-# The Kraus operator with the largest weight, √λ₁ times the leading eigenvector of the Choi matrix, up to a phase. The method
-# for dual numbers is in the ForwardDiff extension.
-function _main_kraus(R)
-    λ, V = eigen(Hermitian(_choi(R)))
-    return reshape(sqrt(λ[end]) * V[:, end], size(R, 1), :)
+# The Kraus operator with the largest weight, √λ₁ times the leading eigenvector of the Choi matrix
+_main_kraus(R) = ((λ, V) = _kraus(R); reshape(sqrt(λ[end]) * V[:, end], size(R, 1), :))
+
+# The weights λ of the Kraus operators √λ_k V[:, k], the largest last. The phase of an operator is arbitrary. In the last one the first
+# large entry is made positive, so equal gates give equal matrices also where several entries have the same size.
+function _kraus(R)
+    λ, V = eigen(Hermitian(_choi(R))); v = view(V, :, length(λ))
+    length(λ) > 1 && λ[end] - λ[end-1] <= 1e-8λ[end] && throw(ArgumentError(
+        "the noisy gate has no single main part, since its two largest Kraus operators have the same weight. So the function in " *
+        "correction has nothing to read. A constant matrix as the correction works"))
+    v .*= cis(-angle(v[findfirst(>=(maximum(abs, v) / 2), abs.(v))]))
+    return λ, V
+end
+
+# For K = √λ₁ v, the last operator of _kraus, a change dC of the Choi matrix gives
+#     dK = ⟨v|dC|v⟩ v / 2√λ₁ + √λ₁ Σ_k v_k ⟨v_k|dC|v⟩ / (λ₁ − λ_k)     over the other eigenvectors v_k
+# and a phase that no correction sees. This takes the cotangent y along K back to the one along C.
+function _pull_kraus(λ, V, y)
+    v = V[:, end]; λ₁ = λ[end]
+    z = V * ([sqrt(λ₁) ./ (λ₁ .- λ[1:end-1]); 1 / 2sqrt(λ₁)] .* (V' * y))
+    return (z * v' + v * z') / 2
 end
 
 # Σ_k vec(K_k) vec(K_k)' over the Kraus operators, which is the matrix of the map with its indices in another order
-function _choi(R)
-    d = size(R, 1)
-    C = reshape(permutedims(reshape(_map_matrix(R), d, d, d, d), (1, 3, 2, 4)), d^2, d^2)
-    return (C + C') / 2                                                    # R is Hermitian up to the error of the solver
-end
+_choi(R) = (C = _reorder(_map_matrix(R)); (C + C') / 2)                    # R is Hermitian up to the error of the solver
+_reorder(S) = (d = isqrt(size(S, 1)); reshape(permutedims(reshape(S, d, d, d, d), (1, 3, 2, 4)), d^2, d^2))      # its own inverse
 
 # The value of the loss for the block M of an evolution, or for the blocks R of a noisy one, and its cotangent
 # ∂J/∂Re M + i ∂J/∂Im M. The method is in the ForwardDiff extension, which loads with QuantumToolbox.

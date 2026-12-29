@@ -5,7 +5,8 @@
 # backward carries x next to y, as one stack [x y] of 2m kets under the same H.
 
 function _bare_gradient(run, loss, sys, drives, ψ0, T, node; on, alg, reltol, kwargs...)
-    (; problem, H, fs, ω, children) = _bare_problem(run, sys, drives, ψ0, T, node; on, reltol, kwargs...)
+    (; problem, H, fs, ω, children) = _bare_problem(sys, drives, ψ0, T, node; on, reltol, kwargs...)
+    _warn_start(run, loss, ψ0, eigenvectors(sys, node))
     uT, reached = _bare_forward(problem, alg, children)
     ψT = TimeEvolution._rotate_back(ω, Array(uT), T, false)
     value, cotangent = _checked_loss(loss(copy(ψT)), ψT)
@@ -54,21 +55,22 @@ end
 
 # The value alone, from the solve forward in time
 function _bare_value(value, sys, drives, ψ0, T, node; alg, run, kwargs...)
-    (; problem, ω, children) = _bare_problem(run, sys, drives, ψ0, T, node; kwargs...)
+    (; problem, ω, children) = _bare_problem(sys, drives, ψ0, T, node; kwargs...)
+    _warn_start(run, value, ψ0, eigenvectors(sys, node))
     uT, reached = _bare_forward(problem, alg, children)
     _warn_children(run, reached, children)
     return Float64(value(TimeEvolution._rotate_back(ω, Array(uT), T, false)))
 end
 
 # What both need for the solve forward in time, after the checks of the node and of the form of the drives
-function _bare_problem(run, sys, drives, ψ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
+function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
                        abstol=reltol / 10, tstops=Float64[], wrt=(), jumps=nothing, dephasing=nothing)
     (wrt isa Symbol || !isempty(wrt)) && _dressed_only("wrt", "The bare basis has no derivatives along circuit parameters")
     for (name, rates) in (("jumps", jumps), ("dephasing", dephasing))
         rates === nothing || _dressed_only(name, "Noise to first order is not built for the bare basis, and drive_liouvillian takes rates there")
     end
     dims = materialized(sys, node).dims; N = prod(dims)
-    _check_start(ψ0, N, T, eigenvectors(sys, node), run)
+    _check_start(ψ0, N, T, :bare)
     fs = [AnyDrive(RealCoefficient(f, i, string(k), _real_gradient)) for (i, (k, f)) in enumerate(drives)]
     H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; basis=:bare, frame=:interaction, on, batch=true)
     for ((k, _), P) in zip(drives, H.data.op.ops)
@@ -80,6 +82,17 @@ function _bare_problem(run, sys, drives, ψ0, T, node; on, shortest_feature=noth
 end
 @noinline _dressed_only(name, why) =
     throw(ArgumentError("$name works with basis=:dressed only. $why. Leave it out or take the dressed basis"))
+
+# With every state kept a ψ0 of the user from the dressed basis fits by its size. A column is right without a doubt when both bases read
+# it as the same state, or when it is a column of V, the dressed states, and no product state.
+function _warn_start(run, loss, ψ0, V)
+    (loss isa OwnStart || size(V, 2) < size(V, 1)) && return nothing
+    clear(ψ) = V * ψ ≈ ψ || count(!iszero, ψ) > 1 && any(==(ψ), eachcol(V))
+    all(clear, eachcol(Array(ψ0.data))) || @warn "evolution_gradient: ψ0 is read as amplitudes on the $(size(V, 1)) product states. " *
+        "The node keeps as many dressed states, so a state of the dressed basis fits too and gives a wrong loss. A gate_loss, or " *
+        "columns of eigenvectors(sys, node) as ψ0, avoid the question" maxlog=_warnings(run) _id=(:start_state, run)
+    return nothing
+end
 
 # The final states, and the largest population in the highest states of each child during the solve
 function _bare_forward(problem, alg, children)

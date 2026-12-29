@@ -188,6 +188,15 @@ end
                    () -> grad(few, qt_ket(few, ls; basis=:bare)), () -> grad(BG_SYS, qt_ket(BG_SYS, ls); basis=:dressed))
         @test said(silent) == 0
     end
+    # Without coupling the dressed states are product states in another order, so the columns of V tell nothing. (1, 1) is the first in both.
+    alone = eg_solve(bg_root(), merge(EG_θ, (; g=0.0))); V0 = eigenvectors(alone); k = dressed_index(alone, (1, 2))
+    @test V0[:, 1] == (1:36 .== 1) && count(!iszero, V0[:, k]) == 1 && iszero(V0[k, k])
+    for ψ in (qt_ket(alone, (1, 2)), qt_ket(alone, (1, 2); basis=:bare), Qobj(ComplexF64.(V0[:, k]); dims=36), qt_ket(alone, [(1, 1), (1, 2)]))
+        @test said(() -> grad(alone, ψ)) == 1
+    end
+    @test said(() -> grad(alone, qt_ket(alone, (1, 1)))) == 0
+    @test said(() -> grad(alone; loss=gate_loss([0 1; 1 0], [(1, 1), (1, 2)]))) == 0
+    @test said(() -> KronFreeCircuits.TimeEvolution._loss_value(gate_loss([0 1; 1 0], [(1, 1), (1, 2)]), alone, pulse, 1.0; basis=:bare)) == 0
 end
 
 @testset "the bare gradient refuses requests that would go wrong" begin
