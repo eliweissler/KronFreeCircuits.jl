@@ -104,5 +104,9 @@ function optimize_pulse end
 # The `value` of `evolution_gradient` from the solve forward in time alone. The method is in the QuantumToolbox extension.
 function _loss_value end
 
+# `evolution_gradient` with one more argument in front. Where it is false, `ports` is `nothing`, which saves a tenth or more of the
+# time. It is no keyword, since the derivatives along `wrt` need the ports. The methods are in the same extension.
+function _loss_gradient end
+
 # A gate loss with the numbers of the kept states as its labels, so that a run looks these up once, in the same extension.
 function _numbered end

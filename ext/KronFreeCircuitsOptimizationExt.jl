@@ -9,7 +9,7 @@ using ForwardDiff: ForwardDiff
 using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
 using KronFreeCircuits: System, Node
-using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, evolution_gradient, _loss_value, _numbered,
+using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered,
                                       _parameters, _with_parameters, _pull
 import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency
 
@@ -241,7 +241,7 @@ function _evaluate(problem, u, with_gradient)
     end
     pulses = [isempty(x) ? m.start : _with_parameters(m.start, m.free, first.(x)) for (m, x) in zip(moving, moved)]
     args = (problem.loss, problem.sys, _drives_at(problem, pulses), problem.ψ0..., problem.T, problem.node)
-    r = with_gradient ? evolution_gradient(args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
+    r = with_gradient ? _loss_gradient(false, args...; problem.kwargs...) : (; value=_loss_value(args...; problem.kwargs...))
     problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
         "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
     # nothing in the run can lower a pulse that is held, so it gets no penalty

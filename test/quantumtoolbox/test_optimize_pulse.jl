@@ -149,16 +149,14 @@ end
     @test eg_pop(ψ)[1] ≈ r.check atol = 1e-8
 end
 
-# A loss that keeps the states it was called with and counts the calls of evolution_gradient, each with one solve backward in time
+# A loss that keeps the states it was called with and counts the solves backward in time, one in each gradient. All go without the ports
 struct OPCounted
     seen::Vector{Any}
     gradients::Base.RefValue{Int}
 end
 (l::OPCounted)(ψ) = (push!(l.seen, copy(ψ)); eg_loss(ψ))
-function KronFreeCircuits.TimeEvolution.evolution_gradient(l::OPCounted, sys::KronFreeCircuits.System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node; kw...)
-    l.gradients[] += 1
-    return invoke(evolution_gradient, Tuple{Any,KronFreeCircuits.System,AbstractVector,QuantumObject,Real,Node}, l, sys, drives, ψ0, T, node; kw...)
-end
+KronFreeCircuits.TimeEvolution._loss_gradient(with_ports, l::OPCounted, sys, drives, ψ0, T, node; kw...) =
+    (l.gradients[] += !with_ports; KronFreeCircuits.TimeEvolution._loss_gradient(with_ports, ψ -> l(ψ), sys, drives, ψ0, T, node; kw...))
 @testset "optimize_pulse simulates no more than its solver needs ($name)" for (name, solver, basis) in (
         ("a line search on values", nothing, :dressed), ("the same in the bare basis", nothing, :bare),
         ("a line search on gradients", LBFGS(), :dressed), ("no gradients", SimulatedAnnealing(), :dressed))   # this one goes back to a point that it left
@@ -296,6 +294,7 @@ end
     @test_throws "pulse first" op_run([EG_KEYS[1] => ((x, θ) -> x, OP_START)])
     @test_throws "got a tuple" op_run([EG_KEYS[1] => (OP_START,)])
     @test_throws "wrt" op_run(; wrt=:g)
+    @test_throws "with_ports" op_run(; with_ports=true)                   # the switch inside evolution_gradient is no keyword
     @test_throws "derivative along cosine" op_run([EG_KEYS[1] => (OP_START, (x, θ) -> x + 0sqrt(zero(x)))])
     @test_throws "leave out ψ0" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]); max_amplitude=0.4)
     @test_throws "second derivatives" op_run(; solver=Newton())

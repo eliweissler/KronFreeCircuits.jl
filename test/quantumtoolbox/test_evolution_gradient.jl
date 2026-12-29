@@ -114,6 +114,24 @@ eg_pop(ψ) = (sum(eg_weights(ψ) .* abs2.(ψ)), 2 .* eg_weights(ψ) .* ψ)
     end
 end
 
+# What optimize_pulse asks for. The switch is no keyword, so a user cannot turn off what `ports` holds
+@testset "the gradient without the derivatives along the ports" begin
+    without(loss, sys, d, start...; kw...) = KronFreeCircuits.TimeEvolution._loss_gradient(false, loss, sys, d, start..., EG_T, sys.root.node; kw...)
+    transmons = eg_solve(eg_root()); fluxonium = materialize(eg_grid(EG_CHARGE), EG_FLUXONIUM, EG_FLUX_θ); charge = [EG_CHARGE => (_, t) -> 0.12eg_env(t) * cos(2π * 1.7t)]
+    for (sys, d, forms) in ((transmons, eg_drives(), ((eg_loss, qt_ket(transmons, EG_LABELS)), (gate_loss([0 1; 1 0], [(1, 1), (2, 1)]),))), (fluxonium, charge, ((eg_pop, EG_TWO),))),
+            (loss, start...) in forms, noisy in (false, true)
+        n = length(energies(sys)); rates = noisy ? (; jumps=fill(1e-4, n, n), dephasing=fill(1e-4, n)) : (;)
+        a, b = evolution_gradient(loss, sys, d, start..., EG_T; rates...), without(loss, sys, d, start...; rates...)
+        @test keys(a) == keys(b) && length(a.ports) == length(d) && b.ports === nothing
+        @test all(k -> getfield(a, k) == getfield(b, k), filter(!=(:ports), keys(a)))
+    end
+    @test_throws "wrt" without(eg_loss, transmons, eg_drives(), qt_ket(transmons, EG_LABELS); wrt=:g)
+    for basis in (:dressed, :bare)
+        @test_throws "with_ports" evolution_gradient(eg_loss, transmons, eg_drives(), qt_ket(transmons, EG_LABELS; basis), EG_T; basis, with_ports=false)
+        @test_throws "with_ports" evolution_gradient(gate_loss([0 1; 1 0], [1, 2]), transmons, eg_drives(), EG_T; basis, with_ports=false)
+    end
+end
+
 @testset "evolution_gradient without a drive is the phase of each level" begin
     sys = eg_solve(eg_root()); E = energies(sys); ψ0 = Qobj(fill(1 / 3, 9); dims=9)
     r = evolution_gradient(eg_loss, sys, [], ψ0, EG_T)
@@ -235,7 +253,7 @@ end
     n, m, scale = 5, 2, 0.4; ω = 1.0:n; hermitian(k) = (P = [cis(k * a * b^2) for a in 1:n, b in 1:n]; P + P')
     ports = [T <: Real ? real(hermitian(k)) : hermitian(k) for k in (0.3, 0.7)]; fs = [(p, t) -> cos(3t), (p, t) -> 0.3 + t^2]
     x(t) = [cis(a * j * t) for a in 1:n, j in 1:m]; y(t) = [(a + im * j) * cis(-2a * t) for a in 1:n, j in 1:m]
-    block = eg_block(K, (n, m), (n, m)); integral = EG_X.GradientIntegral(Array, ports, collect(ω), block)
+    block = eg_block(K, (n, m), (n, m)); integral = EG_X.GradientIntegral(Array, ports, collect(ω), block, true)
     add_block() = EG_X._add_block!(integral, Array, block, fs, nothing, scale)
     points = [(1.0 - 0.13j, 0.05j) for j in 1:7]
     foreach(((t, w),) -> EG_X._add_point!(add_block, block, ((ψ, t) -> ψ .= x(t), (ψ, t) -> ψ .= y(t)), t, w), points)

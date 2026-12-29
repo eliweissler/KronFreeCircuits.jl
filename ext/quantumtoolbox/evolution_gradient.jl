@@ -16,17 +16,24 @@
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
 # The bare basis has no matrix G and stores no states, see bare_gradient.jl.
 
-function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real,
-                            node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, shortest_feature=nothing, wrt=(),
-                            params=QuantumToolbox.NullParameters(), reltol=1e-6, abstol=reltol / 10, alg=QuantumToolbox.DP5(),
-                            tstops=Float64[], jumps=nothing, dephasing=nothing)
+evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
+    TimeEvolution._loss_gradient(true, loss, sys, drives, ψ0, T, node; kwargs...)
+evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...) =
+    TimeEvolution._loss_gradient(true, loss, sys, drives, T, node; kwargs...)
+
+function TimeEvolution._loss_gradient(with_ports, loss, sys, drives, ψ0, T, node; basis::Symbol=:dressed, on=Array,
+                                      shortest_feature=nothing, wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6,
+                                      abstol=reltol / 10, alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
     loss isa TimeEvolution.GateLoss && _no_start()
+    drives isa AbstractVector || _drives_form(drives)
     _check_node(sys, node)
     _check_basis(basis); _check_on(on)
     _check_drives(drives)
     basis === :bare && return _bare_gradient(loss, sys, drives, ψ0, T, node; on, shortest_feature, wrt, params, reltol, abstol,
                                              alg, tstops, jumps, dephasing)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
+    with_ports || isempty(dcircuit) || throw(ArgumentError(
+        "the derivatives along wrt need those along the ports. Leave out wrt or call evolution_gradient"))
     (; E, fs, ports, noise, problem, frame) =
         _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
     n = length(E)
@@ -42,7 +49,7 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     dT = slope((E .- minimum(E)) .* ψT) + sum(fs[k](params, T) * slope(ports[k] * ψT) for k in eachindex(fs); init=0.0)
     noise === nothing || (dT += _noise_rate(noise, forward.u[end]))
 
-    Ω = adapt(on, frame.ω); block = PointBlock(forward.u[end], forward.u[end]); integral = GradientIntegral(on, ports, Ω, block)
+    Ω = adapt(on, frame.ω); block = PointBlock(forward.u[end], forward.u[end]); integral = GradientIntegral(on, ports, Ω, block, with_ports)
     adjoint = noise === nothing ? problem.f : SciMLBase.ODEFunction{true}() do dy, y, p, t
         problem.f(dy, y, p, t); forward(noise.ψ, t)                         # not x, a lazy interpolation calls this too
         _subtract_noise!(dy, noise, noise.ψ, 1 / scale)
@@ -73,29 +80,26 @@ function evolution_gradient(loss, sys::System, drives::AbstractVector, ψ0::Quan
     dR, dg = adapt(Array, (dR, dg))
     _warn_unreliable(reached, added, n)
 
-    dE, dP = adapt(Array, integral.energies), [adapt(Array, dP) for dP in integral.port_sums]
+    dE, dP = adapt(Array, integral.energies), with_ports ? [adapt(Array, dP) for dP in integral.port_sums] : nothing
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
     times, weights, drive_cotangents = _in_order(block, integral.drives)
     return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
             drives=drive_cotangents, jumps=dR, dephasing=dg, top_population=reached)
 end
-evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
-    _drives_form(drives)
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
 _check_basis(basis) = basis in (:dressed, :bare) || throw(ArgumentError("basis must be :dressed or :bare, got :$basis"))
 
 # A gate loss sees the block of the final states on the dressed states of its labels, and the evolution starts from the same
 # states. These are the columns of W, in either basis.
-function evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node;
-                            basis::Symbol=:dressed, on=Array, kwargs...)
+function TimeEvolution._loss_gradient(with_ports, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed, kwargs...)
     W, ψ0 = _gate_start(loss, sys, node, basis)
     function on_states(ψ)
         J, B = TimeEvolution._gate_cotangent(loss, W' * ψ)
         return J, W * B
     end
-    return evolution_gradient(on_states, sys, drives, ψ0, T, node; basis, on, kwargs...)
+    return TimeEvolution._loss_gradient(with_ports, on_states, sys, drives, ψ0, T, node; basis, kwargs...)
 end
 function _gate_start(loss, sys, node, basis)
     _check_node(sys, node)
@@ -219,14 +223,14 @@ struct GradientIntegral{T,A,RM,V}
     right::RM
     product::A
     energies::V
-    port_sums::Vector{A}
+    port_sums::Vector{A}                  # empty without the derivatives along the ports
     drives::Vector{Vector{Float64}}       # per drive, the weight of each point times ∂J/∂f_k(t)
 end
-function GradientIntegral(on, ports::Vector{<:AbstractMatrix{T}}, ω, block) where {T}
+function GradientIntegral(on, ports::Vector{<:AbstractMatrix{T}}, ω, block, with_ports) where {T}
     n = length(ω); columns = 2length(first(block.states)) ÷ n; none(T, d...) = fill!(similar(ω, T, d...), 0)
     left, right = none(T, n, columns), none(Float64, n, columns); A = typeof(left)
     return GradientIntegral{T,A,typeof(right),typeof(ω)}(A[adapt(on, P) for P in ports], ω, left, right, similar(left), none(Float64, n),
-                                                         A[none(T, n, n) for _ in ports], [Float64[] for _ in ports])
+                                                         A[none(T, n, n) for _ in ports if with_ports], [Float64[] for _ in ports])
 end
 
 # The points of a block added to the integrals. This turns the states of the block into the lab frame.
@@ -240,12 +244,13 @@ function _add_block!(integral::GradientIntegral{T}, on, block, fs, params, scale
     R[:, 1:m, :] .= imag.(x); R[:, m+1:2m, :] .= .-real.(x)
     product .= left .* right
     energies .+= real.(vec(sum(product; dims=2)))
-    for (P, f, d, total) in zip(ports, fs, drives, port_sums)
+    for (k, (P, f, d)) in enumerate(zip(ports, fs, drives))
         mul!(_real_rows(product), _real_rows(P), right)
         product .= conj.(product) .* left
         append!(d, real.(vec(adapt(Array, sum(blocks(product); dims=(1, 2))))))
+        isempty(port_sums) && continue
         blocks(product) .= L .* _along(on, [f(params, t) for t in block.times])
-        mul!(_real_rows(total), _real_rows(product), transpose(right), true, true)
+        mul!(_real_rows(port_sums[k]), _real_rows(product), transpose(right), true, true)
     end
     return nothing
 end
