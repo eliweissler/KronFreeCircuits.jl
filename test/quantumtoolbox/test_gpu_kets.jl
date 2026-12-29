@@ -55,6 +55,15 @@ if CUDA.functional()
         end
     end
 
+    # The values of a drive are taken in blocks of points. This one switches so often that some blocks hold both types.
+    # The cap from shortest_feature keeps its kinks from making the steps of the host and the card differ.
+    @testset "a drive that returns an Int in one branch on the GPU" begin
+        sys = eg_solve(eg_root(9)); run(zero, on) = evolution_gradient(eg_loss, sys, [EG_KEYS[1] => (p, t) -> cos(80t) < 0 ? zero : 0.05cos(80t)^2],
+                                                                       qt_ket(sys, EG_LABELS), 1.0; shortest_feature=0.015, on)
+        gk_same(run(0, Array), run(0, CuArray))
+        for on in (Array, CuArray); a, b = run(0, on), run(0.0, on); @test a.ports == b.ports && a.drives == b.drives; end
+    end
+
     # The charge of a phase grid is imaginary, its phase is real
     @testset "a complex port on the GPU" begin
         sys = materialize(eg_grid(EG_CHARGE, EG_PHASE), EG_FLUXONIUM, EG_FLUX_θ)

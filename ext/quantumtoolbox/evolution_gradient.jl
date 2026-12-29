@@ -264,7 +264,7 @@ function _add_block!(integral::GradientIntegral{T}, on, block, fs, params, scale
         product .= conj.(product) .* left
         append!(d, real.(vec(sum(blocks(product); dims=(1, 2)))))
         isempty(port_sums) && continue
-        blocks(product) .= L .* _along(on, _values(f, params, block.times))
+        blocks(product) .= L .* _along(on, Float64.(_values(f, params, block.times)))   # an Int from one branch too
         mul!(_real_rows(port_sums[k]), _real_rows(product), transpose(right), true, true)
     end
     return nothing
