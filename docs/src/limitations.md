@@ -53,6 +53,10 @@ This package's functions for time evolution come with `using KronFreeCircuits.Ti
   The same goes for the rates in `jumps` and `dephasing`.
 - **No error.** The rates of `evolution_gradient` count to first order, which is good for a gate close to its target.
   It warns when they add more than 0.1 to the loss, but it cannot tell how far the gate is from its target.
+- **No error.** [`optimize_pulse`](@ref) returns a minimum near its start, and nothing says whether another start leads to a better one.
+  BFGS may also stall on a waveform with hundreds of parameters.
+- **No error.** An optimized pulse fits the model it was optimized in, with its kept states and its noise to first order.
+  Its `check` only repeats the simulation at a tighter tolerance, so check the rest as in [Checking the pulse](@ref).
 - **No error.** With `basis=:bare`, [`evolution_gradient`](@ref) takes any start state with as many rows as there are product states.
   A dressed `qt_ket` of a node that keeps every state has the same size and is read as a product state.
   [`gate_loss`](@ref) makes the right start states itself.

@@ -85,7 +85,8 @@ last check fails, `check` alone is `NaN`. An error at the start is thrown.
 
 Some things to look at before you trust a pulse
 - Repeat the last evolution with more kept states, or with `basis=:bare`. A strong pulse can use more of them than the
-  start did. A warning comes when the final pulse reaches the highest quarter of the kept states.
+  start did. A warning comes when the final pulse reaches the highest quarter of the kept states. During the run the same
+  warning can come from a pulse that was only tried.
 - The noise of `jumps` and `dephasing` counts to first order. Check the result with `drive_liouvillian` and
   [`logical_channel`](@ref).
 - The limit of the amplitude is kept on a grid with at least 200 points and 16 per period of the highest tone. The width

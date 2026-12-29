@@ -507,6 +507,136 @@ The first order is good when the rates add little and the gate is close to its t
 Check the final pulse with [`drive_liouvillian`](@ref) and [`evolve_states`](@ref), which keep all orders.
 The rates are held fixed in the derivatives along the circuit parameters.
 
+## Optimizing a pulse
+
+[`optimize_pulse`](@ref) turns a rough pulse into a good gate.
+You give it the gate, the circuit, a start pulse and the largest amplitude that your hardware can send.
+It changes the pulse with the gradient of [`evolution_gradient`](@ref) and a solver of Optimization.jl, so it needs `using OptimizationOptimJL` as well.
+
+The example is an X gate on transmon 1 in 1.8 ns, short enough that leakage matters.
+The root keeps only 16 of the 36 product states, which makes each simulation fast.
+A check at the end tells whether 16 are enough.
+
+```@example qt
+using OptimizationOptimJL
+
+small = materialize(Node([t1, t2]; solver=Dense(), keep=lowest(16), ports=[(:phi_1, nport())]), spec, sys.θ)
+X = [0 1; 1 0]
+z_phase(U) = Diagonal(cis.(-angle.(diag(U * X'))))                   # the best rotation about Z after the gate U
+xgate = gate_loss(X, qubit; correction=z_phase)                      # transmon 1 in its state 1 or 2
+nothing # hide
+```
+
+[`gate_loss`](@ref) is one minus the average gate fidelity and counts leakage as an error.
+Its labels are the logical states in the order of the rows of `X`.
+The correction takes out phases that are free, as [Phases corrected in software](@ref) explains.
+
+### A few tones first
+
+A [`TonePulse`](@ref) is a sum of tones under one envelope, a Gaussian unless you choose another.
+Start on the transition with an amplitude that is roughly right.
+For a π pulse this is about `1/(2 n₀₁ a)`, with `n₀₁` the matrix element of the port and `a` the area of the envelope in ns.
+
+```@example qt
+Tg, limit = 1.8, 0.6                                                 # the length in ns and the largest amplitude in GHz
+key = (:phi_1, nport())
+start = TonePulse(Tg; frequencies=[E[i2] - E[i1]], cosine=[0.5])
+rough = optimize_pulse(xgate, small, [key => start]; max_amplitude=limit)
+(before=rough.start_value, after=rough.value, simulations=length(rough.history))
+```
+
+The amplitudes of the cosine and the sine and the frequency have moved.
+The new pulse is `rough.pulses[1]`.
+
+### Then the whole waveform
+
+A [`WaveformPulse`](@ref) frees the whole waveform inside a frequency band.
+The band says what your hardware can send, so it has no default.
+Now is also the time to add decay and dephasing, in the tables `jumps` and `dephasing` of [`drive_liouvillian`](@ref).
+
+```@example qt
+decay = [i < j ? 2e-5 : 0.0 for i in 1:16, j in 1:16]                # into every lower state, in 1/ns
+full = WaveformPulse(rough.pulses[1], Tg; band=(13, 19))
+fine = optimize_pulse(xgate, small, [key => full]; max_amplitude=limit, jumps=decay)
+(before=fine.start_value, after=fine.value, coefficients=length(full.coefficients))
+```
+
+Almost all of the error that is left is the decay.
+`fine.drives` holds the final pulse as `port => f`, ready for the other functions of this page.
+
+A flux pulse on an inductor drives `phiport()` with `E_L` times the flux.
+Write it as `(:phi_1, phiport()) => (pulse, (x, θ) -> θ.E_L * x)`, and the amplitudes and `max_amplitude` stay in rad.
+
+With `using CUDA, cuTENSOR`, the keyword `on=CuArray` runs every simulation on a GPU.
+On an RTX A4500 a gradient with four start states was faster than on 8 CPU cores from 500 to 600 kept states in the dressed basis, and from about 350 product states of three children in the bare basis.
+
+### Checking the pulse
+
+Look at three things before you trust a pulse.
+
+The first is the accuracy of the time evolution.
+`fine.check` is the same loss at a hundred times tighter tolerances, and `optimize_pulse` warns when the two differ too much.
+
+The second is the noise.
+During the optimization it counts to first order in the rates, on top of the evolution without noise.
+That is for gates close to their target, so optimize a rough pulse without rates and add them when the gate works.
+The master equation has all orders.
+
+```@example qt
+H, ket_frame = drive_hamiltonian(small, fine.drives; frame=:interaction)
+U = logical_channel(small, H, ket_frame, qubit, Tg)                  # the gate without noise, for its phases
+L, frame = drive_liouvillian(small, fine.drives; jumps=decay)
+noisy = logical_channel(small, L, frame, qubit, Tg)
+(first_order=fine.value, master_equation=1 - average_gate_fidelity(noisy, X; correction=z_phase(U)))
+```
+
+The third is the number of kept states.
+A gate can look better than it is when the states that it leaks to are missing.
+The bare basis has all product states of the two transmons and takes no rates, so compare without them.
+
+```@example qt
+without_noise(basis) = evolution_gradient(xgate, small, fine.drives, Tg; basis, reltol=1e-9).value
+(kept_states=without_noise(:dressed), all_product_states=without_noise(:bare))
+```
+
+The 16 states promise a better gate than the 36 product states deliver.
+Here the difference is far below the decay and does no harm.
+Otherwise keep more states and run `optimize_pulse` again from `fine.pulses[1]`.
+A strong pulse can also need more states in each transmon, so solve the circuit once more with larger leaves.
+
+### Phases corrected in software
+
+A rotation about Z after a gate costs nothing when the phase of the next pulses follows it.
+The `correction` of `gate_loss` is a function that takes the gate and returns this rotation, so that such phases do not count as an error.
+For one qubit it is `z_phase` from above.
+
+For two qubits and a gate such as a CZ, each qubit has a phase of its own, and only the conditional phase that is left belongs to the gate.
+With the labels in the order below the function is
+
+```@example qt
+function cz_phases(U)
+    φ = angle.(diag(U))
+    return Diagonal(cis.([-φ[1], -φ[2], -φ[3], φ[1] - φ[2] - φ[3]]))
+end
+cz = gate_loss(Diagonal([1, 1, 1, -1]), [(1, 1), (2, 1), (1, 2), (2, 2)]; correction=cz_phases)
+nothing # hide
+```
+
+A phase has no derivative where its matrix element is zero.
+A pulse that moves nothing gives an error for that reason, so start from one that already does part of the gate.
+
+### When a run falls short
+
+- The optimizer finds a minimum near the start and not the best pulse there is.
+  Try several starts.
+- BFGS may stall on a waveform with hundreds of parameters, or still creep downward when `maxiters` ends the run.
+  `history` has the loss of every simulation and shows whether it still gains.
+  Run it again from the result, or give a narrower band.
+- `max_amplitude` is kept by a penalty, so a gate that needs more can end above it, with a warning from 1 % on.
+  Make the pulse longer then.
+- A run tries some pulses that are far too strong, and these can give the warning about the highest quarter of the kept states.
+  For the final pulse look at `top_population` in the result of [`evolution_gradient`](@ref).
+
 ## Running on a GPU
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts Hamiltonians and Liouvillians on the GPU.
