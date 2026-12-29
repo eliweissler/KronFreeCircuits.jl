@@ -145,6 +145,49 @@ end
     end
 end
 
+# A step of one's own from 1 to 3 ns under a drive with the given port, where `p` is the height of a pulse in its second half
+sp_step(alg, reltol=1e-6; p=nothing) = (; tprev=1.0, t=3.0, p, alg, opts=(; reltol), sol=(; prob=(; tspan=(0.0, 20.0))))
+sp_half(p, t) = t < 2 ? 0.0 : p
+function sp_check(P)
+    H, _ = drive_hamiltonian(SP_SYS, [EG_KEYS[1] => sp_half]; frame=:interaction); H.data.op.ops[1] .= P
+    return skipped_pulse_check(H).condition
+end
+sp_verdict(check, p) = sp_message(() -> check(1.0, 3.0, sp_step(SP_SOLVERS.DP5; p)))
+const SP_WIDE, SP_NARROW = I(9) - fill(2 / 9, 9, 9), diagm(1.0:9)         # the bound is 2.6 times the norm of the first, and the norm of the second
+
+@testset "the norm of a port is taken only when its bound fails" begin
+    for (P, ratio) in ((SP_WIDE, 23 / 9), (SP_NARROW, 1))
+        unseen = SP_X._unseen(sp_half, 1.0, 1.0, 3.0, 5, 1e-3); most = 1e-3 / (opnorm(P) * unseen)
+        @test SP_X._size_bound(P) ≈ ratio * opnorm(P)
+        check = sp_check(P)
+        @test sp_verdict(check, 0.95most / ratio) == "" && check.exact[] === nothing
+        @test sp_verdict(check, 0.95most) == "" && (check.exact[] === nothing) == (ratio == 1)
+        @test sp_verdict(check, 1.05most) != "" && occursin("up to 0.0012 rad of drive 1", sp_verdict(check, 1.2most))
+        @test sp_verdict(check, 0.95most) == "" && check(0.0, 3.0, sp_step(SP_SOLVERS.DP5; p=1.05most)) == false     # as before the norm was taken
+    end
+    @test_throws ArgumentError sp_check(fill(NaN, 9, 9))(1.0, 3.0, sp_step(SP_SOLVERS.DP5; p=0.0))
+    # a whole run that stays clear of the limit
+    H, _ = drive_hamiltonian(SP_SYS, eg_drives(); frame=:interaction); check = skipped_pulse_check(H)
+    sp_solve(H, qt_ket(SP_SYS, EG_LABELS), [0.0, EG_T]; callback=check)
+    @test check.condition.exact[] === nothing
+end
+
+@testset "tasks that share a check judge as with checks of their own" begin
+    heights = 1e-3 / SP_X._unseen(sp_half, 1.0, 1.0, 3.0, 5, 1e-3) .* range(0.1, 1.5, 24)
+    alone = [sp_verdict(sp_check(SP_WIDE), p) for p in heights]
+    @test 5 < count(isempty, alone) < 20
+    for _ in 1:20
+        check = sp_check(SP_WIDE)
+        @test fetch.([Threads.@spawn(sp_verdict(check, p)) for p in heights]) == alone
+    end
+end
+
+@testset "the bound of a norm holds after rounding" begin
+    for P in (ones(1000, 1000), fill(1e-170, 3, 3), cis.((1:50) .* (1:50)'), SP_WIDE)
+        @test 0 < SP_X._size(P) <= SP_X._size_bound(P)
+    end
+end
+
 struct SPNoOrder <: QuantumToolbox.SciMLBase.AbstractODEAlgorithm end
 struct SPOrderOne <: QuantumToolbox.SciMLBase.AbstractODEAlgorithm end
 QuantumToolbox.SciMLBase.alg_order(::SPOrderOne) = 1
@@ -156,24 +199,27 @@ QuantumToolbox.SciMLBase.alg_order(::SPOrderOne) = 1
     @test unseen(t -> 1.4 < t < 1.6 ? 1.0 : 0.0, 2) ≈ 0.2 rtol = 0.6       # the most that a fit takes away
     @test unseen(t -> 1.41 < t < 1.411 ? 1im : 0.0im, 5) ≈ 2e-3 rtol = 0.5 # what sticks out and what the fit leaves elsewhere
     # a solver of unknown order gets credit for a straight line only
-    step(alg, reltol=1e-6) = (; tprev=1.0, t=3.0, p=nothing, alg, opts=(; reltol), sol=(; prob=(; tspan=(0.0, 20.0))))
     for (f, orders) in ((t -> t, ()), (t -> t^2, (1, 2)), (t -> t^4, (1, 2)), (t -> t^5, (1, 2, 5)))
         H, _ = drive_hamiltonian(SP_SYS, [EG_KEYS[1] => (_, t) -> f(t)]; frame=:interaction); check = skipped_pulse_check(H).condition
         for (alg, order) in ((SPNoOrder(), 1), (SPOrderOne(), 1), (SP_SOLVERS.DP5, 5))
-            order in orders ? @test_throws("stepped over", check(1.0, 3.0, step(alg))) : @test(check(1.0, 3.0, step(alg)) == false)
+            order in orders ? @test_throws("stepped over", check(1.0, 3.0, sp_step(alg))) : @test(check(1.0, 3.0, sp_step(alg)) == false)
         end
     end
     # the limit, on a drive that is off for the first half of the step
-    f(p, t) = t < 2 ? 0.0 : p; size = 2π * opnorm(port(SP_SYS, EG_KEYS[1]...)) * unseen(t -> f(1.0, t), 5)
-    H, _ = drive_hamiltonian(SP_SYS, [EG_KEYS[1] => f]; frame=:interaction); check = skipped_pulse_check(H).condition
+    size = 2π * opnorm(port(SP_SYS, EG_KEYS[1]...)) * unseen(t -> sp_half(1.0, t), 5)
+    H, _ = drive_hamiltonian(SP_SYS, [EG_KEYS[1] => sp_half]; frame=:interaction); check = skipped_pulse_check(H).condition
     for (reltol, limit) in ((1e-9, 1e-3), (1e-6, 1e-3), (1e-4, 1e-2))
-        @test check(1.0, 3.0, (; step(SP_SOLVERS.DP5, reltol)..., p=0.95 * limit / size)) == false
-        @test_throws "stepped over" check(1.0, 3.0, (; step(SP_SOLVERS.DP5, reltol)..., p=1.05 * limit / size))
+        @test check(1.0, 3.0, sp_step(SP_SOLVERS.DP5, reltol; p=0.95 * limit / size)) == false
+        @test_throws "stepped over" check(1.0, 3.0, sp_step(SP_SOLVERS.DP5, reltol; p=1.05 * limit / size))
     end
 end
 
 @testset "the size of the drives" begin
-    sizes(H) = [s for (_, s) in SP_X._drives(H.data)]
+    function sizes(H)
+        strengths, bounds = ([s for (_, s) in SP_X._drives(H.data, size_of)] for size_of in (SP_X._size, SP_X._size_bound))
+        @test all(bounds .>= strengths)
+        return strengths
+    end
     d = eg_drives(); exact = [2π * opnorm(port(SP_SYS, k...)) for k in EG_KEYS]; child = [2π * opnorm(port(SP_SYS, k..., c.node)) for (k, c) in zip(EG_KEYS, SP_SYS.root.children)]
     @test sizes(drive_hamiltonian(SP_SYS, d)[1]) ≈ exact
     @test sizes(drive_hamiltonian(SP_SYS, d; frame=:interaction)[1]) ≈ exact

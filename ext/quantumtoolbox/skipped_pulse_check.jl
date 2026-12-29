@@ -4,7 +4,8 @@
 # its steps grow without limit, so a pulse between those times is lost without a trace. A solver of order p integrates a
 # drive exactly when it is a polynomial of degree below p in the step. With Πf the least squares fit by such a polynomial,
 #     U = 2π ‖P‖ ∫ |f − Πf| dt
-# bounds in rad how far the part of the drive f P that the solver may not have seen could turn the state in that step.
+# bounds in rad how far the part of the drive f P that the solver may not have seen could turn the state in that step. ‖P‖ takes
+# an SVD, so a step is first judged by a cheap upper bound of it, and by ‖P‖ itself only if that fails.
 
 const UNSEEN = 1e-3                                                        # rad, the least that counts as a skipped pulse
 const SAMPLES = 20_000                                                     # in the whole solve, without shortest_feature
@@ -12,14 +13,17 @@ const SAMPLES = 20_000                                                     # in 
 function skipped_pulse_check(H::AbstractQuantumObject; shortest_feature=nothing)
     shortest_feature === nothing || shortest_feature isa Real && 0 < shortest_feature < Inf ||
         throw(ArgumentError("shortest_feature must be a positive and finite time in ns, got $(repr(shortest_feature))"))
-    drives = _drives(H.data)
+    drives = _drives(H.data, _size_bound); exact = Ref{Any}(nothing); building = ReentrantLock()
     function check(u, _, solve)
         from, to = minmax(solve.tprev, solve.t)
         spacing = shortest_feature === nothing ? abs(-(solve.sol.prob.tspan...)) / SAMPLES : shortest_feature / 4
         limit = max(UNSEEN, 100 * minimum(solve.opts.reltol))
         order = max(2, floor(Int, _solver_order(solve.alg)))               # any solver sees both ends of a step
-        for (k, (f, strength)) in enumerate(drives)
-            U = strength * _unseen(f, solve.p, from, to, order, spacing)
+        for (k, (f, bound)) in enumerate(drives)
+            unseen = _unseen(f, solve.p, from, to, order, spacing)
+            bound * unseen <= limit && continue
+            strengths = @lock building (exact[] = @something exact[] last.(_drives(H.data, _size)))      # tasks may share this check
+            U = strengths[k] * unseen
             U <= limit || iszero(u) || _skipped_pulse(k, f, from, to, U)   # a state of zero stays zero under any drive
         end
         return false                                                       # so the solve goes on untouched
@@ -49,25 +53,25 @@ end
 const FOUR_POINTS = _gauss_rule(4)
 _legendre(k, x) = k == 0 ? one(x) : k == 1 ? x : ((2k - 1) * x * _legendre(k - 1, x) - (k - 1) * _legendre(k - 2, x)) / k
 
-# The drives in an operator, as pairs of f(p, t) and 2π ‖P‖, twice that for a commutator with a density
-_drives(::Union{AbstractArray,KronFreeApply}) = []
-_drives(L::KronFreeSciMLOperator) = _drives(L.op)
-_drives(A::Union{InteractionApply,DressedInteraction}) = _drives(A.fs, A.ops, 1)
-_drives(A::DressedLiouvillian) = _drives(A.fs, A.ops, 2)
-_drives(A::BareLiouvillian) = _drives(A.fs, A.ops, 4π)                     # its operators come without the 2π
-_drives(A::DressedCollapse) = _drives(A.tables)
-_drives(A::BareFast) = _drives(A.ref)
-_drives(fs::Tuple, ops::Tuple, scale) = Any[f => scale * _size(P) for (f, P) in zip(fs, ops)]
+# The drives in an operator, as pairs of f(p, t) and 2π ‖P‖, twice that for a commutator with a density. `size_of` gives ‖P‖
+_drives(::Union{AbstractArray,KronFreeApply}, size_of) = []
+_drives(L::KronFreeSciMLOperator, size_of) = _drives(L.op, size_of)
+_drives(A::Union{InteractionApply,DressedInteraction}, size_of) = _drives(A.fs, A.ops, 1, size_of)
+_drives(A::DressedLiouvillian, size_of) = _drives(A.fs, A.ops, 2, size_of)
+_drives(A::BareLiouvillian, size_of) = _drives(A.fs, A.ops, 4π, size_of)   # its operators come without the 2π
+_drives(A::DressedCollapse, size_of) = _drives(A.tables, size_of)
+_drives(A::BareFast, size_of) = _drives(A.ref, size_of)
+_drives(fs::Tuple, ops::Tuple, scale, size_of) = Any[f => scale * size_of(P) for (f, P) in zip(fs, ops)]
 # QuantumToolbox's own operators, sums of matrices with coefficients
-function _drives(A::SMO.AbstractSciMLOperator)
+function _drives(A::SMO.AbstractSciMLOperator, size_of)
     SMO.isconstant(A) && return []
-    A isa SMO.AddedOperator && return reduce(vcat, map(_drives, A.ops))
+    A isa SMO.AddedOperator && return reduce(vcat, map(O -> _drives(O, size_of), A.ops))
     if A isa SMO.TensorProductOperator && count(!SMO.isconstant, A.ops) == 1             # P ⊗ 1, one side of a commutator
-        return Any[f => strength * prod(_size, filter(SMO.isconstant, A.ops)) for O in A.ops for (f, strength) in _drives(O)]
+        return Any[f => strength * prod(size_of, filter(SMO.isconstant, A.ops)) for O in A.ops for (f, strength) in _drives(O, size_of)]
     elseif A isa SMO.ScaledOperator && SMO.isconstant(A.λ)
-        return Any[f => abs(convert(Number, A.λ)) * strength for (f, strength) in _drives(A.L)]
+        return Any[f => abs(convert(Number, A.λ)) * strength for (f, strength) in _drives(A.L, size_of)]
     elseif A isa SMO.ScaledOperator && A.L isa Union{SMO.MatrixOperator,KronFreeSciMLOperator} && SMO.isconstant(A.L)
-        return Any[((p, t) -> convert(Number, SMO.update_coefficients(A.λ, nothing, p, t))) => _size(A.L)]
+        return Any[((p, t) -> convert(Number, SMO.update_coefficients(A.λ, nothing, p, t))) => size_of(A.L)]
     end
     throw(ArgumentError("the drives in this object cannot be read, so skipped pulses would stay unnoticed. Build it with " *
                         "drive_hamiltonian or drive_liouvillian, or solve without the check by sesolve or mesolve"))
@@ -80,5 +84,10 @@ _size(A::KronFreeApply) = A.scale * (_size(A.H) + abs(A.shift))
 _size(H::KronFreeOperator) = sum(KronFreeCircuits._axis_terms(H); init=0.0) do t
     abs(t.coeff) * prod(_size(KronFreeCircuits.dense(op)) for (_, op) in t.factors; init=1.0)
 end
-_size(P::AbstractMatrix) =
-    KronFreeCircuits.issparse(P) || size(P, 1) > 1000 ? sqrt(opnorm(P, 1) * opnorm(P, Inf)) : opnorm(Array(P))
+_size(P::AbstractMatrix) = _takes_svd(P) ? opnorm(Array(P)) : sqrt(opnorm(P, 1) * opnorm(P, Inf))
+_takes_svd(P) = P isa AbstractMatrix && !KronFreeCircuits.issparse(P) && size(P, 1) <= 1000
+
+# An upper bound where the norm takes an SVD, and `_size` for all else. Where the two are equal, rounding put the bound below the
+# computed norm in 10% of the matrices tried, by up to 2e-14 of it, hence the margin. The roots are taken apart so that a tiny
+# matrix does not underflow to zero.
+_size_bound(P) = _takes_svd(P) ? sqrt(opnorm(P, 1)) * sqrt(opnorm(P, Inf)) * (1 + 1e-10) : _size(P)
