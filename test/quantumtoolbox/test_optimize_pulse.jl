@@ -319,10 +319,10 @@ end
     @test_throws "pulse first" op_run([EG_KEYS[1] => ((x, θ) -> x, OP_START)])
     @test_throws "got a tuple" op_run([EG_KEYS[1] => (OP_START,)])
     @test_throws "wrt" op_run(; wrt=:g)
-    for name in (:max_iters, :noise, :ports, :with_ports, :run, :maxlog)  # the last four are names inside the package
+    for name in (:max_iters, :noises, :ports, :with_ports, :run, :maxlog)  # the last four are names inside the package
         @test_throws ["ArgumentError", "optimize_pulse has no keyword $name", "maxiters", "jumps"] op_run(; (; name => 3)...)
     end
-    @test !occursin("wrt", sprint(showerror, try op_run(; noise=1) catch e; e end))
+    @test !occursin("wrt", sprint(showerror, try op_run(; noises=1) catch e; e end))
     @test_throws "derivative along cosine" op_run([EG_KEYS[1] => (OP_START, (x, θ) -> x + 0sqrt(zero(x)))])
     @test_throws "leave out ψ0" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]); max_amplitude=0.4)
     @test_throws "second derivatives" op_run(; solver=Newton())

@@ -312,9 +312,9 @@ end
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); d = eg_drives()
     grad(loss=eg_loss, sys=sys, d=d, ψ0=ψ0, T=EG_T; kw...) = evolution_gradient(loss, sys, d, ψ0, T; kw...)
     @test_throws "drives must be a Vector" grad(eg_loss, sys, d[1])
-    for name in (:noise, :shortest_features, :ports, :with_ports, :run, :maxlog, :maxiters), f in (grad, (; kw...) -> evolution_gradient(gate_loss([0 1; 1 0], [1, 2]), sys, d, EG_T; kw...))
+    for name in (:noises, :shortest_features, :ports, :with_ports, :run, :maxlog, :maxiters), f in (grad, (; kw...) -> evolution_gradient(gate_loss([0 1; 1 0], [1, 2]), sys, d, EG_T; kw...))
         @test_throws ArgumentError("evolution_gradient has no keyword $name. Its keywords are basis, on, shortest_feature, wrt, params, reltol, abstol, " *
-                                   "alg, tstops, jumps, dephasing") f(; (; name => :first_order)...)
+                                   "alg, tstops, jumps, dephasing, noise") f(; (; name => :first_order)...)
     end
     for basis in (:dressed, :bare)                                          # the form of a drive that optimize_pulse takes
         @test_throws ["ArgumentError", "optimize_pulse", "result.drives", "(p, t) ->"] grad(eg_loss, sys, [EG_KEYS[1] => (eg_f1, (x, θ) -> x)]; basis)

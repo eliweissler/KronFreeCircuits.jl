@@ -15,9 +15,11 @@
 # states also move as fast as the solver can follow, so the number of Gauss points in each panel goes with its order.
 #
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
+# The master equation gives the same integrals with the columns of densities, see master_gradient.jl.
 # The bare basis has no matrix G and stores no states, see bare_gradient.jl.
 
-evolution_gradient(loss, sys::System, drives, ψ0::QuantumObject, T::Real, node::Node=sys.root.node; kwargs...) =
+const Start = Union{QuantumObject,AbstractVector}                          # kets, or densities for the master equation
+evolution_gradient(loss, sys::System, drives, ψ0::Start, T::Real, node::Node=sys.root.node; kwargs...) =
     _direct_gradient(loss, sys, drives, ψ0, T, node; kwargs...)
 evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...) =
     _direct_gradient(loss, sys, drives, T, node; kwargs...)
@@ -28,18 +30,32 @@ end
 
 function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basis::Symbol=:dressed, on=Array, shortest_feature=nothing,
                                       wrt=(), params=QuantumToolbox.NullParameters(), reltol=1e-6, abstol=reltol / 10,
-                                      alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+                                      alg=QuantumToolbox.DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing, noise=:first_order)
     loss isa TimeEvolution.GateLoss && _no_start()
     drives isa AbstractVector || _drives_form(drives)
     _check_node(sys, node)
-    _check_basis(basis); _check_on(on)
+    _check_basis(basis); _check_on(on); _check_noise(noise, basis)
     _check_drives(drives)
-    basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; on, shortest_feature, wrt, params, reltol, abstol,
-                                             alg, tstops, jumps, dephasing)
-    with_ports = run === nothing
+    options = (; on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
+    basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; wrt, options...)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
-    with_ports || isempty(dcircuit) || throw(ArgumentError(
+    run === nothing || isempty(dcircuit) || throw(ArgumentError(
         "the derivatives along wrt need those along the ports. Leave out wrt or call evolution_gradient"))
+    gradient = noise === :master ? _master_gradient : _ket_gradient
+    return gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, options...)
+end
+const EVOLUTION_KEYWORDS = Base.kwarg_decl(only(methods(TimeEvolution._loss_gradient)))      # it has one method so far
+TimeEvolution._evolution_keywords() = EVOLUTION_KEYWORDS
+@noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
+function _check_noise(noise, basis)
+    noise in (:first_order, :master) || throw(ArgumentError("noise must be :first_order or :master, got $(repr(noise))"))
+    noise === :master && basis === :bare &&
+        _dressed_only("noise=:master", "The master equation has no gradient in the bare basis, and drive_liouvillian evolves densities there")
+end
+
+# Kets without noise, or with noise to first order
+function _ket_gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
+    with_ports = run === nothing
     (; E, fs, ports, noise, problem, frame) =
         _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
     n = length(E)
@@ -87,35 +103,44 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     dR, dg = adapt(Array, (dR, dg)); top_population = maximum(reached)
     _warn_unreliable(run, top_population, added, n)
 
+    integrals = _collected(integral, block, E, with_ports, dcircuit)
+    return (; value=value + added, noise=added, integrals.parameters, T=dT, integrals.energies, integrals.ports, integrals.times,
+            integrals.weights, integrals.drives, jumps=dR, dephasing=dg, top_population)
+end
+
+# What the integrals give of the result, on the host
+function _collected(integral, block, E, with_ports, dcircuit)
     dE, dP = adapt(Array, integral.energies), with_ports ? [adapt(Array, dP) for dP in integral.port_sums] : nothing
     dE[argmin(E)] -= sum(dE)                                               # the energies count from the lowest one
     parameters = map(d -> dot(dE, d.energies) + sum(real.(dot.(dP, d.ports)); init=0.0), dcircuit)
-    times, weights, drive_cotangents = _in_order(block, integral.drives)
-    return (; value=value + added, noise=added, parameters, T=dT, energies=dE, ports=dP, times, weights,
-            drives=drive_cotangents, jumps=dR, dephasing=dg, top_population)
+    times, weights, drives = _in_order(block, integral.drives)
+    return (; parameters, energies=dE, ports=dP, times, weights, drives)
 end
-const EVOLUTION_KEYWORDS = Base.kwarg_decl(only(methods(TimeEvolution._loss_gradient)))      # it has one method so far
-TimeEvolution._evolution_keywords() = EVOLUTION_KEYWORDS
-@noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 
 # A gate loss sees the block of the final states on the dressed states of its labels, and the evolution starts from the same
-# states. These are the columns of W, in either basis.
-function TimeEvolution._loss_gradient(run, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed, kwargs...)
-    W, ψ0 = _gate_start(loss, sys, node, basis)
+# states. These are the columns of W, in either basis. The master equation starts from the matrices of a basis on them.
+function TimeEvolution._loss_gradient(run, loss::TimeEvolution.GateLoss, sys, drives, T, node; basis::Symbol=:dressed,
+                                      noise=:first_order, kwargs...)
+    W, start = _gate_start(loss, sys, node, basis, noise)
     on_states = OwnStart() do ψ
-        J, B = TimeEvolution._gate_cotangent(loss, W' * ψ)
-        return J, W * B
+        J, B = TimeEvolution._gate_cotangent(loss, _logical_block(W, ψ))
+        return J, _from_block(W, B)
     end
-    return TimeEvolution._loss_gradient(run, on_states, sys, drives, ψ0, T, node; basis, kwargs...)
+    return TimeEvolution._loss_gradient(run, on_states, sys, drives, start, T, node; basis, noise, kwargs...)
 end
 struct OwnStart{F}; f::F; end                                              # f of the final states that began in the states of a gate loss
 (g::OwnStart)(ψ) = g.f(ψ)
-function _gate_start(loss, sys, node, basis)
-    _check_node(sys, node); _check_basis(basis)                            # first, or the labels would get the blame
+function _gate_start(loss, sys, node, basis, noise)
+    _check_node(sys, node); _check_basis(basis); _check_noise(noise, basis)      # first, or the labels would get the blame
     N = _basis_dim(sys, node, basis, length(energies(sys, node)))
-    W = _logical_states(sys, node, Frame(nothing, false, basis), loss.labels, N)
-    return W, Qobj(W; type=Operator(), dims=((N,), (size(W, 2),)))
+    W = _logical_states(sys, node, Frame(nothing, false, basis), loss.labels, N); d = size(W, 2)
+    noise === :master && return W, [Qobj(W * B * W'; dims=N) for B in TimeEvolution._hermitian_basis(d)]
+    return W, Qobj(W; type=Operator(), dims=((N,), (d,)))
 end
+_logical_block(W, ψ::AbstractMatrix) = W' * ψ
+_logical_block(W, ρ::AbstractArray{<:Number,3}) = stack(W' * x * W for x in eachslice(ρ; dims=3))
+_from_block(W, B::AbstractMatrix) = W * B
+_from_block(W, B::AbstractArray{<:Number,3}) = stack(W * b * W' for b in eachslice(B; dims=3))
 function TimeEvolution._numbered(loss::TimeEvolution.GateLoss, sys::System, node::Node)
     _check_node(sys, node)
     labels = _logical_indices(sys, node, loss.labels, length(energies(sys, node)))
@@ -123,22 +148,26 @@ function TimeEvolution._numbered(loss::TimeEvolution.GateLoss, sys::System, node
 end
 
 # The `value` of evolution_gradient from the solve forward in time alone, for the same loss
-function TimeEvolution._loss_value(loss, sys::System, drives::AbstractVector, ψ0::QuantumObject, T::Real, node::Node=sys.root.node;
+function TimeEvolution._loss_value(loss, sys::System, drives::AbstractVector, ψ0::Start, T::Real, node::Node=sys.root.node;
                                    alg=QuantumToolbox.DP5(), run=nothing, kwargs...)
     loss isa TimeEvolution.GateLoss && _no_start()
     return _forward_value(ψ -> first(_checked_loss(loss(copy(ψ)), ψ)), sys, drives, ψ0, T, node; alg, run, kwargs...)
 end
 function TimeEvolution._loss_value(loss::TimeEvolution.GateLoss, sys::System, drives::AbstractVector, T::Real,
                                    node::Node=sys.root.node; basis::Symbol=:dressed, on=Array, alg=QuantumToolbox.DP5(),
-                                   run=nothing, kwargs...)
-    W, ψ0 = _gate_start(loss, sys, node, basis)
-    return _forward_value(OwnStart(ψ -> TimeEvolution._value(loss, W' * ψ)), sys, drives, ψ0, T, node; basis, on, alg, run, kwargs...)
+                                   run=nothing, noise=:first_order, kwargs...)
+    W, start = _gate_start(loss, sys, node, basis, noise)
+    value = OwnStart(ψ -> TimeEvolution._value(loss, _logical_block(W, ψ)))
+    return _forward_value(value, sys, drives, start, T, node; basis, on, alg, run, noise, kwargs...)
 end
-function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, alg, run, kwargs...)
+function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, noise=:first_order, kwargs...)
     _check_node(sys, node)
-    _check_basis(basis); _check_on(on)
+    _check_basis(basis); _check_on(on); _check_noise(noise, basis)
     _check_drives(drives)
-    basis === :bare && return _bare_value(value, sys, drives, ψ0, T, node; on, alg, run, kwargs...)
+    forward_value = basis === :bare ? _bare_value : noise === :master ? _master_value : _ket_value
+    return forward_value(value, sys, drives, ψ0, T, node; on, kwargs...)
+end
+function _ket_value(value, sys, drives, ψ0, T, node; on, alg, run, kwargs...)
     (; E, noise, problem, frame) = _forward_problem(sys, drives, ψ0, T, node; on, kwargs...)
     forward = _solve_forward(problem, alg; dense=noise !== nothing)
     added = 0.0
@@ -161,16 +190,20 @@ end
 function _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
                           abstol=reltol / 10, tstops=Float64[], jumps=nothing, dephasing=nothing)
     E = energies(sys, node); n = length(E)
-    fs = [AnyDrive(RealCoefficient(f, i, string(k), _real_gradient)) for (i, (k, f)) in enumerate(drives)]
-    ports = [_drive_port(sys, k, node, n) for (k, _) in drives]
-    R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
-    ports = Matrix{R}[P for P in ports]
+    fs, ports = _coefficients_and_ports(sys, drives, node, n)
     _check_start(ψ0, n, T)
     noise = _first_order_noise(jumps, dephasing, ψ0, on)
     H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; frame=:interaction, on)
     problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
                              callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
     return (; E, fs, ports, noise, problem, frame)
+end
+# The coefficients, which must be real, and the ports on the kept states. If one port is complex, all of them are
+function _coefficients_and_ports(sys, drives, node, n)
+    fs = [AnyDrive(RealCoefficient(f, i, string(k), _real_gradient)) for (i, (k, f)) in enumerate(drives)]
+    ports = [_drive_port(sys, k, node, n) for (k, _) in drives]
+    R = any(P -> eltype(P) <: Complex, ports) ? ComplexF64 : Float64
+    return fs, Matrix{R}[P for P in ports]
 end
 _start_on(on, ψ0) = Qobj(adapt(on, Array{ComplexF64}(ψ0.data)); type=ψ0.type, dims=ψ0.dimensions)
 function _solve_forward(problem, alg; dense)
@@ -366,13 +399,16 @@ function _drive_port(sys, key, node, n)
 end
 
 function _check_start(ψ0, n, T, basis=:dressed)
+    ψ0 isa AbstractVector && throw(ArgumentError("a vector of start densities needs noise=:master. With noise=:first_order the start " *
+                                                 "is a ket or a stack of kets from qt_ket"))
     isket(ψ0) || isoper(ψ0) || throw(ArgumentError("the start state must be a ket or a stack of kets from qt_ket, got a $(ψ0.type)"))
     size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node " *
         (basis === :dressed ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
          "has $n product states. Build it with qt_ket and basis=:bare, or from columns of eigenvectors(sys, node)")))
-    0 < T < Inf || throw(ArgumentError("T must be positive and finite, got $T"))
+    _check_length(T)
     return nothing
 end
+_check_length(T) = 0 < T < Inf || throw(ArgumentError("T must be positive and finite, got $T"))
 
 # What the loss returned, checked against the final states ψ
 function _checked_loss(result, ψ)

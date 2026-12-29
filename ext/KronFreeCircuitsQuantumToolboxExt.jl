@@ -995,6 +995,7 @@ include("quantumtoolbox/logical_channel.jl")
 include("quantumtoolbox/top_population.jl")
 include("quantumtoolbox/first_order_noise.jl")
 include("quantumtoolbox/evolution_gradient.jl")
+include("quantumtoolbox/master_gradient.jl")
 include("quantumtoolbox/bare_gradient.jl")
 include("quantumtoolbox/skipped_pulse_check.jl")
 

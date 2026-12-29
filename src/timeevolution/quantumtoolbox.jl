@@ -470,12 +470,14 @@ function top_population end
 
 """
     evolution_gradient(loss, sys, drives, ψ0, T, node=root; basis=:dressed, on=Array, shortest_feature=nothing, wrt=(),
-                       params, reltol=1e-6, abstol=reltol/10, alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing)
+                       params, reltol=1e-6, abstol=reltol/10, alg=DP5(), tstops=Float64[], jumps=nothing, dephasing=nothing,
+                       noise=:first_order)
+    evolution_gradient(loss, sys, drives, ρ0, T, node=root; noise=:master, kwargs...)
     evolution_gradient(gate_loss(target, labels), sys, drives, T, node=root; kwargs...)
         -> (; value, noise, parameters, T, energies, ports, times, weights, drives, jumps, dephasing, top_population)
 
-The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise or with noise to first
-order in its rates. One solve forward and one backward in time give the derivatives along every circuit and every pulse
+The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise, with noise to first
+order in its rates, or with the noise of the full master equation (`noise=:master`, see below). One solve forward and one backward in time give the derivatives along every circuit and every pulse
 parameter at once (the adjoint method).
 
 For the average infidelity of a gate use the second form. [`gate_loss`](@ref) supplies the loss and the start states, and
@@ -498,7 +500,7 @@ loss(ψ) = (s = dot(V, ψ); (1 - abs2(s) / m^2, -2s / m^2 .* V))
 
 The result is a named tuple.
 - `value` is `J`, with the noise in it.
-- `noise` is the part of `value` that the rates add, zero without rates.
+- `noise` is the part of `value` that the rates add to first order, zero without rates and `nothing` with `noise=:master`.
 - `parameters` has the total derivative along each circuit parameter named in `wrt`, for instance `wrt=(:E_J, :E_C)`.
   They come from [`derivatives`](@ref), so `node` must form the port of every drive (its `ports` keyword). Every
   `f(p, t)` is held fixed. Where a coefficient contains the parameter itself, as in `E_L δ(t)` for a flux pulse, add the
@@ -548,12 +550,13 @@ Keywords
 - `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
+- `noise` is `:first_order`, or `:master` to take the rates in full.
 
-With rates, the noise acts on the states of the evolution without noise. This takes the time of a closed system, since
+With rates and `noise=:first_order`, the noise acts on the states of the evolution without noise. This takes the time of a closed system, since
 no density is evolved. The infidelity is averaged over all states in the space of the start states, so these must be
 orthonormal. For one ket it is the infidelity of that state. The result is good when the rates add little and the gate
 without noise is close to its target, and there is a warning when they add more than 0.1. Check the final pulse with
-`drive_liouvillian` and [`evolve_states`](@ref). `loss` should be the average gate infidelity as well, so that the two
+`noise=:master`. `loss` should be the average gate infidelity as well, so that the two
 parts add up. For `m` start states, a target `V` with one column per start, and leakage counted as an error, it is
 
 ```julia
@@ -587,7 +590,32 @@ The bare basis
 - For a joint port the threshold `reltol` of the `times` is relative to each factor, so a joint term just above it can be
   missed. This leaves an error of about the number of children times `reltol` of the largest derivative.
 
-Noise beyond the first order is not supported.
+The master equation
+- With `noise=:master` densities evolve under the master equation with the rates of `jumps` and `dephasing`, and the
+  gradient is that of the same solve. Without rates the result is that of the kets. It works in the dressed basis and on
+  the host.
+- With a [`gate_loss`](@ref) of `d` labels nothing else changes in the call. `value` is then the infidelity of the noisy
+  gate itself. This evolves `d²` densities of `n × n` entries for `n` kept states, where the kets are `d` columns of `n`,
+  and takes longer accordingly.
+- With `noise=:first_order` the noise is measured against the evolution without noise and not against the target. For a
+  gate that misses its target the two values therefore differ by an amount linear in the rates. Use `:first_order` for
+  gates close to their target.
+- For a loss of your own, `ρ0` is a vector of start matrices on the kept states, such as `[ket2dm(ψ1), ket2dm(ψ2)]` with
+  kets from [`qt_ket`](@ref). They must be Hermitian, and may have any trace. `loss(ρ)` takes the final matrices as an
+  `n × n × m` array in the lab frame, one slice for each start, and returns `(J, dJ)` with the cotangent
+  `∂J/∂Re ρ + i ∂J/∂Im ρ` of the same size. Only the Hermitian part of each slice of `dJ` counts, since a change of a
+  density is Hermitian. For the population of the state `k` at the end the loss is
+
+```julia
+loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
+```
+
+- The solver sees every matrix with norm one and judges the error of the matrix as a whole. Most entries are so small
+  that `abstol` sets the accuracy and `reltol` hardly counts. The error of the gradient does not shrink with the
+  gradient, so near an optimum give a smaller `abstol`, and compare the gradients of two tolerances to see if they are
+  tight enough.
+- Each step of the solve forward in time is done again on the way back, so a drive must give the same number each time
+  it is called with the same `p` and `t`, and `alg` must not use earlier steps. An error says so when this fails.
 
 $_QT_NODE
 Defined by the QuantumToolbox extension, so $_QT_HINT.
