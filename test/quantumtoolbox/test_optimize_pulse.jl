@@ -111,11 +111,20 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     n = sum(m -> length(m.parameters), moving); u = [0.2sin(3i) for i in 1:n]
     r = OP_X._evaluate(problem, u, true)
     @test length(moving) == 2 && n == 4 + length(wave.coefficients)
-    @test all(OP_X._penalty(p, m.amplitude).value > 1e-3 for (m, p) in zip(moving, r.pulses))
+    @test all(OP_X._penalty(p, m).value > 1e-3 for (m, p) in zip(moving, r.pulses))
     for i in (logarithm ? (1:n) : (1, 3, n))
         fd = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:n) .== i), false).objective, 1e-4)       # small, since the penalty has kinks in its slope
         @test r.gradient[i] ≈ fd atol = 1e-7 * maximum(abs, r.gradient)
     end
+end
+
+# 64 times the top frequency of this pulse is a whole number, so a grid that goes with the pulse gains a point on one side of the start
+@testset "the penalty keeps its grid while the pulse moves (along $name)" for (name, bounds) in ((:frequencies, (;)), (:ramp, (; ramp=(0.5, 1.5))))
+    start = TonePulse(4.0; frequencies=[15.703125], cosine=[0.06], envelope=:flat, shape=(; ramp=1.0))
+    moving, parts = OP_X._moving([EG_KEYS[1] => start], 0.05, (name,), bounds, false)
+    problem = OP_X.PulseProblem(eg_loss, OP_SYS, (qt_ket(OP_SYS, EG_LABELS),), 4.0, OP_SYS.root.node, [EG_KEYS[1]], parts, moving, true,
+                                false, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()), :run)
+    @test only(OP_X._evaluate(problem, [0.0], true).gradient) ≈ eg_fd(h -> OP_X._evaluate(problem, [h], false).objective, 1e-4) rtol = 1e-4
 end
 
 # A state that sits still under a drive that is off or very weak. The derivative along the drive is then constant, and only the pulse
@@ -225,7 +234,7 @@ end
     @test above.pulses[1].cosine == held.pulses[1].cosine && above.solution.objective ≈ log10(above.value + 1e-12)
     # a peak that falls between the points of the penalty still gives a warning at the end
     spike = TonePulse(4.0; frequencies=[0.0], cosine=[0.1], envelope=(t, T, s) -> sinpi(t / T) + 9exp(-((t - 1.5176) / 0.002)^2))
-    @test OP_X._penalty(spike, 0.2).value == 0
+    @test OP_X._penalty(spike, only(first(OP_X._moving([EG_KEYS[1] => spike], 0.2, (:cosine,), (;), false)))).value == 0
     @test_logs (:warn, r"max_amplitude = 0.2") OP_X._warn_peak(spike, 0.2)
 end
 

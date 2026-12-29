@@ -91,9 +91,9 @@ Some things to look at before you trust a pulse
   warning can come up to three times from pulses that were only tried.
 - The noise of `jumps` and `dephasing` counts to first order. Check the result with `drive_liouvillian` and
   [`logical_channel`](@ref).
-- The limit of the amplitude is kept on a grid with at least 200 points and 16 per period of the highest tone. The width
-  of an envelope of yours is not known, so a peak narrower than a few hundredths of the pulse can pass the limit. The
-  last check for the warning uses ten times as many points.
+- The limit of the amplitude is kept on a grid with at least 400 points and 32 per period of the highest tone at the
+  start. The width of an envelope of yours is not known, so a peak narrower than a few hundredths of the pulse can pass
+  the limit. The last check for the warning has at least 2000 points and 160 per period of the final pulse.
 - A tone at zero frequency with zero `sine` keeps both, since the loss has no slope along them. Start such a tone at a
   small frequency if it should move.
 

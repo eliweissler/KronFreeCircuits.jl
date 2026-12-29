@@ -123,6 +123,7 @@ struct Moving{P<:Pulse,F}
     start::P
     free::F
     amplitude::Float64
+    points::Int                            # of the grid of the penalty, which would jump if this went with the pulse
     parameters::Vector{Parameter}
     drives::Vector{Int}
 end
@@ -159,7 +160,8 @@ function _moving(drives, max_amplitude, free, bounds, boxed)
                 (pulse isa TonePulse ? " or add it to free" : ", since max_amplitude is the limit of a waveform")))
         end
         parameters = isempty(free) ? Parameter[] : _free_parameters(pulse, free, b, a, boxed)
-        Moving(pulse, free, Float64(a), parameters, findall(p -> p[1] === pulse, parts))
+        points = length(_grid(pulse, 2))                                  # still fine enough if the frequencies double
+        Moving(pulse, free, Float64(a), points, parameters, findall(p -> p[1] === pulse, parts))
     end
     all(m -> isempty(m.parameters), moving) && throw(ArgumentError("free is empty, so no pulse can move. Name a parameter in it"))
     return moving, parts
@@ -258,7 +260,7 @@ function _evaluate(problem, u, with_gradient)
     problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
         "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
     # nothing in the run can lower a pulse that is held, so it gets no penalty
-    penalties = [isempty(m.parameters) ? (; value=0.0) : _penalty(pulse, m.amplitude) for (m, pulse) in zip(moving, pulses)]
+    penalties = [isempty(m.parameters) ? (; value=0.0) : _penalty(pulse, m) for (m, pulse) in zip(moving, pulses)]
     total = (problem.logarithm ? max(r.value, 0) : r.value) + sum(p -> p.value, penalties)
     point = (; pulses, value=Float64(r.value), objective=problem.logarithm ? log10(total + FLOOR) : total)
     with_gradient || return point
@@ -282,12 +284,12 @@ _slopes(::Nothing, pulse, times, θ) = 1.0
 _slopes(g, pulse, times, θ) = [ForwardDiff.derivative(x -> g(x, θ), pulse(t)) for t in times]
 
 # 100 times the mean of (|f| − 0.998A)² where it is positive, over A², and its derivative along f at each time
-function _penalty(pulse, A)
-    times = _grid(pulse); n = length(times)
+function _penalty(pulse, m)
+    A, n = m.amplitude, m.points; times = range(0, pulse.T; length=n)
     f = pulse.(times); over = max.(abs.(f) .- LIMIT * A, 0.0)
     return (; value=100 * sum(abs2, over) / (n * A^2), times, slope=200 / (n * A^2) .* over .* sign.(f))
 end
-_grid(pulse, finer=1) = range(0, pulse.T; length=finer * max(200, ceil(Int, 16 * pulse.T * _top_frequency(pulse))))
+_grid(pulse, finer) = range(0, pulse.T; length=finer * max(200, ceil(Int, 16 * pulse.T * _top_frequency(pulse))))
 
 # The finer grid also finds a peak of a user's envelope that is too narrow for the grid of the penalty.
 function _warn_peak(pulse, A)
