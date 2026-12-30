@@ -80,6 +80,6 @@ Zygote.gradient(L, θ)[1]            # a NamedTuple of ∂L/∂E_J1, …, ∂L/�
 The rules run `derivatives` to first order.
 For second derivatives use `derivatives(...; order=2)`, not the rule differentiated twice.
 
-[Tuning a circuit](@ref) gives them to an optimizer and lowers the static ZZ of two transmons.
+[Tuning a circuit](@ref) gives first derivatives to an optimizer and lowers the static ZZ of two transmons.
 [Tuning a readout with gradients](@ref) carries the derivatives through a master equation and optimizes a device with them.
 [`evolution_gradient`](@ref) does the same for a gate, with or without noise, along any number of circuit and pulse parameters at once (see [Gradients of a gate](@ref)).

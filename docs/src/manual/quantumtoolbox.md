@@ -525,7 +525,8 @@ noisy(noise, scale) = evolution_gradient(gate, sys, [(:phi_1, nport()) => pulse]
 The weak rates give nearly the same loss.
 With the strong ones first order counts too much noise, and it warns that the rates add more than 0.1.
 
-A gate on `d` states needs `d²` densities, four here, where first order needs `d` kets.
+A gate on `d` states needs `d²` densities of `n × n` entries for `n` kept states, where first order needs `d` kets of `n`.
+The cost therefore grows quickly with the kept states, and so does the memory.
 On an i7-11700K the full gradient took 40 to 50 times as long as first order in this example.
 
 The error that the solver leaves in the gradient is absolute, so it does not shrink with the gradient.
@@ -615,16 +616,16 @@ The first is the accuracy of the time evolution.
 The second is the noise.
 During the optimization it counts to first order in the rates, on top of the evolution without noise.
 That is for gates close to their target, so optimize a rough pulse without rates and add them when the gate works.
-`noise=:master` takes the rates in full.
+`noise=:master` takes the rates in full, here at a tighter tolerance because the loss is small.
 
 ```@example qt
 master = evolution_gradient(xgate, small, fine.drives, Tg; jumps=decay, noise=:master, reltol=1e-8)
 (first_order=fine.value, master_equation=master.value)
 ```
 
-The same `z_phase` serves both.
-For a noisy gate it gets the main Kraus operator, the one with the largest weight, which is close to the gate without noise.
-The correction is a unitary at every noise level and never a channel, so it can take out a phase but no noise.
+The same `z_phase` serves for both kinds of noise.
+For a noisy gate it gets the main Kraus operator, the one with the largest weight, which is close to the gate without noise when the noise is weak.
+The correction stays a unitary at every noise level, so it can take out a phase but no noise.
 `optimize_pulse` takes `noise=:master` too, for a run in which first order is not enough.
 
 The third is the number of kept states.
@@ -694,9 +695,9 @@ The flux `x` enters the energy as `E_L x φ`, so the drive changes with `E_L` ev
 With `circuit` every drive must therefore say how it depends on the circuit parameters `θ`, as `(x, θ) -> θ.E_L * x` does here.
 Write `(x, θ) -> x` for a drive that does not depend on them.
 
-The joint run also moves the frequency of the qubit.
-A `penalty` holds it where it was.
-It is a function of the [`derivatives`](@ref) of the circuit and returns a value, which is added to the loss, with the slopes of this value along the free parameters.
+A `penalty` holds the frequency of the qubit where it was, since the joint run moves it too.
+It gets the [`derivatives`](@ref) `D` of each circuit that is tried, with the circuit itself as `D.sys`.
+It returns a value that is added to the loss, and the slopes of this value along the free parameters.
 
 ```@example qt
 function hold(D)
@@ -706,17 +707,20 @@ function hold(D)
 end
 held = flux_run(flux_start; circuit=limits, penalty=hold)
 runs = (; pulse_alone, joint, held)
-(loss=map(r -> r.value, runs), frequency=map(r -> f01(r.sys), runs), circuit=held.circuit)
+(loss=map(r -> r.value, runs), frequency=map(r -> f01(r.sys), runs), circuit=(joint=joint.circuit, held=held.circuit))
 ```
 
 The pulse alone is too weak.
 It ends a little above its limit, with a warning, and still leaves an error of 19 %.
 A larger `E_L` makes a stronger drive of the same flux, and the joint run takes the error down to about 1e-5.
-But it also raises the qubit from 0.37 to 0.49 GHz.
+But the joint run also raises the frequency of the qubit from 0.37 to 0.49 GHz.
 With the penalty the frequency stays within 1 MHz, since a smaller `E_C` makes up for the larger `E_L`, and the error is 0.4 %.
+In both runs `E_L` ends at its upper limit, so a wider one is worth a try.
+The warnings about the highest quarter of the kept states come from trial pulses (see [When a run falls short](@ref)).
 
 Another start can do much better.
-This one is odd about the middle of the gate, where the first was even, and with the frequency held it ends at about 2e-5.
+The first start was even about the middle of the gate and this one is odd.
+With the frequency held it ends at about 2e-5.
 
 ```@example qt
 swing = WaveformPulse(t -> 0.04 * sin(2π * t / 2.5), 2.5; band=(0, 1.4))
@@ -726,7 +730,7 @@ better = flux_run(swing; circuit=limits, penalty=hold)
 
 `better.sys` is the solved circuit of this run, for the checks from above.
 
-Three things to know about such a run.
+Keep three things in mind in such a run.
 
 - Every circuit on the way is solved with the grid and the kept states of the one you gave, so these must be good enough everywhere within the limits.
 - Levels can cross on the way, and a label may then stand for another state.

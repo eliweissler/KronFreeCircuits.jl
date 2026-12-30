@@ -59,7 +59,7 @@ They used to come with `using KronFreeCircuits` alone, so older code needs this 
 - **No error.** The errors of `evolution_gradient` at a given `reltol` and `abstol` are absolute and do not shrink with the loss or with the gradient.
   A very small loss, or the small gradient near an optimum, can therefore be off by a large part of itself at the defaults, so compare two tolerances there.
 - **No error.** The solvers of `evolution_gradient` stop at the knots and edges of a [`WaveformPulse`](@ref) or a [`TonePulse`](@ref) that is given as the drive.
-  A function of yours that calls such a pulse adds no stops, and the errors are then much larger at the same tolerance.
+  A function of yours that calls such a pulse adds no stops, and the errors can then be much larger at the same tolerance, above all for a `WaveformPulse`.
   The drives that `optimize_pulse` returns keep their stops.
 - **No error.** [`optimize_pulse`](@ref) returns a minimum near its start, and nothing says whether another start leads to a better one.
   BFGS may also stall on a waveform with hundreds of parameters.
