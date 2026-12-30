@@ -1,20 +1,21 @@
-# Kets in the dressed basis on the GPU against the same calls on the host. The circuits, drives and losses are those of
-# test_evolution_gradient.jl.
+# Kets in the dressed basis on the GPU against the same calls on the host, and the densities of noise=:master. The circuits, drives and
+# losses are those of test_evolution_gradient.jl and test_master_gradient.jl.
 
 # Every field of a gradient on the host and on the device. The steps of the solver differ by rounding, so single points of
-# `drives` differ more than their sum.
-function gk_same(a, b; rtol=1e-7)
+# `drives` differ more than their sum. `points` is the tolerance of what goes with single steps.
+function gk_same(a, b; rtol=1e-7, points=1e-6)
     @test b.value ≈ a.value atol = 1e-10
-    @test length(b.times) == length(a.times) && isapprox(b.times, a.times; rtol=1e-6)
+    @test length(b.times) == length(a.times) && isapprox(b.times, a.times; rtol=points)
+    @test length(b.weights) == length(a.weights) && isapprox(b.weights, a.weights; atol=points * norm(a.times))      # differences of times
     @test all(k -> isapprox(b.parameters[k], a.parameters[k]; rtol), keys(a.parameters))
     @test b.T ≈ a.T rtol = rtol
     @test b.energies ≈ a.energies rtol = rtol
     @test b.ports ≈ a.ports rtol = rtol
     @test sum(b.drives; dims=1) ≈ sum(a.drives; dims=1) rtol = rtol
-    @test b.top_population ≈ a.top_population rtol = 1e-6
+    @test b.top_population ≈ a.top_population rtol = points
     @test typeof(b) == typeof(a)                                          # everything comes back on the host
     if a.jumps !== nothing
-        @test b.noise ≈ a.noise rtol = rtol
+        @test a.noise === nothing || isapprox(b.noise, a.noise; rtol)
         @test b.jumps ≈ a.jumps rtol = rtol
         @test b.dephasing ≈ a.dephasing rtol = rtol
     end
@@ -94,6 +95,50 @@ if CUDA.functional()
         @test b.history ≈ a.history rtol = 1e-6
         @test b.check ≈ a.check rtol = 1e-6
         @test_throws "on must be" optimize_pulse(loss, sys, pulse; max_amplitude=0.4, on=:gpu)
+        noisy = (; noise=:master, jumps=fill(1e-5, 9, 9))
+        a, b = (optimize_pulse(loss, sys, pulse; max_amplitude=0.4, maxiters=1, free=(:cosine,), reltol=1e-6, noisy..., on) for on in (Array, CuArray))
+        @test b.history ≈ a.history rtol = 1e-6
+        @test b.check ≈ a.check rtol = 1e-6
+    end
+
+    # The two solves, the steps done again and the sums over densities
+    @testset "noise=:master on the GPU" begin
+        sys = eg_solve(eg_root()); loss = gate_loss(GL_X, MG_LABELS; correction=gl_x_phases); R, g = fn_jumps(9, 4e-3), fn_dephasing(9, 2e-3)
+        # At the default tolerances every single point agrees too. At 1e-10 the steps differ by a little more than 1e-8
+        function both(run; points=1e-8)
+            host, card = run(Array), run(CuArray)
+            gk_same(host, card; rtol=1e-8, points)
+            points == 1e-8 && @test card.drives ≈ host.drives rtol = points
+            return card
+        end
+        for (kw, points) in (((;), 1e-8), ((; jumps=R), 1e-8), ((; dephasing=g), 1e-8), ((; jumps=R, dephasing=g), 1e-8),
+                             ((; jumps=R, dephasing=g, MG_TIGHT...), 1e-6))
+            r = both(on -> mg_gradient(loss, sys, eg_drives(MG_P), EG_T; wrt=(:E_J1, :g), kw..., on); points)
+            @test r.value == mg_value(loss, sys, eg_drives(MG_P), EG_T; kw..., on=CuArray)
+        end
+        # a loss of three matrices, two complex ports and both tables
+        flux = materialize(eg_grid(EG_CHARGE, EG_PHASE), EG_FLUXONIUM, EG_FLUX_θ); R, g = fn_jumps(6, 0.05), fn_dephasing(6, 0.03)
+        a = (mg_loss, flux, [EG_CHARGE => (p, t) -> 0.12eg_env(t) * cos(2π * 1.7t), EG_PHASE => (p, t) -> 0.09eg_env(t) * sin(2π * 4.1t)], mg_starts(6), EG_T)
+        for alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7())
+            r = both(on -> mg_gradient(a...; jumps=R, dephasing=g, wrt=(:E_J, :E_C), alg, on))
+            @test r.value == mg_value(a...; jumps=R, dephasing=g, alg, on=CuArray)
+        end
+        # long steps back without a drive, which are cut at the steps of the solve forward, and a start matrix of zeros
+        still(ρ) = (dJ = zero(ρ); dJ[1, 1, 1] = dJ[2, 2, 1] = 1; (real(ρ[1, 1, 1] + ρ[2, 2, 1]), dJ))
+        starts = [mg_dm(mg_unit(9, 1) .+ 0im), Qobj(zeros(ComplexF64, 9, 9); dims=9)]
+        for alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7())
+            host, card = (mg_gradient(still, sys, [], starts, EG_T; jumps=20mg_unit(9, 2, 1), alg, on) for on in (Array, CuArray))
+            for f in (:value, :T, :jumps, :dephasing, :times, :weights); @test getproperty(card, f) ≈ getproperty(host, f) rtol = 1e-8; end
+            @test maximum(abs, card.energies) < 1e-12 && isempty(card.ports)
+            @test card.jumps[3, 1] ≈ -(1 - exp(-20EG_T)) / 20 rtol = 1e-5
+        end
+        @test_throws "on must be" mg_gradient(loss, sys, eg_drives(), EG_T; on=:gpu)
+        calls = Ref(0); counting = [EG_KEYS[1] => (p, t) -> (calls[] += 1; (0.1 + 1e-6 * calls[]) * eg_env(t) * cos(2π * 14t))]
+        @test_throws ["done again", "function of p and t alone"] mg_gradient(loss, sys, counting, EG_T; on=CuArray)
+        for f in (mg_gradient, mg_value)
+            @test_throws "solve forward in time" f(loss, sys, [EG_KEYS[1] => (p, t) -> t < 1 ? 0.1 : NaN], EG_T; on=CuArray)
+            @test_logs (:warn, r"highest quarter of the 9 kept states") match_mode = :any f(loss, sys, [EG_KEYS[1] => (p, t) -> 2.0cos(2π * 16t)], 1.0; on=CuArray)
+        end
     end
 
     @testset "the panels and the strength of a drive from arrays on the GPU" begin
@@ -125,6 +170,12 @@ if CUDA.functional()
         for (f, most) in ((KronFreeCircuits.TimeEvolution._loss_value, 3), (evolution_gradient, 8))
             f(a...; options...)
             @test (CUDA.@timed f(a...; options...)).gpu_syncstats.sync_count < most * steps
+        end
+        # the same for densities. The steps done again have no norm
+        basis === :dressed && for (f, most) in ((mg_value, 3), (mg_gradient, 8))
+            run() = f(gate_loss(GL_X, MG_LABELS), sys, drives, T; on=CuArray, shortest_feature=3T / steps, jumps=fn_jumps(9, 1e-3), dephasing=fn_dephasing(9, 1e-3))
+            run()
+            @test steps < (CUDA.@timed run()).gpu_syncstats.sync_count < most * steps
         end
     end
     @testset "the warning of the top population on the GPU" begin

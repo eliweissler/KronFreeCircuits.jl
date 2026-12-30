@@ -12,8 +12,9 @@ solver of Optimization.jl. The defaults are a quick start. They find a minimum n
 there is, so a good gate may take several starts.
 
 The first form is for a gate and takes a [`gate_loss`](@ref). The second form takes a loss of your own and its start
-states `ψ0`, both as in [`evolution_gradient`](@ref). A run may call the loss twice for one pulse, once for its value and
-once more for the gradient, and both calls must give the same answer.
+states `ψ0`, both as in [`evolution_gradient`](@ref). With `noise=:master` a vector of densities takes the place of `ψ0`.
+A run may call the loss twice for one pulse, once for its value and once more for the gradient, and both calls must give
+the same answer.
 
 ```julia
 using KronFreeCircuits, KronFreeCircuits.TimeEvolution, QuantumToolbox, OptimizationOptimJL
@@ -65,8 +66,8 @@ The solver
   `l` that the solver sees, which is the logarithm to base 10 of the loss with its penalty, and ends the run when it
   returns `true`. `state.u` holds the changes of the parameters from the start in scaled units.
 - `reltol`, `abstol` and `alg` are for the evolution. All other keywords go to [`evolution_gradient`](@ref), such as
-  `jumps`, `dephasing`, `shortest_feature` and `tstops`. With `basis=:bare` every simulation has all product states of the
-  children and no noise. `on=CuArray` runs the simulations on a GPU in either basis.
+  `jumps`, `dephasing`, `noise`, `shortest_feature` and `tstops`. With `basis=:bare` every simulation has all product
+  states of the children and no noise. `on=CuArray` runs the simulations on a GPU in either basis.
 
 The result is a named tuple.
 - `pulses` has the distinct pulses in the order of `drives`.
@@ -89,8 +90,9 @@ Some things to look at before you trust a pulse
 - Repeat the last evolution with more kept states, or with `basis=:bare`. A strong pulse can use more of them than the
   start did. A warning comes when the final pulse reaches the highest quarter of the kept states. During the run the same
   warning can come up to three times from pulses that were only tried.
-- The noise of `jumps` and `dephasing` counts to first order. Check the result with `drive_liouvillian` and
-  [`logical_channel`](@ref).
+- The noise of `jumps` and `dephasing` counts to first order in the rates unless you pass `noise=:master`, which takes
+  the rates in full and much longer. After a run to first order, check the `value` of the result with
+  `evolution_gradient` and `noise=:master`.
 - The limit of the amplitude is kept on a grid with at least 400 points and 32 per period of the highest tone at the
   start. The width of an envelope of yours is not known, so a peak narrower than a few hundredths of the pulse can pass
   the limit. The last check for the warning has at least 2000 points and 160 per period of the final pulse.

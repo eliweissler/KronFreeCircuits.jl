@@ -16,6 +16,7 @@ import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency
 const OptimizationBase = OptimizationOptimJL.OptimizationBase
 const SciMLBase = OptimizationOptimJL.SciMLBase
 const Pulse = Union{TonePulse,WaveformPulse}
+const Start = Union{QuantumObject,AbstractVector}                          # kets, or densities for noise=:master
 
 const FLOOR = 1e-12                       # in the logarithm of the loss
 const LIMIT = 0.998                       # the penalty starts at this part of max_amplitude
@@ -25,11 +26,11 @@ const EDGE = 0.01                         # a start this near a limit, per range
 
 optimize_pulse(loss::GateLoss, sys::System, drives, node::Node=sys.root.node; kwargs...) =
     _optimize(_numbered(loss, sys, node), sys, drives, (), node; kwargs...)
-optimize_pulse(loss, sys::System, drives, ψ0::QuantumObject, node::Node=sys.root.node; kwargs...) =
+optimize_pulse(loss, sys::System, drives, ψ0::Start, node::Node=sys.root.node; kwargs...) =
     _optimize(loss, sys, drives, (ψ0,), node; kwargs...)
 # with the time that evolution_gradient takes there
 optimize_pulse(loss, ::System, drives, ::Real, node...; kwargs...) = _no_time()
-optimize_pulse(loss, ::System, drives, ::QuantumObject, ::Real, node...; kwargs...) = _no_time()
+optimize_pulse(loss, ::System, drives, ::Start, ::Real, node...; kwargs...) = _no_time()
 _no_time() = throw(ArgumentError("optimize_pulse takes no time T, since the gate ends with the pulses. Leave out the time"))
 
 function _optimize(loss, sys, drives, ψ0, node; max_amplitude, free=(:cosine, :sine, :frequencies), bounds=(;), logarithm=true,

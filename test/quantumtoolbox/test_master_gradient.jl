@@ -308,7 +308,7 @@ end
         @test_throws ["ArgumentError", "noise=:master works with basis=:dressed only"] f(; noise=:master, basis=:bare)
         @test_throws ["ArgumentError", "9×9"] f(; noise=:master, jumps=zeros(8, 8))
         @test_throws ["ArgumentError", "negative rate"] f(; noise=:master, dephasing=fill(-1.0, 9))
-        CUDA.functional() && @test_throws ["ArgumentError", "on = CuArray", "leave out on"] f(; noise=:master, on=CuArray)
+        @test_throws ["ArgumentError", "on must be"] f(; noise=:master, on=:gpu)
     end
     @test_throws ["ArgumentError", "has no keyword c_ops", "jumps, dephasing"] mg_gradient(gate, sys, d, EG_T; c_ops=[zeros(9, 9)])
     @test_throws "leave out" mg_gradient(gate, sys, d, ρ0, EG_T)

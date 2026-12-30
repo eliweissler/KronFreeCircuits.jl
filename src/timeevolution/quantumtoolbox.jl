@@ -592,8 +592,7 @@ The bare basis
 
 The master equation
 - With `noise=:master` densities evolve under the master equation with the rates of `jumps` and `dephasing`, and the
-  gradient is that of the same solve. Without rates the result is that of the kets. It works in the dressed basis and on
-  the host.
+  gradient is that of the same solve. Without rates the result is that of the kets. It works in the dressed basis only.
 - With a [`gate_loss`](@ref) of `d` labels nothing else changes in the call. `value` is then the infidelity of the noisy
   gate itself. This evolves `d²` densities of `n × n` entries for `n` kept states, where the kets are `d` columns of `n`,
   and takes longer accordingly.
@@ -612,8 +611,11 @@ loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
 
 - The solver sees every matrix with norm one and judges the error of the matrix as a whole. Most entries are so small
   that `abstol` sets the accuracy and `reltol` hardly counts. The error of the gradient does not shrink with the
-  gradient, so near an optimum give a smaller `abstol`, and compare the gradients of two tolerances to see if they are
-  tight enough.
+  gradient, so near an optimum use `Vern7` with `reltol=1e-8` and `abstol=1e-8`. At the optimized pulse of a 25 ns gate
+  with 157 kept states this left an error of 0.6% in the gradient, and 0.1% with `abstol=1e-9`. The defaults left 7%.
+  Compare the gradients of two tolerances to see if they are tight enough.
+- The densities at all steps of the solve forward stay in memory, on the GPU with `on=CuArray`, and take `16 m n²` bytes
+  a step for `m` densities. The four densities of that gate took 7.5 GB with `abstol=1e-8` and 10.4 GB with 1e-9.
 - Each step of the solve forward in time is done again on the way back, so a drive must give the same number each time
   it is called with the same `p` and `t`, and `alg` must not use earlier steps. An error says so when this fails.
 

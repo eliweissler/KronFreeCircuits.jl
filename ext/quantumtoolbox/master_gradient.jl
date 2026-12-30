@@ -76,7 +76,6 @@ end
 # column of n² entries for each density.
 function _master_problem(sys, drives, ρ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
                          abstol=reltol / 10, tstops=Float64[], jumps=nothing, dephasing=nothing)
-    on === Array || throw(ArgumentError("noise=:master runs on the host only so far, and not with on = $on. Please leave out on"))
     E = energies(sys, node); n = length(E)
     start = _start_densities(ρ0, n); m = size(start, 3); _check_length(T)
     fs, ports = _coefficients_and_ports(sys, drives, node, n)

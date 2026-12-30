@@ -118,6 +118,49 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     end
 end
 
+# The gate of the two transmons of test_master_gradient.jl under rates that cost it 1e-3
+const OP_NOISE = (noise=:master, jumps=fn_jumps(9, 1e-5), dephasing=fn_dephasing(9, 1e-5))
+const OP_X_START = TonePulse(6.0; frequencies=[15.7], cosine=[0.1])
+@testset "optimize_pulse with noise=:master ($name)" for (name, pulse) in (("tones", OP_X_START), ("a waveform", WaveformPulse(OP_X_START, 6.0; band=(13, 19))))
+    sys = eg_solve(eg_root()); loss = gate_loss(GL_X, MG_LABELS; correction=gl_x_phases)
+    r = optimize_pulse(loss, sys, [EG_KEYS[1] => pulse]; max_amplitude=0.4, maxiters=10, reltol=1e-7, OP_NOISE...)
+    @test r.value < r.start_value / 2
+    @test r.check ≈ r.value rtol = 1e-3
+    @test r.value ≈ mg_value(loss, sys, r.drives, 6.0; OP_NOISE..., MG_TIGHT...) rtol = 1e-3
+end
+
+# A loss of two densities, which wants them to swap the states 1 and 3. These are the two lowest of the first transmon
+function op_moves(ρ)
+    dJ = zero(ρ); dJ[3, 3, 1] = dJ[1, 1, 2] = -0.5
+    return 1 + real(dot(dJ, ρ)), dJ
+end
+@testset "optimize_pulse with a vector of densities" begin
+    sys = eg_solve(eg_root()); ρ0 = [mg_dm(mg_unit(9, 1) .+ 0im), mg_dm(mg_unit(9, 3) .+ 0im)]; drives = [EG_KEYS[1] => OP_X_START]
+    @test dressed_index(sys, (2, 1)) == 3
+    run(start...; kw...) = optimize_pulse(op_moves, sys, drives, start...; max_amplitude=0.4, maxiters=5, reltol=1e-6, kw...)
+    r = run(ρ0; OP_NOISE...)
+    @test r.value < r.start_value / 2
+    @test r.check ≈ r.value rtol = 1e-3
+    @test r.value ≈ mg_value(op_moves, sys, r.drives, ρ0, 6.0; OP_NOISE..., MG_TIGHT...) rtol = 1e-3
+    @test run(ρ0, sys.root.node; OP_NOISE...).history == r.history
+    # everything between the solver and the simulation, with the penalty at work
+    for (loss, start) in ((op_moves, (ρ0,)), (gate_loss(GL_X, MG_LABELS; correction=gl_x_phases), ())), logarithm in (true, false)
+        moving, parts = OP_X._moving([EG_KEYS[1] => (OP_X_START, (x, θ) -> x + θ.g * x^2)], 0.05, (:cosine, :sine, :frequencies), (;), false)
+        problem = OP_X.PulseProblem(loss, sys, start, 6.0, sys.root.node, [EG_KEYS[1]], parts, moving, true, logarithm, (; OP_NOISE..., MG_TIGHT...), :run)
+        u = [0.2, -0.1, 0.15]; s = OP_X._evaluate(problem, u, true)
+        @test only(OP_X._penalty.(s.pulses, moving)).value > 1e-3
+        @test s.value == OP_X._evaluate(problem, u, false).value
+        for i in 1:3
+            @test s.gradient[i] ≈ eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:3) .== i), false).objective, 1e-4) atol = 1e-6 * maximum(abs, s.gradient)
+        end
+    end
+    @test_throws ["ArgumentError", "needs noise=:master"] run(ρ0)
+    @test_throws ["ArgumentError", "vector of densities"] run(ρ0[1]; OP_NOISE...)
+    @test_throws ["ArgumentError", "looks like a density"] run(ρ0[1])
+    @test_throws "Leave out the time" run(ρ0, 6.0; OP_NOISE...)
+    @test_throws "leave out ψ0" optimize_pulse(gate_loss(GL_X, MG_LABELS), sys, drives, ρ0; max_amplitude=0.4, OP_NOISE...)
+end
+
 # 64 times the top frequency of this pulse is a whole number, so a grid that goes with the pulse gains a point on one side of the start
 @testset "the penalty keeps its grid while the pulse moves (along $name)" for (name, bounds) in ((:frequencies, (;)), (:ramp, (; ramp=(0.5, 1.5))))
     start = TonePulse(4.0; frequencies=[15.703125], cosine=[0.06], envelope=:flat, shape=(; ramp=1.0))
