@@ -279,12 +279,15 @@ _width(name::Symbol, shape) = name === :gaussian ? 1 / shape.sigma : iszero(shap
 _top_frequency(f::WaveformPulse) = last(f.sines) / 2f.T
 _top_frequency(f) = 0.0                                                    # not known for other functions
 
-# The times after 0 at which a pulse is not smooth, with its end among them. A solver that steps over one of them loses its order there, so
-# evolution_gradient stops at them. For a waveform these are the ends of the pieces of its spline. For a pulse of tones they are the edges of its
-# ramps and its end. An envelope of the user may have other edges, which are not known.
-_knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end]
-function _knots(f::TonePulse)
+# The times after 0 at which a pulse is not smooth. A solver that steps over one of them loses its order there, so evolution_gradient stops at
+# them. At an edge the pulse or its derivative along a parameter jumps or has a kink. These are the end of the pulse, its last edge, and the
+# edges of the ramps of a pulse of tones. An envelope of the user may have other edges, which are not known. At a knot only the third derivative
+# in time jumps. These are the ends of the equal pieces of the spline of a waveform, without the end of the last one.
+_edges(f::WaveformPulse) = [f.T]
+function _edges(f::TonePulse)
     ramp = f.envelope === :flat ? f.shape.ramp : zero(f.T)
-    return iszero(ramp) ? [f.T] : unique([ramp, f.T - ramp, f.T])
+    return iszero(ramp) ? [f.T] : [ramp, f.T - ramp, f.T]
 end
-_knots(f) = Float64[]                                                      # not known for other functions
+_edges(f) = Float64[]                                                      # not known for other functions
+_knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end-1]
+_knots(f) = Float64[]

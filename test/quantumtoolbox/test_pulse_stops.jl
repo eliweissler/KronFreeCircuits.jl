@@ -18,15 +18,15 @@ ps_gradient(drives, T=EG_T; kw...) = ps_quietly(() -> evolution_gradient(PS_LOSS
 ps_value(drives, T=EG_T; kw...) = ps_quietly(() -> MG_TE._loss_value(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...))
 
 # The result at `reltol`, and how far its gradient along the coefficients of the waveforms `ws` is from the right one, over the norm.
-# `drives(ws)` has the waveforms last. `stops` are those for the solves at the tight tolerance.
-function ps_error(drives, ws, stops; reltol, path...)
+# `drives(ws)` has the waveforms last. `stops` are those for the solves at the tight tolerance, and `check` is how well differences confirm them.
+function ps_error(drives, ws, stops; T=EG_T, check=1e-9, reltol, path...)
     tight = (; path..., reltol=1e-11, tstops=stops); lengths = [length(w.coefficients) for w in ws]; ends = cumsum(lengths)
     along(r) = reduce(vcat, [MG_TE._pull(w, (), r.times, d) for (w, d) in zip(ws, eachcol(r.drives)[end-length(ws)+1:end])])
     moved(x) = drives([MG_TE._with_parameters(w, (), w.coefficients .+ x[b-n+1:b]) for (w, n, b) in zip(ws, lengths, ends)])
-    exact = along(ps_gradient(drives(ws); tight...)); r = ps_gradient(drives(ws); path..., reltol)
+    exact = along(ps_gradient(drives(ws), T; tight...)); r = ps_gradient(drives(ws), T; path..., reltol)
     # The second direction is the slope of the waveform at its end
     for d in (cos.((1:last(ends)) .^ 2), reduce(vcat, [(-1.0) .^ w.sines .* w.sines for w in ws]))
-        @test dot(exact, normalize(d)) ≈ eg_fd(h -> ps_value(moved(h .* normalize(d)); tight...), 2e-3) atol = 1e-9 * norm(exact)
+        @test dot(exact, normalize(d)) ≈ eg_fd(h -> ps_value(moved(h .* normalize(d)), T; tight...), 2e-3) atol = check * norm(exact)
     end
     return r, norm(along(r) - exact) / norm(exact)
 end
@@ -72,16 +72,34 @@ end
         @test stops(Float64[], T, w8) ≈ (1:7) .* T ./ 8 && stops(Float64[], 9.0, w8) ≈ (1:8) .* T ./ 8
         @test last(stops(Float64[], 9.0, w8)) == T
     end
-    # knots of two pulses that nearly coincide give one stop, and the shorter pieces say what is near
+    # knots of two waveforms that nearly coincide give one stop. Those of the shorter pieces stay, and the longer ones say what is near
     @test length(stops(Float64[], EG_T, w, ps_wave(nextfloat(EG_T)))) == length(knots) - 1
-    fine, coarse = ps_wave(EG_T), WaveformPulse(t -> 0.0, EG_T - 10near; band=(0, 0.3))
-    @test all(k -> any(t -> abs(t - k) < 1e-12, stops(Float64[], EG_T, fine, coarse)), ps_knots(coarse))
+    # These eight pieces of 0.64 ns end 3e-4, 6e-4, 9e-4 ns and so on after a knot of `w`
+    coarse = WaveformPulse(t -> 0.0, 8 * (knots[50] + 3e-4); band=(0, 0.3))
+    for pulses in ((w, coarse), (coarse, w))
+        both = stops(Float64[], EG_T, pulses...)
+        @test issubset(knots[1:end-1], both) && setdiff(both, knots) ≈ ps_knots(coarse)[3:8]
+    end
     # the edges of a pulse made of tones
     flat(ramp, T=4.0) = TonePulse(T; frequencies=[PS_CARRIER], cosine=[0.1], envelope=:flat, shape=(; ramp))
     tones(envelope, T) = TonePulse(T; frequencies=[1.0], cosine=[0.1], envelope)
     @test stops(Float64[], EG_T, flat(1.0)) == [1, 3, 4] && stops(Float64[], EG_T, flat(2.0)) == [2, 4] && stops(Float64[], 3.5, flat(1.0)) == [1, 3]
     @test all(f -> stops([5.0], EG_T, f) == [4, 5], (flat(0.0), tones(:gaussian, 4.0), tones((t, T, s) -> sinpi(t / T), 4.0)))
     @test stops(Float64[], EG_T, flat(1.0, EG_T)) == [1, 5]
+    # An edge gives way to nothing but the same time up to rounding, and the end of a waveform is an edge
+    late = 4 + 0.9e-3 * 4 / 8
+    for f in (flat(0.0), WaveformPulse(t -> 0.0, 4.0; band=(0, 0.3)))
+        @test last(stops(Float64[], late, f)) == 4 && last(stops([late], EG_T, f), 2) == last(stops(Float64[], EG_T, f, flat(0.0, late)), 2) == [4, late]
+        @test count(>(3.9), stops(Float64[], EG_T, f, flat(0.0, nextfloat(4.0)))) == count(>(3.9), stops([nextfloat(4.0)], EG_T, f)) == 1
+        @test all(<(3.9), stops(Float64[], nextfloat(4.0), f))
+    end
+    # A knot of a waveform next to an edge gives way
+    for d in (-1e-4piece, 1e-4piece), order in ([1, 2], [2, 1])
+        edge = knots[100] + d; both = stops(Float64[], EG_T, (w, flat(0.0, edge))[order]...)
+        @test edge in both && !(knots[100] in both) && length(both) == length(knots) - 1
+    end
+    # What counts as rounding follows the gate and not a pulse that is much longer
+    @test stops(Float64[], 1e-3, flat(1e-3 - 1e-9, 4.0)) == [1e-3 - 1e-9] && stops([2.0], EG_T, flat(2 + 1e-7, 1e6)) == [2, 2 + 1e-7]
     # without the knots of a pulse nothing touches the stops of the user
     for given in ([5.0, 2.0, 2.0, 0.0], 0.5:0.5:5.5)
         @test stops(given, EG_T, PSFunction(sin), (p, t) -> w(t), flat(0.0, EG_T), tones(:gaussian, EG_T), tones(:gaussian, 9.0)) === stops(given, EG_T) === given
@@ -116,13 +134,33 @@ MG_TE._top_frequency(d::PSNoKnots) = MG_TE._top_frequency(d.pulse)
     @test r.value == s.value && r.T == s.T && r.times == s.times && r.drives == s.drives
 end
 
-# The derivative along an amplitude jumps where such a pulse ends. With amplitudes of zero the solver cannot see it.
+# The derivative along an amplitude jumps where a flat pulse without a ramp ends. With amplitudes of zero the solver cannot see it. This is how
+# far the gradient along the amplitudes of such pulses with the lengths `ends` is from central differences, over the norm.
+function ps_flat_error(ends; T=EG_T, tstops=Float64[], path...)
+    pulse(T, x) = TonePulse(T; frequencies=[PS_CARRIER], cosine=x[1:1], sine=x[2:2], envelope=:flat)
+    drives(x) = [EG_KEYS[1] => PSFunction(ps_tone(EG_T)); [EG_KEYS[3-k] => pulse(e, x[2k-1:2k]) for (k, e) in enumerate(ends)]]
+    start = drives(zeros(2length(ends))); r = ps_gradient(start, T; path..., reltol=1e-8, tstops)
+    G = reduce(vcat, [MG_TE._pull(last(start[k]), (:cosine, :sine), r.times, r.drives[:, k]) for k in 2:length(start)])
+    fd = [eg_fd(h -> ps_value(drives(h .* (eachindex(G) .== i)), T; path..., reltol=1e-11, tstops=[ends; tstops]), 1e-3) for i in eachindex(G)]
+    return norm(G - fd) / norm(fd)
+end
 @testset "a flat pulse without a ramp, shorter than the gate and zero at the start ($name)" for (name, path) in PS_PATHS
-    drives(x) = [EG_KEYS[1] => PSFunction(ps_tone(EG_T)), EG_KEYS[2] => TonePulse(2.9; frequencies=[PS_CARRIER], cosine=x[1:1], sine=x[2:2], envelope=:flat)]
-    r = ps_gradient(drives([0.0, 0.0]); path..., reltol=1e-8)
-    G = MG_TE._pull(last(drives([0.0, 0.0])[2]), (:cosine, :sine), r.times, r.drives[:, 2])
-    fd = [eg_fd(h -> ps_value(drives(h .* ((1:2) .== k)); path..., reltol=1e-11, tstops=[2.9]), 1e-3) for k in 1:2]
-    @test G ≈ fd rtol = 1e-6
+    @test ps_flat_error([2.9]; path...) < 1e-6
+end
+# The next stop is a little less than a thousandth of the pulse after its end, and must not take its place
+@testset "a flat pulse without a ramp that ends just before $name" for (name, ends, kw) in (
+        ("the end of the gate", [2.9], (; T=2.9028, PS_PATHS[1][2]...)), ("a stop of the user", [2.9], (; tstops=[2.9028], basis=:bare)),
+        ("the end of another one", [2.9, 2.9028], (;)))
+    @test ps_flat_error(ends; kw...) < 1e-6
+end
+
+# The same for a waveform of long pieces that has a slope at its end, so the derivative along a coefficient has a kink there. This gradient is
+# small, 2e-5, so rounding leaves 3e-8 of it in the differences.
+@testset "a waveform of 8 pieces that ends just $name" for (name, T, tstops) in (("before the end of the gate", 4.4 + 0.9e-3 * 4.4 / 8, Float64[]),
+        ("before a stop of the user", EG_T, [4.4 + 0.9e-3 * 4.4 / 8]), ("after a stop of the user", EG_T, [4.4 - 0.9e-3 * 4.4 / 8]))
+    w = WaveformPulse(t -> 0.3sinpi(t / 4.4), 4.4; band=(0, 0.3)); @test length(ps_knots(w)) == 8
+    drives(ws) = [EG_KEYS[1] => PSFunction(ps_tone(EG_T)), EG_KEYS[2] => ws[1]]
+    @test last(ps_error(drives, [w], [ps_knots(w); tstops]; T, check=2e-7, reltol=1e-8, tstops, PS_PATHS[1][2]...)) < 2e-6
 end
 
 # The numbers are those of b4924ea, the last commit without the stops of the pulses. One more stop changes them in the tenth digit. The

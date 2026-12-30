@@ -196,7 +196,8 @@ end
 # The solvers stop at the knots of a waveform, see test_pulse_stops.jl
 @testset "a map keeps the knots of its waveform" begin
     w = ps_wave(EG_T); g = (x, θ) -> x + θ.g * x^2; drives = [EG_KEYS[1] => (w, g)]; TE = KronFreeCircuits.TimeEvolution
-    @test TE._knots(OP_X.MappedPulse(w, g, SP_SYS.θ)) == TE._knots(w) != []
+    mapped = OP_X.MappedPulse(w, g, SP_SYS.θ)
+    @test [TE._knots(mapped); TE._edges(mapped)] == [TE._knots(w); TE._edges(w)] ≈ ps_knots(w)
     moving, parts = OP_X._moving(drives, 1.0, (:cosine,), (;), false); u = zeros(length(w.coefficients)); d = normalize(cos.(eachindex(u) .^ 2))
     at(u, gradient; kw...) = ps_quietly(() -> OP_X._evaluate(OP_X.PulseProblem(PS_LOSS, SP_SYS, (), EG_T, SP_SYS.root.node, first.(drives), parts,
                                                                                moving, true, false, (; alg=PS_V7, kw...), :run), u, gradient))

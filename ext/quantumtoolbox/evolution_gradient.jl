@@ -223,21 +223,18 @@ function _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothin
     return (; E, fs, ports, noise, problem, frame)
 end
 
-# The times at which both solves stop, those of the user and the knots of the pulses. The error of a step over a knot falls with the fourth
-# power of its length and no faster, whatever the solver. The solver pays for that with short steps, and where the pulse is weak it notices
-# nothing, although the derivative along the pulse has the same knots.
+# The times at which both solves stop, those of the user and the edges and knots of the pulses. The solver pays for a step over one of them with
+# short steps, and where the pulse is weak it notices nothing, although the derivative along the pulse has the same edges and knots.
 #
-# Each stop of the user stays the number that it is, since a drive may jump there. A knot is left out when it is closer than a thousandth of
-# the shortest piece to one of them, to an end of the gate or to the knot before it. A piece is the distance between two neighboring knots of
-# one pulse, so for a TonePulse it is the shortest distance between its edges, or its length. A step over a knot of a waveform that is so
-# close to its end has 1e-12 of the usual error, and two stops that close to each other would cost up to 18 more steps. At the end of a flat
-# pulse without a ramp the derivative along an amplitude jumps. If that knot is left out while the amplitudes are zero, this derivative is off
-# by up to 3e-4 of its size, as it is without the stops.
+# Each stop of the user stays the number that it is, since a drive may jump there. Two stops that nearly coincide cost up to 18 more steps, so
+# a time of a pulse is left out when it is too close to one of them, to an end of the gate or to a time already kept. What is too close differs.
+# The error of a step over a knot falls with the fourth power of the distance to the next stop. At a thousandth of a piece it is 1e-12 of the
+# usual one. The error of a step over an edge can be as large as the distance itself, so there only rounding counts. The edges of all pulses go
+# first, so a knot gives way to an edge and not the other way around. Then the pulse with the shortest pieces goes first.
 function _solver_stops(drives, tstops, T)
-    knots = [TimeEvolution._knots(f) for (_, f) in drives]; kept = Float64[]
-    near = 1e-3 * minimum(ks -> minimum(diff([0.0; ks]); init=Inf), knots; init=Inf)
-    for k in sort!(reduce(vcat, knots; init=Float64[]))
-        near < k < T - near && k - get(kept, length(kept), -Inf) > near && !any(t -> abs(t - k) <= near, tstops) && push!(kept, k)
+    edges, knots = (filter(!isempty, trait.(last.(drives))) for trait in (TimeEvolution._edges, TimeEvolution._knots)); kept = Float64[]
+    for (times, near) in [[(e, 1e-9 * min(last(e), T)) for e in edges]; [(k, 1e-3 * first(k)) for k in sort!(knots; by=first)]], t in times
+        near < t < T - near && !any(s -> abs(s - t) <= near, kept) && !any(s -> abs(s - t) <= near, tstops) && push!(kept, t)
     end
     return isempty(kept) ? tstops : sort!(append!(kept, tstops))
 end
