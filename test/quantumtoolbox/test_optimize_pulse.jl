@@ -198,8 +198,8 @@ end
     w = ps_wave(EG_T); g = (x, θ) -> x + θ.g * x^2; drives = [EG_KEYS[1] => (w, g)]; TE = KronFreeCircuits.TimeEvolution
     @test TE._knots(OP_X.MappedPulse(w, g, SP_SYS.θ)) == TE._knots(w) != []
     moving, parts = OP_X._moving(drives, 1.0, (:cosine,), (;), false); u = zeros(length(w.coefficients)); d = normalize(cos.(eachindex(u) .^ 2))
-    at(u, gradient; kw...) = OP_X._evaluate(OP_X.PulseProblem(PS_LOSS, SP_SYS, (), EG_T, SP_SYS.root.node, first.(drives), parts, moving, true, false,
-                                                              (; alg=PS_V7, kw...), :run), u, gradient)
+    at(u, gradient; kw...) = ps_quietly(() -> OP_X._evaluate(OP_X.PulseProblem(PS_LOSS, SP_SYS, (), EG_T, SP_SYS.root.node, first.(drives), parts,
+                                                                               moving, true, false, (; alg=PS_V7, kw...), :run), u, gradient))
     tight = (; reltol=1e-11, tstops=ps_knots(w)); exact = at(u, true; tight...).gradient
     @test dot(exact, d) ≈ eg_fd(h -> at(h .* d, false; tight...).objective, 2e-3) atol = 1e-9 * norm(exact)
     @test norm(at(u, true; reltol=1e-6).gradient - exact) < 2e-7 * norm(exact)

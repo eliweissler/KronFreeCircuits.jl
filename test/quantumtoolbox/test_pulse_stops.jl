@@ -12,8 +12,10 @@ ps_knots(w) = collect(range(0, w.T; length=length(w.spline) - 2))[2:end]     # a
 # Functions of time that all have the same type, so that the solvers compile once for them
 struct PSFunction <: Function; f; end
 (d::PSFunction)(p, t) = d.f(t)::Float64
-ps_gradient(drives, T=EG_T; kw...) = evolution_gradient(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...)
-ps_value(drives, T=EG_T; kw...) = MG_TE._loss_value(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...)
+# These drives reach the highest of the nine states and the rates are large, and both would warn at every call
+ps_quietly(f) = Base.CoreLogging.with_logger(f, Base.CoreLogging.NullLogger())
+ps_gradient(drives, T=EG_T; kw...) = ps_quietly(() -> evolution_gradient(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...))
+ps_value(drives, T=EG_T; kw...) = ps_quietly(() -> MG_TE._loss_value(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...))
 
 # The result at `reltol`, and how far its gradient along the coefficients of the waveforms `ws` is from the right one, over the norm.
 # `drives(ws)` has the waveforms last. `stops` are those for the solves at the tight tolerance.
@@ -110,7 +112,7 @@ struct PSNoKnots{F} <: Function; pulse::F; end
 MG_TE._top_frequency(d::PSNoKnots) = MG_TE._top_frequency(d.pulse)
 @testset "a pulse of tones as long as the gate adds no stop ($envelope, $name)" for (name, path) in PS_PATHS[1:2], envelope in (:gaussian, :flat)
     pulse = TonePulse(EG_T; frequencies=[PS_CARRIER], cosine=[0.08], envelope)
-    r, s = (evolution_gradient(PS_LOSS, SP_SYS, [EG_KEYS[1] => f], EG_T; path...) for f in (pulse, PSNoKnots(pulse)))
+    r, s = (ps_gradient([EG_KEYS[1] => f]; alg=QuantumToolbox.DP5(), path...) for f in (pulse, PSNoKnots(pulse)))
     @test r.value == s.value && r.T == s.T && r.times == s.times && r.drives == s.drives
 end
 
@@ -132,7 +134,7 @@ end
         ("kets", (;), Float64[], 0.6685940571313311, -0.010014443760823109, 3399),
         ("the bare basis", (; basis=:bare), [5.0, 2.0, 3.0], 0.6685931917750605, -0.010014024154119224, 3000),
         ("the bare basis", (; basis=:bare), Float64[], 0.6685931873519442, -0.010014022925862185, 2994))
-    r = evolution_gradient(gate_loss(GL_X, MG_LABELS), SP_SYS, eg_drives(), EG_T; tstops, path...)
+    r = ps_quietly(() -> evolution_gradient(gate_loss(GL_X, MG_LABELS), SP_SYS, eg_drives(), EG_T; tstops, path...))
     @test length(r.times) == points
     @test r.value ≈ value rtol = 1e-12
     @test r.T ≈ dT rtol = 1e-9
