@@ -397,23 +397,21 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
     (Base.mightalias(dst, src) || Base.mightalias(dst, work)) &&
         throw(ArgumentError("_apply_dense!: dst must not alias src or work"))
     isempty(dst) && return dst
-    T = eltype(dst)
     left, d = _axis_layout(src, k)
     right = length(src) ÷ (left * d)
     ik = H.inds[k]
     ik′ = ITensors.prime(ik)
-    A = ITensors.itensor(data, (ik′, ik))
     rest = (H.inds[1:k-1]..., H.inds[k+1:end]..., _block_index(H, size(src, ndims(src))))
     if left == 1
         s = _contraction_operand(src, work)
-        mul!(ITensors.itensor(dst, (ik′, rest...)), A, ITensors.itensor(s, (ik, rest...)), one(T), zero(T))
+        _contract!(dst, (ik′, rest...), data, (ik′, ik), s, (ik, rest...))
     elseif right == 1
         s = _contraction_operand(src, work)
-        mul!(ITensors.itensor(dst, (rest..., ik′)), ITensors.itensor(s, (rest..., ik)), A, one(T), zero(T))
+        _contract!(dst, (rest..., ik′), s, (rest..., ik), data, (ik′, ik))
     elseif _contracts_middle_axis(dst, d)
         s = _contraction_operand(src, work)
         at(i) = (rest[1:k-1]..., i, rest[k:end]...)
-        mul!(ITensors.itensor(dst, at(ik′)), A, ITensors.itensor(s, at(ik)), one(T), zero(T))
+        _contract!(dst, at(ik′), data, (ik′, ik), s, at(ik))
     else
         # (left, d, right) -> (d, left, right), contract, and back
         GC.@preserve dst src work begin
@@ -421,17 +419,26 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
                          (_host_alias(dst), _host_alias(src), _host_alias(work))
             if d_ === nothing || s_ === nothing || w_ === nothing
                 permutedims!(reshape(dst, d, left, right), reshape(src, left, d, right), (2, 1, 3))
-                mul!(ITensors.itensor(work, (ik′, rest...)), A, ITensors.itensor(dst, (ik, rest...)), one(T), zero(T))
+                _contract!(work, (ik′, rest...), data, (ik′, ik), dst, (ik, rest...))
                 permutedims!(reshape(dst, left, d, right), reshape(work, d, left, right), (2, 1, 3))
             else
                 blk = rest[end]
                 ITensors.itensor(d_, (ik, rest...)) .= ITensors.itensor(s_, (H.inds[1:k-1]..., ik, H.inds[k+1:end]..., blk))
-                mul!(ITensors.itensor(w_, (ik′, rest...)), A, ITensors.itensor(d_, (ik, rest...)), one(T), zero(T))
+                _contract!(w_, (ik′, rest...), data, (ik′, ik), d_, (ik, rest...))
                 ITensors.itensor(d_, (H.inds[1:k-1]..., ik′, H.inds[k+1:end]..., blk)) .= ITensors.itensor(w_, (ik′, rest...))
             end
         end
     end
     return dst
+end
+
+# C = A * B as an ITensor contraction, each array with its indices in storage order. The shape of a tensor is that of its
+# indices, and the array may have another shape of the same length. Extensions add methods for storage on which the
+# ITensors `mul!` does work that another call can save.
+function _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds)
+    T = eltype(C)
+    mul!(ITensors.itensor(C, Cinds), ITensors.itensor(A, Ainds), ITensors.itensor(B, Binds), one(T), zero(T))
+    return C
 end
 
 # Below this many entries the permutes and the accumulation run as serial Base `permutedims!` and broadcasts (which
