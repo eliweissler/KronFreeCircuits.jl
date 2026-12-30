@@ -81,8 +81,8 @@ function _master_problem(sys, drives, ρ0, T, node; on, shortest_feature=nothing
     fs, ports = _coefficients_and_ports(sys, drives, node, n)
     L, frame = _dressed_liouvillian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node, nothing, jumps, dephasing, nothing, :interaction, on)
     sizes = _norms(start); u0 = adapt(on, reshape(_unit(start, sizes), n^2, m))
-    problem = SciMLBase.ODEProblem{true,SciMLBase.FullSpecialize}(L.data, u0, (0.0, Float64(T)), params; reltol, abstol, tstops,
-        _solver_options(u0)..., internalnorm=_stack_norm(sizes), save_everystep=false, dense=false,
+    problem = SciMLBase.ODEProblem{true,SciMLBase.FullSpecialize}(L.data, u0, (0.0, Float64(T)), params; reltol, abstol,
+        tstops=_solver_stops(drives, tstops, T), _solver_options(u0)..., internalnorm=_stack_norm(sizes), save_everystep=false, dense=false,
         callback=skipped_pulse_check(L; shortest_feature))                 # checks both solves
     return (; E, fs, ports, generator=L.data.op, problem, frame.ω, sizes)
 end

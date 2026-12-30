@@ -76,8 +76,8 @@ function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, 
     for ((k, _), P) in zip(drives, H.data.op.ops)
         ishermitian(P.H) || _not_hermitian(k, "product states", "Hamiltonian")
     end
-    problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
-                             callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
+    problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops=_solver_stops(drives, tstops, T), saveat=Float64[],
+                             progress_bar=Val(false), callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
     return (; problem, H=H.data.op, fs, frame.ω, children=_children(sys, node, dims, on))
 end
 @noinline _dressed_only(name, why) =

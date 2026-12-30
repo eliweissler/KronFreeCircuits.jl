@@ -278,3 +278,8 @@ _width(envelope, shape) = 0.0
 _width(name::Symbol, shape) = name === :gaussian ? 1 / shape.sigma : iszero(shape.ramp) ? 0.0 : 1 / shape.ramp
 _top_frequency(f::WaveformPulse) = last(f.sines) / 2f.T
 _top_frequency(f) = 0.0                                                    # not known for other functions
+
+# The times after 0 at which a pulse is not smooth, with its end among them. A solver that steps over one of them loses its order there, so
+# evolution_gradient stops at them. For a waveform these are the ends of the pieces of its spline.
+_knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end]
+_knots(f) = Float64[]                                                      # not known for other functions

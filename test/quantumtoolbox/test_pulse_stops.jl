@@ -1,0 +1,114 @@
+# The solvers of evolution_gradient stop at the knots and at the end of a pulse. Each gradient along the coefficients of a waveform is
+# compared with one at a tight tolerance that gets the stops by hand, and that one with central differences of the value. The circuit
+# and the helpers come from the files before this one.
+
+const PS_V7, PS_NOISE = QuantumToolbox.Vern7(), (; jumps=fn_jumps(9, 4e-3), dephasing=fn_dephasing(9, 2e-3))
+const PS_PATHS = (("noise=:master", (; noise=:master, PS_NOISE...)), ("kets", (;)), ("first-order noise", PS_NOISE), ("the bare basis", (; basis=:bare)))
+const PS_LOSS = gate_loss(GL_X, MG_LABELS; correction=gl_x_phases)
+const PS_CARRIER = energies(SP_SYS)[dressed_index(SP_SYS, (2, 1))] - energies(SP_SYS)[dressed_index(SP_SYS, (1, 1))]
+ps_tone(T, A=0.08) = t -> A * sinpi(t / T)^2 * cos(2π * PS_CARRIER * t + 0.3)
+ps_wave(T, A=0.08) = WaveformPulse(ps_tone(T, A), T; band=(0, 1.25PS_CARRIER))
+ps_knots(w) = collect(range(0, w.T; length=length(w.spline) - 2))[2:end]     # and the end
+# Functions of time that all have the same type, so that the solvers compile once for them
+struct PSFunction <: Function; f; end
+(d::PSFunction)(p, t) = d.f(t)::Float64
+ps_gradient(drives, T=EG_T; kw...) = evolution_gradient(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...)
+ps_value(drives, T=EG_T; kw...) = MG_TE._loss_value(PS_LOSS, SP_SYS, drives, T; alg=PS_V7, kw...)
+
+# The result at `reltol`, and how far its gradient along the coefficients of the waveforms `ws` is from the right one, over the norm.
+# `drives(ws)` has the waveforms last. `stops` are those for the solves at the tight tolerance.
+function ps_error(drives, ws, stops; reltol, path...)
+    tight = (; path..., reltol=1e-11, tstops=stops); lengths = [length(w.coefficients) for w in ws]; ends = cumsum(lengths)
+    along(r) = reduce(vcat, [MG_TE._pull(w, (), r.times, d) for (w, d) in zip(ws, eachcol(r.drives)[end-length(ws)+1:end])])
+    moved(x) = drives([MG_TE._with_parameters(w, (), w.coefficients .+ x[b-n+1:b]) for (w, n, b) in zip(ws, lengths, ends)])
+    exact = along(ps_gradient(drives(ws); tight...)); r = ps_gradient(drives(ws); path..., reltol)
+    # The second direction is the slope of the waveform at its end
+    for d in (cos.((1:last(ends)) .^ 2), reduce(vcat, [(-1.0) .^ w.sines .* w.sines for w in ws]))
+        @test dot(exact, normalize(d)) ≈ eg_fd(h -> ps_value(moved(h .* normalize(d)); tight...), 2e-3) atol = 1e-9 * norm(exact)
+    end
+    return r, norm(along(r) - exact) / norm(exact)
+end
+
+@testset "a waveform of $T ns in a gate of $EG_T ns ($name)" for (T, reltol, limit) in ((6.0, 1e-6, 2e-7), (4.0, 1e-8, 3e-8), (8.0, 1e-6, 2e-7)),
+        (name, path) in PS_PATHS
+    w = ps_wave(T); drives(ws) = [EG_KEYS[1] => ws[1]]
+    r, off = ps_error(drives, [w], ps_knots(w); reltol, path...)
+    @test off < limit
+    # the value alone sums the noise to first order over other points
+    @test isapprox(r.value, ps_value(drives([w]); reltol, path...); rtol=0, atol=path === PS_NOISE ? 1e-11 : 0)
+end
+
+# The solve forward in time cannot see this waveform, so the stops must reach the solve back
+@testset "a waveform of zero next to another drive ($name)" for (name, path) in PS_PATHS
+    w = MG_TE._with_parameters(ps_wave(EG_T), (), zeros(235)); other = PSFunction(ps_tone(EG_T))
+    @test last(ps_error(ws -> [EG_KEYS[1] => other, EG_KEYS[2] => ws[1]], [w], ps_knots(w); reltol=1e-8, path...)) < 1e-8
+end
+
+@testset "two waveforms whose knots nearly coincide, T and $name" for (name, T) in (("the next number", nextfloat(EG_T)), ("T + 1e-9", EG_T + 1e-9))
+    ws = [ps_wave(EG_T), ps_wave(T, 0.03)]
+    r, off = ps_error(ws -> [EG_KEYS[1] => ws[1], EG_KEYS[2] => ws[2]], ws, ps_knots(ws[1]); reltol=1e-6)
+    @test off < 2e-7
+    @test length(r.times) < 1.5 * length(ps_gradient([EG_KEYS[1] => ws[1]]; reltol=1e-6).times)
+end
+
+@testset "the stops of the user and those of the pulses" begin
+    stops(tstops, T, pulses...) = EG_X._solver_stops([EG_KEYS[1] => f for f in pulses], tstops, T)
+    w = ps_wave(EG_T); knots = ps_knots(w); piece = EG_T / length(knots); near = 1e-3piece; apart(a, b) = abs(a - b) > near
+    user = [5.0, 2.0, 2.0, EG_T, 0.0, knots[100] + 1e-12, knots[200] - near / 2, 7.0, knots[300] + 2near]
+    both = stops(user, EG_T, w); added = filter(!in(user), both)
+    @test issorted(both) && filter(in(user), both) == sort(user)           # each one as the number that it is, and as often as it was given
+    @test added ≈ filter(k -> all(u -> apart(k, u), user), knots) rtol = 1e-15
+    @test length(added) == length(knots) - 3                               # without those near two of the stops and the end
+    for (given, T) in ((0.5:0.5:5.5, EG_T), ((2.0, 4.0), EG_T), (3.1, EG_T), (Float64[], EG_T), (Float64[], 7.3))
+        all_of = stops(given, T, w)
+        @test issorted(all_of) && issubset(given, all_of) && all(t -> 0 < t < T, all_of) && minimum(diff(all_of)) > near
+        @test maximum(diff([0; all_of; min(T, EG_T)])) < 1.01piece         # no knot is missing
+    end
+    # the smallest number of pieces, and a length that is not round
+    for T in (EG_T, 17.3 / 3)
+        w8 = WaveformPulse(t -> 0.3sinpi(t / T), T; band=(0, 0.3))
+        @test stops(Float64[], T, w8) ≈ (1:7) .* T ./ 8 && stops(Float64[], 9.0, w8) ≈ (1:8) .* T ./ 8
+        @test last(stops(Float64[], 9.0, w8)) == T
+    end
+    # knots of two pulses that nearly coincide give one stop, and the shorter pieces say what is near
+    @test length(stops(Float64[], EG_T, w, ps_wave(nextfloat(EG_T)))) == length(knots) - 1
+    fine, coarse = ps_wave(EG_T), WaveformPulse(t -> 0.0, EG_T - 10near; band=(0, 0.3))
+    @test all(k -> any(t -> abs(t - k) < 1e-12, stops(Float64[], EG_T, fine, coarse)), ps_knots(coarse))
+    # without the knots of a pulse nothing touches the stops of the user
+    for given in ([5.0, 2.0, 2.0, 0.0], 0.5:0.5:5.5)
+        @test stops(given, EG_T, PSFunction(sin), (p, t) -> w(t)) === stops(given, EG_T) === given
+    end
+end
+
+# The stops of the user are half the merging distance after a knot and the drive jumps there, so the knots must give way. The bare basis
+# tells the two apart best.
+@testset "a drive that jumps next to a knot of a waveform" begin
+    w = ps_wave(EG_T); edges = ps_knots(w)[[150, 300]] .+ 6e-6; p0 = [0.03, -0.02, 0.04]
+    drives(p) = [EG_KEYS[1] => PSFunction(t -> p[searchsortedlast(edges, t)+1]), EG_KEYS[2] => w]
+    r = ps_gradient(drives(p0); basis=:bare, reltol=1e-8, tstops=edges); from, to = [0; edges], [edges; EG_T]
+    for k in 1:3
+        fd = eg_fd(h -> ps_value(drives(p0 .+ h .* ((1:3) .== k)); basis=:bare, reltol=1e-11, tstops=edges), 1e-3)
+        @test sum(r.drives[from[k] .< r.times .< to[k], 1]) ≈ fd atol = 1.5e-9
+    end
+end
+
+@testset "a pulse of a tenth of a piece is still noticed next to a waveform ($name)" for (name, path) in PS_PATHS[1:2]
+    w = WaveformPulse(t -> 1e-4 * sinpi(t / 20)^2 * cos(6π * t), 20.0; band=(0, 8)); piece = 20 / length(ps_knots(w))
+    pulse = sp_pulse(piece / 10, 20.0; at=9.4 + piece / 3)
+    @test_throws "stepped over a pulse" ps_gradient([EG_KEYS[1] => PSFunction(t -> pulse(nothing, t)), EG_KEYS[2] => w], 20.0; path..., reltol=1e-6)
+end
+
+# The numbers are those of b4924ea, the last commit without the stops of the pulses. One more stop changes them in the tenth digit. The
+# last digits depend on the processor.
+@testset "a call without a pulse keeps its numbers ($name, stops at $tstops)" for (name, path, tstops, value, dT, points) in (
+        ("noise=:master", PS_PATHS[1][2], [5.0, 2.0, 3.0], 0.7097989205980557, -0.0024205620402284467, 2937),
+        ("noise=:master", PS_PATHS[1][2], Float64[], 0.7097989204344743, -0.0024205563794872376, 2916),
+        ("kets", (;), [5.0, 2.0, 3.0], 0.6685940612859285, -0.010014463186049767, 3402),
+        ("kets", (;), Float64[], 0.6685940571313311, -0.010014443760823109, 3399),
+        ("the bare basis", (; basis=:bare), [5.0, 2.0, 3.0], 0.6685931917750605, -0.010014024154119224, 3000),
+        ("the bare basis", (; basis=:bare), Float64[], 0.6685931873519442, -0.010014022925862185, 2994))
+    r = evolution_gradient(gate_loss(GL_X, MG_LABELS), SP_SYS, eg_drives(), EG_T; tstops, path...)
+    @test length(r.times) == points
+    @test r.value ≈ value rtol = 1e-12
+    @test r.T ≈ dT rtol = 1e-9
+end

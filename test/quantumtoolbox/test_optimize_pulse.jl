@@ -193,6 +193,18 @@ end
     @test op_still_gradient(drive, basis; reltol=1e-6, alg=QuantumToolbox.DP5()) ≈ exact rtol = rtol
 end
 
+# The solvers stop at the knots of a waveform, see test_pulse_stops.jl
+@testset "a map keeps the knots of its waveform" begin
+    w = ps_wave(EG_T); g = (x, θ) -> x + θ.g * x^2; drives = [EG_KEYS[1] => (w, g)]; TE = KronFreeCircuits.TimeEvolution
+    @test TE._knots(OP_X.MappedPulse(w, g, SP_SYS.θ)) == TE._knots(w) != []
+    moving, parts = OP_X._moving(drives, 1.0, (:cosine,), (;), false); u = zeros(length(w.coefficients)); d = normalize(cos.(eachindex(u) .^ 2))
+    at(u, gradient; kw...) = OP_X._evaluate(OP_X.PulseProblem(PS_LOSS, SP_SYS, (), EG_T, SP_SYS.root.node, first.(drives), parts, moving, true, false,
+                                                              (; alg=PS_V7, kw...), :run), u, gradient)
+    tight = (; reltol=1e-11, tstops=ps_knots(w)); exact = at(u, true; tight...).gradient
+    @test dot(exact, d) ≈ eg_fd(h -> at(h .* d, false; tight...).objective, 2e-3) atol = 1e-9 * norm(exact)
+    @test norm(at(u, true; reltol=1e-6).gradient - exact) < 2e-7 * norm(exact)
+end
+
 @testset "the drives that optimize_pulse returns go to drive_hamiltonian, also at a complex port" begin
     sys = materialize(eg_grid(EG_CHARGE), EG_FLUXONIUM, EG_FLUX_θ); pulse = TonePulse(2.0; frequencies=[1.7], cosine=[0.1])
     r = optimize_pulse(eg_pop, sys, [EG_CHARGE => (pulse, (x, θ) -> θ.E_C * x)], EG_TWO; max_amplitude=0.4, maxiters=1, logarithm=false)

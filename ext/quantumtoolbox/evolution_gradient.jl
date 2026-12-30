@@ -218,10 +218,27 @@ function _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothin
     _check_start(ψ0, n, T)
     noise = _first_order_noise(jumps, dephasing, ψ0, on)
     H, frame = drive_hamiltonian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node; frame=:interaction, on)
-    problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops, saveat=Float64[], progress_bar=Val(false),
-                             callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
+    problem = sesolveProblem(H, _start_on(on, ψ0), [0.0, T]; params, reltol, abstol, tstops=_solver_stops(drives, tstops, T), saveat=Float64[],
+                             progress_bar=Val(false), callback=skipped_pulse_check(H; shortest_feature)).prob           # checks both solves
     return (; E, fs, ports, noise, problem, frame)
 end
+
+# The times at which both solves stop, those of the user and the knots of the pulses. The error of a step over a knot falls with the fourth
+# power of its length and no faster, whatever the solver. The solver pays for that with short steps, and where the pulse is weak it notices
+# nothing, although the derivative along the pulse has the same knots.
+#
+# Each stop of the user stays the number that it is, since a drive may jump there. A knot is left out when it is closer than a thousandth of
+# the shortest piece to one of them, to an end of the gate or to the knot before it. A step over a knot that is so close to its end has 1e-12
+# of the usual error, and two stops that close to each other would cost up to 18 more steps.
+function _solver_stops(drives, tstops, T)
+    knots = [TimeEvolution._knots(f) for (_, f) in drives]; kept = Float64[]
+    near = 1e-3 * minimum(ks -> minimum(diff([0.0; ks]); init=Inf), knots; init=Inf)
+    for k in sort!(reduce(vcat, knots; init=Float64[]))
+        near < k < T - near && k - get(kept, length(kept), -Inf) > near && !any(t -> abs(t - k) <= near, tstops) && push!(kept, k)
+    end
+    return isempty(kept) ? tstops : sort!(append!(kept, tstops))
+end
+
 # The coefficients, which must be real, and the ports on the kept states. If one port is complex, all of them are
 function _coefficients_and_ports(sys, drives, node, n)
     fs = [AnyDrive(RealCoefficient(f, i, string(k), _real_gradient)) for (i, (k, f)) in enumerate(drives)]

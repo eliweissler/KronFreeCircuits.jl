@@ -11,7 +11,7 @@ using QuantumToolbox: QuantumToolbox, QuantumObject
 using KronFreeCircuits: System, Node
 using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered,
                                       _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
-import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency
+import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _knots
 
 const OptimizationBase = OptimizationOptimJL.OptimizationBase
 const SciMLBase = OptimizationOptimJL.SciMLBase
@@ -236,6 +236,7 @@ struct MappedPulse{F,G,Θ} <: Function
 end
 (d::MappedPulse)(p, t) = d.map(d.pulse(p, t), d.θ)
 _top_frequency(d::MappedPulse) = 4 * _top_frequency(d.pulse)
+_knots(d::MappedPulse) = _knots(d.pulse)                                   # the map acts on the value at one time
 
 # The drives as port => f(p, t), with other pulses in place of those of the start
 function _drives_at(problem, pulses)
