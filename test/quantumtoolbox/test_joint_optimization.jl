@@ -145,7 +145,7 @@ jo_downρ(ρ) = (y = zero(ρ); y[1, 1, 1] = -1; (1 - real(ρ[1, 1, 1]), y))
 # The start is σx and σy of the kept states 1 and 2, with nothing on the diagonal. It is good when σx + iσy = 2|1⟩⟨2| ends as |2⟩⟨1| up to a phase
 const JO_σ = [Qobj([(i, j) == (1, 2) ? z : (i, j) == (2, 1) ? conj(z) : 0im for i in 1:9, j in 1:9]; dims=9) for z in (1.0 + 0im, -1.0im)]
 jo_swap(ρ) = (z = (ρ[2, 1, 1] + im * ρ[2, 1, 2]) / 2; y = zero(ρ); y[2, 1, 1] = -z; y[2, 1, 2] = im * z; (1 - abs2(z), y))
-const JO_OTHER = "at the final circuit there are other states than in the given system behind"
+const JO_OTHER = "at the final circuit there may be other states than in the given system behind"
 @testset "states that are others at the final circuit give a warning ($name)" for (name, run, says) in (
         ("an integer label", () -> jo_cross(jo_x([1, 2]), jo_pair()), "$JO_OTHER label 2, "),
         ("rates", () -> jo_cross(jo_x([1, 2]), jo_pair(); jumps=fill(1e-6, 9, 9)), "$JO_OTHER label 2, "),

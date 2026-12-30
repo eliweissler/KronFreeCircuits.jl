@@ -406,7 +406,7 @@ function _warn_other_states(problem, given::Circuit, final::Circuit)
     is_same(row, j) = argmax(row) == j && row[j] >= 1 - sum(row)
     same = [is_same(view(overlaps, i, :), j) for (_, i, j) in named]
     other = first.(named[.!same])
-    isempty(other) || @warn "optimize_pulse: at the final circuit there are other states than in the given system behind " *
+    isempty(other) || @warn "optimize_pulse: at the final circuit there may be other states than in the given system behind " *
         "$(join(other, ", ", " and ")), as after a crossing of levels. It can also be a crossing with a state that is not kept, and " *
         "keeping more states shows which it is. The loss may be that of another gate.$rates Set limits in circuit that leave the " *
         "crossing out, use product labels, or give the node where the levels cross keep=follow(eigenvectors(sys, node))"
