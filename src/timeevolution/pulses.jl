@@ -280,6 +280,11 @@ _top_frequency(f::WaveformPulse) = last(f.sines) / 2f.T
 _top_frequency(f) = 0.0                                                    # not known for other functions
 
 # The times after 0 at which a pulse is not smooth, with its end among them. A solver that steps over one of them loses its order there, so
-# evolution_gradient stops at them. For a waveform these are the ends of the pieces of its spline.
+# evolution_gradient stops at them. For a waveform these are the ends of the pieces of its spline. For a pulse of tones they are the edges of its
+# ramps and its end. An envelope of the user may have other edges, which are not known.
 _knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end]
+function _knots(f::TonePulse)
+    ramp = f.envelope === :flat ? f.shape.ramp : zero(f.T)
+    return iszero(ramp) ? [f.T] : unique([ramp, f.T - ramp, f.T])
+end
 _knots(f) = Float64[]                                                      # not known for other functions

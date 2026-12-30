@@ -228,8 +228,11 @@ end
 # nothing, although the derivative along the pulse has the same knots.
 #
 # Each stop of the user stays the number that it is, since a drive may jump there. A knot is left out when it is closer than a thousandth of
-# the shortest piece to one of them, to an end of the gate or to the knot before it. A step over a knot that is so close to its end has 1e-12
-# of the usual error, and two stops that close to each other would cost up to 18 more steps.
+# the shortest piece to one of them, to an end of the gate or to the knot before it. A piece is the distance between two neighboring knots of
+# one pulse, so for a TonePulse it is the shortest distance between its edges, or its length. A step over a knot of a waveform that is so
+# close to its end has 1e-12 of the usual error, and two stops that close to each other would cost up to 18 more steps. At the end of a flat
+# pulse without a ramp the derivative along an amplitude jumps. If that knot is left out while the amplitudes are zero, this derivative is off
+# by up to 3e-4 of its size, as it is without the stops.
 function _solver_stops(drives, tstops, T)
     knots = [TimeEvolution._knots(f) for (_, f) in drives]; kept = Float64[]
     near = 1e-3 * minimum(ks -> minimum(diff([0.0; ks]); init=Inf), knots; init=Inf)

@@ -74,9 +74,15 @@ end
     @test length(stops(Float64[], EG_T, w, ps_wave(nextfloat(EG_T)))) == length(knots) - 1
     fine, coarse = ps_wave(EG_T), WaveformPulse(t -> 0.0, EG_T - 10near; band=(0, 0.3))
     @test all(k -> any(t -> abs(t - k) < 1e-12, stops(Float64[], EG_T, fine, coarse)), ps_knots(coarse))
+    # the edges of a pulse made of tones
+    flat(ramp, T=4.0) = TonePulse(T; frequencies=[PS_CARRIER], cosine=[0.1], envelope=:flat, shape=(; ramp))
+    tones(envelope, T) = TonePulse(T; frequencies=[1.0], cosine=[0.1], envelope)
+    @test stops(Float64[], EG_T, flat(1.0)) == [1, 3, 4] && stops(Float64[], EG_T, flat(2.0)) == [2, 4] && stops(Float64[], 3.5, flat(1.0)) == [1, 3]
+    @test all(f -> stops([5.0], EG_T, f) == [4, 5], (flat(0.0), tones(:gaussian, 4.0), tones((t, T, s) -> sinpi(t / T), 4.0)))
+    @test stops(Float64[], EG_T, flat(1.0, EG_T)) == [1, 5]
     # without the knots of a pulse nothing touches the stops of the user
     for given in ([5.0, 2.0, 2.0, 0.0], 0.5:0.5:5.5)
-        @test stops(given, EG_T, PSFunction(sin), (p, t) -> w(t)) === stops(given, EG_T) === given
+        @test stops(given, EG_T, PSFunction(sin), (p, t) -> w(t), flat(0.0, EG_T), tones(:gaussian, EG_T), tones(:gaussian, 9.0)) === stops(given, EG_T) === given
     end
 end
 
@@ -96,6 +102,25 @@ end
     w = WaveformPulse(t -> 1e-4 * sinpi(t / 20)^2 * cos(6π * t), 20.0; band=(0, 8)); piece = 20 / length(ps_knots(w))
     pulse = sp_pulse(piece / 10, 20.0; at=9.4 + piece / 3)
     @test_throws "stepped over a pulse" ps_gradient([EG_KEYS[1] => PSFunction(t -> pulse(nothing, t)), EG_KEYS[2] => w], 20.0; path..., reltol=1e-6)
+end
+
+# A pulse whose knots the package does not know, with everything else the same
+struct PSNoKnots{F} <: Function; pulse::F; end
+(d::PSNoKnots)(p, t) = d.pulse(p, t)
+MG_TE._top_frequency(d::PSNoKnots) = MG_TE._top_frequency(d.pulse)
+@testset "a pulse of tones as long as the gate adds no stop ($envelope, $name)" for (name, path) in PS_PATHS[1:2], envelope in (:gaussian, :flat)
+    pulse = TonePulse(EG_T; frequencies=[PS_CARRIER], cosine=[0.08], envelope)
+    r, s = (evolution_gradient(PS_LOSS, SP_SYS, [EG_KEYS[1] => f], EG_T; path...) for f in (pulse, PSNoKnots(pulse)))
+    @test r.value == s.value && r.T == s.T && r.times == s.times && r.drives == s.drives
+end
+
+# The derivative along an amplitude jumps where such a pulse ends. With amplitudes of zero the solver cannot see it.
+@testset "a flat pulse without a ramp, shorter than the gate and zero at the start ($name)" for (name, path) in PS_PATHS
+    drives(x) = [EG_KEYS[1] => PSFunction(ps_tone(EG_T)), EG_KEYS[2] => TonePulse(2.9; frequencies=[PS_CARRIER], cosine=x[1:1], sine=x[2:2], envelope=:flat)]
+    r = ps_gradient(drives([0.0, 0.0]); path..., reltol=1e-8)
+    G = MG_TE._pull(last(drives([0.0, 0.0])[2]), (:cosine, :sine), r.times, r.drives[:, 2])
+    fd = [eg_fd(h -> ps_value(drives(h .* ((1:2) .== k)); path..., reltol=1e-11, tstops=[2.9]), 1e-3) for k in 1:2]
+    @test G ≈ fd rtol = 1e-6
 end
 
 # The numbers are those of b4924ea, the last commit without the stops of the pulses. One more stop changes them in the tenth digit. The
