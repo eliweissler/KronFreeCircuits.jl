@@ -504,7 +504,8 @@ function _check_drives(drives)
         d isa Pair && d.first isa _Key ||
             throw(ArgumentError("each drive must be `key => f` with key a (mode, port) or [(mode, port), ...], got $d"))
         d.second isa Tuple && throw(ArgumentError("the drive of $(d.first) is a tuple. A pulse with a map, as port => (pulse, map), " *
-            "belongs to optimize_pulse. Give result.drives of its result here, or port => (p, t) -> map(pulse(t), θ) with θ = sys.θ"))
+            "belongs to optimize_pulse. Give result.drives of its result here. port => (p, t) -> map(pulse(t), θ) with θ = sys.θ works " *
+            "too, but adds no stops at the knots and edges of the pulse"))
     end
     return drives
 end

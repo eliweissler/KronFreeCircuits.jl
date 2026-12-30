@@ -42,7 +42,7 @@ end
 
 # The solve forward in time cannot see this waveform, so the stops must reach the solve back
 @testset "a waveform of zero next to another drive ($name)" for (name, path) in PS_PATHS
-    w = MG_TE._with_parameters(ps_wave(EG_T), (), zeros(235)); other = PSFunction(ps_tone(EG_T))
+    wave = ps_wave(EG_T); w = MG_TE._with_parameters(wave, (), zeros(length(wave.coefficients))); other = PSFunction(ps_tone(EG_T))
     @test last(ps_error(ws -> [EG_KEYS[1] => other, EG_KEYS[2] => ws[1]], [w], ps_knots(w); reltol=1e-8, path...)) < 1e-8
 end
 
@@ -152,6 +152,17 @@ end
         ("the end of the gate", [2.9], (; T=2.9028, PS_PATHS[1][2]...)), ("a stop of the user", [2.9], (; tstops=[2.9028], basis=:bare)),
         ("the end of another one", [2.9, 2.9028], (;)))
     @test ps_flat_error(ends; kw...) < 1e-6
+end
+
+# The ramps are short and the pulse is on at the start, so without the stops the derivative along the ramp is off by 8e-6 to 5e-5 of itself
+@testset "a flat pulse with ramps that ends inside the gate ($name)" for (name, path) in PS_PATHS
+    pulse = TonePulse(4.3; frequencies=[PS_CARRIER], cosine=[0.06], sine=[0.03], envelope=:flat, shape=(; ramp=0.2))
+    free = (:cosine, :sine, :frequencies, :ramp); x = MG_TE._parameters(pulse, free); tight = (; path..., reltol=1e-11, tstops=[0.2, 4.1, 4.3])
+    along(f; kw...) = (r = ps_gradient([EG_KEYS[1] => f]; kw...); MG_TE._pull(pulse, free, r.times, r.drives[:, 1]))
+    exact = along(PSNoKnots(pulse); tight...)
+    fd = [eg_fd(h -> ps_value([EG_KEYS[1] => MG_TE._with_parameters(pulse, free, x .+ h .* ((1:4) .== i))]; tight...), 1e-3) for i in 1:4]
+    @test exact ≈ fd rtol = 1e-7
+    @test all(isapprox.(along(pulse; path..., reltol=1e-8), exact; rtol=1e-7))
 end
 
 # The same for a waveform of long pieces that has a slope at its end, so the derivative along a coefficient has a kink there. This gradient is

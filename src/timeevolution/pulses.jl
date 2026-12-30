@@ -282,7 +282,8 @@ _top_frequency(f) = 0.0                                                    # not
 # The times after 0 at which a pulse is not smooth. A solver that steps over one of them loses its order there, so evolution_gradient stops at
 # them. At an edge the pulse or its derivative along a parameter jumps or has a kink. These are the end of the pulse, its last edge, and the
 # edges of the ramps of a pulse of tones. An envelope of the user may have other edges, which are not known. At a knot only the third derivative
-# in time jumps. These are the ends of the equal pieces of the spline of a waveform, without the end of the last one.
+# in time jumps. These are the ends of the equal pieces of the spline of a waveform, without the end of the last one. `_solver_stops` reads
+# the length of the pulse off the last edge and the length of a piece off the first knot, so a new method must keep both in their places.
 _edges(f::WaveformPulse) = [f.T]
 function _edges(f::TonePulse)
     ramp = f.envelope === :flat ? f.shape.ramp : zero(f.T)

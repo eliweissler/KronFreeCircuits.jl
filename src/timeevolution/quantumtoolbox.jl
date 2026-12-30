@@ -537,8 +537,10 @@ Keywords
   drives and no noise a card was faster than 8 threads of the processor next to it from these numbers of states on.
   - An RTX A4500 next to an i7-11700K was faster from 530 kept states with one ket and from 520 with 4. In the bare basis
     with three children it was faster from 900 product states with one ket and from 350 with 4.
-  - An A100 next to an EPYC 7502 was faster from 250 and 200 kept states, and from 640 product states with one ket.
-  - An H200 next to an EPYC 9555 was faster from 430 and 315 kept states, and from 660 product states with one ket.
+  - An A100 next to an EPYC 7502 was faster from 250 kept states with one ket and from 200 with 4, and from 640 product
+    states with one ket.
+  - An H200 next to an EPYC 9555 was faster from 430 kept states with one ket and from 315 with 4, and from 660 product
+    states with one ket.
   - With 4 kets in the bare basis the last two were faster below 343 product states already. With four children all three
     were faster from 256 product states at the latest.
   - With `noise=:master` and 4 densities a gradient on the A4500 took about as long as on 8 cores at 50 kept states, and a
@@ -557,8 +559,8 @@ Keywords
 - `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. A `WaveformPulse` or a
   [`TonePulse`](@ref) given as a drive adds its own stops, in either basis and with every kind of noise. Those of a
   waveform are the knots of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps. At a
-  fixed tolerance a waveform then takes 10% to 50% more time. A function around a pulse adds none, so give the pulse
-  itself as the drive.
+  fixed tolerance a waveform then takes 10% to 50% more time. The drives that [`optimize_pulse`](@ref) returns keep the
+  stops of their pulses, also under a map. Any other function around a pulse adds none, so compare two tolerances there.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 - `noise` is `:first_order`, or `:master` to take the rates in full.
@@ -624,10 +626,10 @@ loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
   that `abstol` sets the accuracy and `reltol` hardly counts. In a long solve rounding moves the steps, so the GPU and the
   host can differ by as much as the errors below.
 - With a [`WaveformPulse`](@ref) the solvers stop at its knots, and the errors then fall about as fast as the tolerances.
-  They are absolute. They do not shrink with the loss or with the gradient. At the optimized pulse of a 25 ns gate with
-  157 kept states the defaults left an error of 0.3% in the gradient as a whole and 0.9% in the slope along one direction
-  of the pulse. `Vern7` with `reltol=1e-6` left 2e-5 of the gradient, and 3e-4 with `abstol=1e-6` as well. Close to an
-  optimum compare the gradients of two tolerances before you trust the looser one.
+  At the optimized pulse of a 25 ns gate with 157 kept states the defaults left an error of 0.3% in the gradient as a
+  whole and 0.9% in the slope along one direction of the pulse. `Vern7` with `reltol=1e-6` left 2e-5 of the gradient, and
+  3e-4 with `abstol=1e-6` as well. Close to an optimum compare the gradients of two tolerances before you trust the looser
+  one.
 - With a function around the same pulse the defaults left 7% in the gradient and 63% in that slope. `Vern7` left 0.6% in
   the gradient with `reltol=1e-8` and `abstol=1e-8`, and 0.1% with `abstol=1e-9`.
 - The densities at all steps of the solve forward stay in memory, on the GPU with `on=CuArray`, and take `16 m n²` bytes
