@@ -1,7 +1,7 @@
 const _OPTIMIZE_HINT = "load QuantumToolbox and OptimizationOptimJL to use optimize_pulse (`using QuantumToolbox, OptimizationOptimJL`)"
 
 """
-    optimize_pulse(gate_loss(target, labels), sys, drives, node=root; max_amplitude, circuit=nothing,
+    optimize_pulse(gate_loss(target, labels), sys, drives, node=root; max_amplitude, circuit=nothing, penalty=nothing,
                    free=(:cosine, :sine, :frequencies), bounds=(;), logarithm=true, solver=nothing, maxiters=200,
                    maxtime=nothing, callback=nothing, reltol=1e-8, abstol=reltol/10, alg=Vern7(), kwargs...)
     optimize_pulse(loss, sys, drives, ψ0, node=root; max_amplitude, kwargs...)
@@ -42,9 +42,10 @@ What moves
 - `free` names the parameters of a `TonePulse` that move. A name from its `shape`, such as `:sigma`, may be among them
   and then needs an entry in `bounds`. A `WaveformPulse` always moves with all its coefficients. An empty tuple keeps a
   pulse of either kind fixed.
-- `max_amplitude` limits `|pulse(t)|` at all times, in the units of the pulse and before the map of its drive. A penalty
-  added to the loss keeps the limit, so a start above it is allowed. The result can still pass the limit a little, and by
-  more if the loss stays large. Above 1% there is a warning. A pulse that is held fixed gets the warning and no penalty.
+- `max_amplitude` limits `|pulse(t)|` at all times, in the units of the pulse and before the map of its drive. The
+  penalty of the amplitude, which is added to the loss, keeps the limit, so a start above it is allowed. The result can
+  still pass the limit a little, and by more if the loss stays large. Above 1% there is a warning. A pulse that is held
+  fixed gets the warning and no penalty of the amplitude.
 - `bounds` gives limits by name, as in `bounds=(frequencies=(-0.05, 0.05), sigma=(2.0, 8.0))`. The limits of
   `:frequencies` count from the start value of each tone, in GHz. All others are absolute, so `sigma` stays between 2
   and 8 ns here. An entry holds for every tone. A frequency without an entry has no limit.
@@ -81,6 +82,27 @@ The circuit
 - A small change of a level can need a new pulse, since a shift `δ` of a transition turns its phase by `2π δ T` during the
   gate. The circuit therefore moves slowly for long gates.
 
+Your `penalty`
+- `penalty` holds a property of the circuit, such as the frequency of a qubit, while the pulse and the circuit move. It is
+  a function of the [`Derivatives`](@ref) of each circuit that is tried, along the names in `circuit`. It returns a value
+  and the slopes of this value, one for each of these names in any order.
+- The value is added to the loss, and `logarithm=true` takes the logarithm of the sum. The value must not be negative
+  then. Its size next to the loss decides how firmly it holds. With the factor 100 below, a shift by 10 MHz counts as much
+  as a loss of 0.01.
+- An energy that is counted by its number, as below, goes over to another state where two levels cross. The number
+  `dressed_index(D.sys, label)` follows a product label.
+
+```julia
+f0 = 0.5                                                             # GHz
+function hold(D)
+    E = energies(D.sys); d = E[2] - E[1] - f0
+    slope(x) = (dE = energies(D, x); 200d * (dE[2] - dE[1]))
+    return 100d^2, (E_C=slope(:E_C), E_L=slope(:E_L))
+end
+r = optimize_pulse(loss, sys, drives; max_amplitude=0.8, circuit=(E_C=(0.8, 2.0), E_L=(0.4, 1.4)), penalty=hold)
+hold(derivatives(r.sys; wrt=keys(r.circuit)))                        # your penalty and its slopes at the result
+```
+
 The solver
 - `logarithm=true` minimizes the logarithm of the loss, which must not be negative then. A loss below 1e-12 counts as
   zero. Pass `logarithm=false` for a loss with another sign.
@@ -91,7 +113,7 @@ The solver
   then stay within `±max_amplitude`, or 1.1 times the start if that is more. Give `bounds` for them if the envelope is a
   function of yours with a peak below one.
 - `maxiters`, `maxtime` in seconds and `callback` go to `solve` of Optimization.jl. `callback(state, l)` gets the value
-  `l` that the solver sees, which is the logarithm to base 10 of the loss with its penalty, and ends the run when it
+  `l` that the solver sees, which is the logarithm to base 10 of the loss with both penalties, and ends the run when it
   returns `true`. `state.u` holds the changes of the parameters from the start in scaled units.
 - `reltol`, `abstol` and `alg` are for the evolution. It stops at the knots of a waveform and at the edges of a pulse of
   tones, also under a map. All other keywords go to [`evolution_gradient`](@ref), such as `jumps`, `dephasing`, `noise`,
@@ -104,15 +126,16 @@ The result is a named tuple.
   [`drive_liouvillian`](@ref) or `evolution_gradient`.
 - `circuit` has the final values of the free circuit parameters, and `nothing` without them. `sys` is the final
   [`System`](@ref), which is the one that was given if the circuit did not move.
-- `value` is the loss of these pulses and this circuit, without the penalty. `start_value` is the loss at the
-  start, after any move away from a limit. There is a warning when the run finds nothing better than the start.
+- `value` is the loss of these pulses and this circuit alone, without the penalty of the amplitude and without your
+  `penalty`. The same holds for `start_value`, `check` and `history`. `start_value` is the loss at the start, after any
+  move away from a limit. There is a warning when the run finds nothing better than the start.
 - `check` is `value` again at a hundred times tighter tolerances. There is a warning when the two differ by more than 10%
   and by more than 1e-8. Run again from the result with a smaller `reltol` then.
 - `history` has the loss of every point that the run tried, a pulse with its circuit. The first one is the start.
 - `retcode` and `solution` are those of the solver. A stop by the callback or by `maxtime` gives `Failure`, and so does a
   line search that finds nothing better. The pulses are good all the same.
 
-The result is the best point of the run, by the loss with its penalty. An error or an interrupt during the run gives a
+The result is the best point of the run, by the loss with both penalties. An error or an interrupt during the run gives a
 warning and not a lost result. Then `retcode` is `Failure`, `check` is `NaN` and `solution` is `nothing`. The best pulse
 may then be one whose gradient failed. If only the last check fails, `check` alone is `NaN`. An error at the start is
 thrown.

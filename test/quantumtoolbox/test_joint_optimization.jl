@@ -1,11 +1,11 @@
 # optimize_pulse with circuit parameters next to the pulse. A fluxonium at half flux whose flux pulse x(t) enters as E_L x φ, and two
 # transmons whose first junction gets the flux x(t), as −E_J1 cos(φ + x). The helpers come from the files before this one.
-using KronFreeCircuits: augment, bare_child, node_timings, UnionReport, SelectionRule, Solver
+using KronFreeCircuits: augment, bare_child, node_timings, Derivatives, UnionReport, SelectionRule, Solver
 
 const JO_FLUX, JO_JUNCTION = (:phi_1, phiport()), [(:phi_1, cosphi()), (:phi_1, sinphi())]
 const JO_θ, JO_CIRCUIT = (E_J=5.7, E_C=1.4, E_L=0.8, varphi_ext=1.0π), (E_C=(0.8, 2.0), E_L=(0.4, 1.4))
 # The grid is wide enough for every circuit within JO_CIRCUIT
-jo_leaf(keep=lowest(8)) = Node([:phi_1 => PhaseGrid(-8π, 6π, 211)]; solver=Dense(), compute=12, keep, ports=[JO_FLUX])
+jo_leaf(keep=lowest(8); kw...) = Node([:phi_1 => PhaseGrid(-8π, 6π, 211)]; solver=Dense(), compute=12, keep, ports=[JO_FLUX], kw...)
 jo_solve(node=jo_leaf(), θ=JO_θ; kw...) = materialize(node, EG_FLUXONIUM, θ; kw...)
 const JO_SYS, JO_X = jo_solve(), gate_loss(GL_X, [1, 2]; correction=gl_x_phases)
 jo_flux(x, θ) = θ.E_L * x
@@ -14,10 +14,10 @@ const JO_DRIVES = [JO_FLUX => (JO_PULSE, jo_flux)]
 jo_run(drives=JO_DRIVES; sys=JO_SYS, max_amplitude=0.5, circuit=JO_CIRCUIT, kw...) = optimize_pulse(JO_X, sys, drives; max_amplitude, circuit, kw...)
 
 # What the solver sees of a run, as a function of its scaled changes u. Those of the circuit are the last ones
-function jo_problem(loss, sys, drives, circuit; start=(), free=(:cosine, :frequencies), bounds=(;), mapped=true, logarithm=false, kw...)
+function jo_problem(loss, sys, drives, circuit; start=(), free=(:cosine, :frequencies), bounds=(;), mapped=true, logarithm=false, penalty=nothing, kw...)
     moving, parts = OP_X._moving(drives, 0.5, free, bounds, !mapped)
     return OP_X.PulseProblem(loss, sys, start, first(moving).start.T, sys.root.node, first.(drives), parts, moving, mapped, logarithm,
-                             (; MG_TIGHT..., kw...), :run, OP_X._circuit_parameters(circuit, sys, first.(drives), parts, :dressed))
+                             (; MG_TIGHT..., kw...), :run, OP_X._circuit_parameters(circuit, sys, first.(drives), parts, :dressed), penalty)
 end
 jo_quiet(logs) = all(l -> occursin("highest quarter", l.message), logs)      # strong pulses reach the highest kept states, and nothing else is wrong
 jo_fd(problem, u, i) = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* (eachindex(u) .== i), false).objective, 2e-4)
@@ -247,4 +247,96 @@ KronFreeCircuits.solve(::JOSolver, H, m; kwargs...) = KronFreeCircuits.solve(Den
     path = joinpath(mktempdir(), "sys.jld2"); save_system(path, eg_solve(Node(root.children; solver=JOSolver(), compute=9, keep=lowest(9), ports=EG_KEYS)))
     @test_throws ["ArgumentError", "solver JOSolver", "load_system(path; solvers=[JOSolver])"] run(load_system(path))
     r = ps_quietly(() -> run(load_system(path; solvers=[JOSolver]))); @test r.value < r.start_value && r.circuit.g != EG_θ.g
+end
+
+# A penalty of the user on the first transition of the fluxonium, which stands at JO_F01 at the start
+jo_f01(sys) = (E = energies(sys); E[2] - E[1])
+const JO_F01 = jo_f01(JO_SYS)
+jo_hold(D) = (d = jo_f01(D.sys) - JO_F01; s(x) = (e = energies(D, x); e[2] - e[1]); (1e2 * d^2, (E_C=2e2 * d * s(:E_C), E_L=2e2 * d * s(:E_L))))
+@testset "the gradient with a penalty of the user (logarithm=$logarithm, $limits)" for logarithm in (true, false),
+        (limits, mapped, bounds) in (("the smooth map", true, (;)), ("the box of a solver", false, (; frequencies=(-0.2, 0.2))))
+    make(penalty) = jo_problem(JO_X, JO_SYS, JO_DRIVES, JO_CIRCUIT; penalty, logarithm, mapped, bounds); problem = make(jo_hold)
+    u = [0.9, -0.02, 0.3, 0.2]; r = OP_X._evaluate(problem, u, true); alone = OP_X._evaluate(problem, u, false)
+    ours = OP_X._penalty(only(r.pulses), only(problem.moving)).value; held = jo_hold(derivatives(problem.latest[].sys; wrt=keys(JO_CIRCUIT)))[1]
+    @test ours > 0.1 && held > 1 && alone.objective ≈ r.objective ≈ (logarithm ? log10 : identity)(r.value + ours + held)
+    @test r.value ≈ OP_X._evaluate(make(nothing), u, false).value             # the loss alone
+    for i in 1:4
+        @test r.gradient[i] ≈ jo_fd(problem, u, i) atol = 1e-6
+    end
+    turned = OP_X._evaluate(make(D -> ((v, s) = jo_hold(D); (v, (; s.E_L, s.E_C)))), u, true)     # the names count and not the order
+    @test turned.gradient == r.gradient && turned.objective == r.objective
+end
+
+# The logarithm takes a loss a little below zero as zero, and nothing of its slope may stay
+@testset "the slope of the penalty next to a loss below zero" begin
+    below(ψ) = (y = zero(ψ); y[2] = 1; (-5e-7, y)); start = (Qobj(ComplexF64.(1:8 .== 1); dims=8),); u = [0.1, -0.2, 0.3, 0.2]
+    problem(penalty, logarithm) = jo_problem(below, JO_SYS, JO_DRIVES, JO_CIRCUIT; start, penalty, logarithm)
+    @test all(>(1e-3), abs.(OP_X._evaluate(problem(nothing, false), u, true).gradient))
+    p = problem(jo_hold, true); r = OP_X._evaluate(p, u, true); @test iszero(r.gradient[1:2])
+    @test all(i -> isapprox(r.gradient[i], jo_fd(p, u, i); atol=1e-6) && abs(r.gradient[i]) > 0.04, 3:4)
+end
+
+@testset "a penalty holds the qubit frequency while the pulse and the circuit move" begin
+    (_, free), (logs, held) = (Test.collect_test_logs(() -> jo_run(; maxiters=20, kw...)) for kw in ((;), (; penalty=jo_hold))); @test jo_quiet(logs)
+    @test abs(jo_f01(free.sys) - JO_F01) > 0.01 && abs(jo_f01(held.sys) - JO_F01) < 1e-3
+    @test held.value < held.start_value / 100 && abs(held.circuit.E_C - JO_θ.E_C) > 0.01
+    # what the docstring says about its value at the result
+    @test log10(held.value + jo_hold(derivatives(held.sys; wrt=keys(held.circuit)))[1] + 1e-12) ≈ held.solution.objective atol = 1e-6
+end
+
+@testset "a result with a penalty holds the loss alone" begin
+    seen = Float64[]; f(D) = (100 * (D.sys.θ.E_L - 0.7)^2, (E_C=0.0, E_L=200 * (D.sys.θ.E_L - 0.7)))           # it starts at 1 and pulls E_L to 0.7
+    r = ps_quietly(() -> jo_run(; penalty=f, maxiters=4, free=(), callback=(state, l) -> (push!(seen, l); false)))
+    @test r.start_value == first(r.history) == jo_run(; callback=at_once).start_value && first(seen) ≈ log10(r.start_value + 1)
+    @test evolution_gradient(JO_X, r.sys, r.drives, 2.5; reltol=1e-9, alg=QuantumToolbox.Vern7()).value ≈ r.value atol = 1e-7
+    @test r.check ≈ r.value rtol = 1e-3
+    @test abs(r.sys.θ.E_L - 0.7) < 0.02 && r.value > minimum(r.history)       # the best point has the lowest sum and not the lowest loss
+end
+
+# A node that keeps no other states diagonalizes again for its derivatives and says so, once in each call of `derivatives`
+@testset "the derivatives and the penalty are formed once for each circuit" begin
+    sys = jo_solve(jo_leaf(; retain=:never)); seen = Derivatives[]; watched(D) = (push!(seen, D); jo_hold(D))
+    formed(f) = ((logs, _) = Test.collect_test_logs(f; respect_maxlog=false); count(l -> occursin("re-diagonalized", l.message), logs))
+    start(; kw...) = OP_X.Run(jo_problem(JO_X, sys, JO_DRIVES, JO_CIRCUIT; reltol=1e-7, kw...)); visit!(run, k, g) = OP_X._visit!(run, [0.1k, 0, 0.2, 0.3], g)
+    run = start(; penalty=watched)
+    @test formed(() -> foreach(((k, g),) -> visit!(run, k, g), ((1, false), (2, false), (3, true), (1, true)))) == length(seen) == 1
+    @test run.visits == 3 && run.problem.latest[].derivatives === only(seen)
+    run = start(); @test formed(() -> visit!(run, 1, false)) == 0 && formed(() -> visit!(run, 1, true)) == 1         # without a penalty only the gradient needs them
+    run = start(; penalty=D -> error("broken")); ps_quietly(() -> foreach(_ -> (@test_throws "broken" visit!(run, 1, false)), 1:2))      # and it stays broken
+    empty!(seen); local r, solved
+    @test formed(() -> ((r, solved) = node_timings(() -> jo_run(; sys, penalty=watched, maxiters=10)))) == length(seen) == length(solved) + 1
+    @test r.solution.stats.gevals < length(seen) && allunique(D.sys.θ for D in seen)
+end
+
+@testset "a solver without gradients runs with a penalty" begin
+    free, held = (jo_run(; solver=NelderMead(), maxiters=40, free=(:cosine,), reltol=1e-6, kw...) for kw in ((;), (; penalty=jo_hold)))
+    @test held.value < held.start_value && abs(jo_f01(held.sys) - JO_F01) < abs(jo_f01(free.sys) - JO_F01) / 10
+end
+
+@testset "a penalty that fails on the way leaves the best result ($reason)" for (bad, reason) in (
+        (D -> error("my own error"), "my own error"), (D -> (1.0, (E_C=NaN, E_L=0.0)), "NaN as the slope along E_C at E_C = "), (D -> (-1.0, (E_C=0.0, E_L=0.0)), "Pass logarithm=false"))
+    n = Ref(0); logs, r = Test.collect_test_logs(() -> jo_run(; penalty=D -> (n[] += 1) > 3 ? bad(D) : jo_hold(D)))
+    l = only(filter(l -> occursin("stopped by an error", l.message), logs)); @test occursin(reason, sprint(showerror, first(l.kwargs[:exception])))
+    @test length(r.history) == 3 && r.value < r.start_value && r.sys.θ[keys(r.circuit)] == r.circuit
+    @test string(r.retcode) == "Failure" && isnan(r.check) && r.solution === nothing
+    @test_throws reason jo_run(; penalty=bad)                              # at the start there is nothing to save
+end
+
+@testset "a penalty that is refused" begin
+    run(y; kw...) = jo_run(; penalty=D -> y, callback=at_once, kw...); zeros2 = (E_C=0.0, E_L=0.0)
+    @test_throws ["ArgumentError", "penalty", "limits in circuit"] run((1.0, zeros2); circuit=nothing)
+    form = ["ArgumentError", "penalty must return", "(value, (; E_C=slope, E_L=slope))"]
+    for y in (1.0, nothing, zeros2, [1.0, zeros2], (1.0,), (1.0, 2.0), (1.0, (1.0, 2.0)), (1.0, Dict(:E_C => 0.0, :E_L => 0.0)), (1.0, zeros2, 0.0))
+        @test_throws [form..., "got a $(typeof(y))"] run(y)
+    end
+    @test_throws ["(value, (; E_C=slope))"] run((1.0, 2.0); circuit=(E_C=(0.8, 2.0),))
+    for slopes in ((E_C=0.0,), (;), (E_C=0.0, E_J=0.0), (E_C=0.0, E_L=0.0, E_J=0.0))
+        @test_throws [form..., "got the names $(keys(slopes))"] run((1.0, slopes))
+    end
+    for (y, says) in (((NaN, zeros2), "NaN as the value"), ((Inf, zeros2), "Inf as the value"), ((1.0im, zeros2), "0.0 + 1.0im as the value"), (("1", zeros2), "\"1\" as the value"),
+                      ((1.0, (E_C=0.0, E_L=NaN)), "NaN as the slope along E_L"), ((1.0, (E_C=[0.0], E_L=0.0)), "[0.0] as the slope along E_C"))
+        @test_throws ["ArgumentError", "penalty gave $says at E_C = 1.4, E_L = 0.8", "finite real number"] run(y)
+    end
+    @test_throws ["ArgumentError", "penalty gave -0.1 as the value at E_C = 1.4, E_L = 0.8", "logarithm=false"] run((-0.1, zeros2))
+    r = run((-0.1, zeros2); logarithm=false); @test r.solution.objective ≈ r.value - 0.1
 end
