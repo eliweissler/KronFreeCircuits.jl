@@ -400,7 +400,7 @@ The second state has lost about 5% in 1 ns to the decay of transmon 2.
 
 [`evolution_gradient`](@ref) differentiates a loss of the final states with respect to the circuit parameters and the pulse.
 It solves once forward and once backward in time, whatever the number of parameters.
-It works in the dressed basis, where noise can be added to first order in its rates, and for the pulse alone also in the bare basis.
+It works in the dressed basis, where noise can be added to first order in its rates or in full, and for the pulse alone also in the bare basis.
 
 This pulse swaps the two lowest states of transmon 1.
 The loss is the average probability of missing the other state, and it returns its derivative along the amplitudes next to its value.
@@ -458,6 +458,8 @@ When a coefficient contains such a parameter itself, as `E_L δ(t)` does in a fl
 r.parameters.E_L + sum(r.drives[:, 1] .* δ.(r.times))                # the drive is E_L δ(t), and its slope in E_L is δ(t)
 ```
 
+[`optimize_pulse`](@ref) adds this part by itself (see [The circuit too](@ref)).
+
 The loss sees amplitudes on the dressed states, and these states move with the circuit.
 A start state or a target that is fixed in the product basis adds a dependence that the gradient leaves out.
 
@@ -504,8 +506,31 @@ r = evolution_gradient(infidelity, sys, [(:phi_1, nport()) => pulse], qt_ket(sys
 
 The derivatives in `r` include the noise, and `r.jumps` holds the derivative along each rate.
 The first order is good when the rates add little and the gate is close to its target.
-Check the final pulse with [`drive_liouvillian`](@ref) and [`evolve_states`](@ref), which keep all orders.
 The rates are held fixed in the derivatives along the circuit parameters.
+
+### The full master equation
+
+With `noise=:master` the densities evolve under the master equation, and the gradient is that of this evolution.
+Use it when the noise is strong or the gate is still far from its target, and to check a result that was found with first order.
+With a [`gate_loss`](@ref) nothing else in the call changes.
+
+This compares the two, for the rates from above and for rates 100 times larger.
+
+```@example qt
+noisy(noise, scale) = evolution_gradient(gate, sys, [(:phi_1, nport()) => pulse], Tp; params=p, jumps=scale * R, noise).value
+(weak=(first_order=noisy(:first_order, 1), master=noisy(:master, 1)),
+ strong=(first_order=noisy(:first_order, 100), master=noisy(:master, 100)))
+```
+
+The weak rates give nearly the same loss.
+With the strong ones first order counts too much noise, and it warns that the rates add more than 0.1.
+
+A gate on `d` states needs `d²` densities, four here, where first order needs `d` kets.
+On an i7-11700K the full gradient took 40 to 50 times as long as first order in this example.
+
+The error that the solver leaves in the gradient is absolute, so it does not shrink with the gradient.
+Near an optimum the gradient is small, and at the default tolerances the error can be a large part of it.
+Repeat the calculation there with a smaller `reltol` and see whether the gradient stays the same.
 
 ## Optimizing a pulse
 
@@ -590,15 +615,17 @@ The first is the accuracy of the time evolution.
 The second is the noise.
 During the optimization it counts to first order in the rates, on top of the evolution without noise.
 That is for gates close to their target, so optimize a rough pulse without rates and add them when the gate works.
-The master equation has all orders.
+`noise=:master` takes the rates in full.
 
 ```@example qt
-H, ket_frame = drive_hamiltonian(small, fine.drives; frame=:interaction)
-U = logical_channel(small, H, ket_frame, qubit, Tg)                  # the gate without noise, for its phases
-L, frame = drive_liouvillian(small, fine.drives; jumps=decay)
-noisy = logical_channel(small, L, frame, qubit, Tg)
-(first_order=fine.value, master_equation=1 - average_gate_fidelity(noisy, X; correction=z_phase(U)))
+master = evolution_gradient(xgate, small, fine.drives, Tg; jumps=decay, noise=:master, reltol=1e-8)
+(first_order=fine.value, master_equation=master.value)
 ```
+
+The same `z_phase` serves both.
+For a noisy gate it gets the main Kraus operator, the one with the largest weight, which is close to the gate without noise.
+The correction is a unitary at every noise level and never a channel, so it can take out a phase but no noise.
+`optimize_pulse` takes `noise=:master` too, for a run in which first order is not enough.
 
 The third is the number of kept states.
 A gate can look better than it is when the states that it leaks to are missing.
@@ -639,10 +666,82 @@ Start from a pulse that already does part of the gate.
 A pulse that moves nothing gives an error for the X gate, since a phase has no derivative where its matrix element is zero.
 For the CZ it gives no error, but the loss has no slope there, and the run ends where it began with a warning.
 
+### The circuit too
+
+When the best pulse is not good enough, the circuit may be the reason.
+The keyword `circuit` frees parameters of the circuit within limits, and they move together with the pulse.
+
+The example is an X gate on a fluxonium at half flux.
+Its drive is a flux pulse of at most 0.01 Φ₀, and the gate takes 2.5 ns, less than one period of the qubit.
+
+```@example qt
+flux = (:phi_1, phiport())
+fluxonium = materialize(Node([:phi_1 => PhaseGrid(-8π, 6π, 211)]; solver=Dense(), keep=lowest(8), ports=[flux]),
+                        load_spec("fluxonium.json"), (E_J=5.7, E_C=1.4, E_L=0.8, varphi_ext=1.0π))
+f01(s) = energies(s)[2] - energies(s)[1]                             # the frequency of the qubit
+f0 = f01(fluxonium)
+
+flux_gate = gate_loss(X, [1, 2]; correction=z_phase)
+flux_run(pulse; kw...) = optimize_pulse(flux_gate, fluxonium, [flux => (pulse, (x, θ) -> θ.E_L * x)];
+                                        max_amplitude=0.02π, maxiters=60, kw...)
+flux_start = WaveformPulse(t -> 0.05 * sin(π * t / 2.5) * cos(2π * f0 * (t - 1.25)), 2.5; band=(0, 1.4))
+limits = (E_C=(0.8, 2.0), E_L=(0.4, 1.4))
+pulse_alone, joint = flux_run(flux_start), flux_run(flux_start; circuit=limits)
+(pulse_alone=pulse_alone.value, joint=joint.value)
+```
+
+The flux `x` enters the energy as `E_L x φ`, so the drive changes with `E_L` even when the pulse does not.
+With `circuit` every drive must therefore say how it depends on the circuit parameters `θ`, as `(x, θ) -> θ.E_L * x` does here.
+Write `(x, θ) -> x` for a drive that does not depend on them.
+
+The joint run also moves the frequency of the qubit.
+A `penalty` holds it where it was.
+It is a function of the [`derivatives`](@ref) of the circuit and returns a value, which is added to the loss, with the slopes of this value along the free parameters.
+
+```@example qt
+function hold(D)
+    δ = f01(D.sys) - f0
+    slope(x) = (dE = energies(D, x); 200δ * (dE[2] - dE[1]))
+    return 100δ^2, (E_C=slope(:E_C), E_L=slope(:E_L))                # 10 MHz count as much as a loss of 0.01
+end
+held = flux_run(flux_start; circuit=limits, penalty=hold)
+runs = (; pulse_alone, joint, held)
+(loss=map(r -> r.value, runs), frequency=map(r -> f01(r.sys), runs), circuit=held.circuit)
+```
+
+The pulse alone is too weak.
+It ends a little above its limit, with a warning, and still leaves an error of 19 %.
+A larger `E_L` makes a stronger drive of the same flux, and the joint run takes the error down to about 1e-5.
+But it also raises the qubit from 0.37 to 0.49 GHz.
+With the penalty the frequency stays within 1 MHz, since a smaller `E_C` makes up for the larger `E_L`, and the error is 0.4 %.
+
+Another start can do much better.
+This one is odd about the middle of the gate, where the first was even, and with the frequency held it ends at about 2e-5.
+
+```@example qt
+swing = WaveformPulse(t -> 0.04 * sin(2π * t / 2.5), 2.5; band=(0, 1.4))
+better = flux_run(swing; circuit=limits, penalty=hold)
+(loss=better.value, frequency=f01(better.sys), circuit=better.circuit)
+```
+
+`better.sys` is the solved circuit of this run, for the checks from above.
+
+Three things to know about such a run.
+
+- Every circuit on the way is solved with the grid and the kept states of the one you gave, so these must be good enough everywhere within the limits.
+- Levels can cross on the way, and a label may then stand for another state.
+  `optimize_pulse` compares the final states with those at the start and warns when this may have happened, since the loss is then that of another gate.
+- The rates in `jumps` and `dephasing` stay the numbers that you gave and do not follow the circuit.
+
+To tune a circuit without any pulse, see [Tuning a circuit](@ref).
+
 ### When a run falls short
 
 - The optimizer finds a minimum near the start and not the best pulse there is.
-  Try several starts.
+  Try several starts, as at the end of [The circuit too](@ref).
+- Start a joint run from the rough pulse, or from the result of the pulse alone.
+  For the fluxonium above both ended at the same loss.
+  Tuning the circuit to the rough pulse first, with `free=()`, left some starts at a much larger loss when no penalty held the frequency.
 - BFGS may stall on a waveform with hundreds of parameters, or still creep downward when `maxiters` ends the run.
   `history` has the loss of every pulse that was tried and shows whether the run still gains.
   Run it again from the result, or give a narrower band.

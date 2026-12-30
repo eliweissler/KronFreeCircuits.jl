@@ -52,15 +52,28 @@ They used to come with `using KronFreeCircuits` alone, so older code needs this 
 - **No error.** `evolution_gradient` holds the coefficients of the drives fixed.
   Where a coefficient contains a circuit parameter, its part of the derivative is added by hand.
   The same goes for the rates in `jumps` and `dephasing`.
-- **No error.** The rates of `evolution_gradient` count to first order, which is good for a gate close to its target.
+  [`optimize_pulse`](@ref) with `circuit` adds the part of the coefficients by itself, from the form in which each drive is given.
+- **No error.** The rates of `evolution_gradient` count to first order by default, which is good for a gate close to its target.
   It warns when they add more than 0.1 to the loss, but it cannot tell how far the gate is from its target.
+  With `noise=:master` the rates count in full.
+- **No error.** The errors of `evolution_gradient` at a given `reltol` and `abstol` are absolute and do not shrink with the loss or with the gradient.
+  A very small loss, or the small gradient near an optimum, can therefore be off by a large part of itself at the defaults, so compare two tolerances there.
+- **No error.** The solvers of `evolution_gradient` stop at the knots and edges of a [`WaveformPulse`](@ref) or a [`TonePulse`](@ref) that is given as the drive.
+  A function of yours that calls such a pulse adds no stops, and the errors are then much larger at the same tolerance.
+  The drives that `optimize_pulse` returns keep their stops.
 - **No error.** [`optimize_pulse`](@ref) returns a minimum near its start, and nothing says whether another start leads to a better one.
   BFGS may also stall on a waveform with hundreds of parameters.
-- **No error.** An optimized pulse fits the model it was optimized in, with its kept states and its noise to first order.
+- **No error.** An optimized pulse fits the model it was optimized in, with its kept states and, by default, its noise to first order.
   Its `check` only repeats the simulation at a tighter tolerance, so check the rest as in [Checking the pulse](@ref).
-- **No error.** With `basis=:bare`, [`evolution_gradient`](@ref) takes any start state with as many rows as there are product states.
-  A dressed `qt_ket` of a node that keeps every state has the same size and is read as a product state.
+- **No error.** When a node keeps every state, there are as many dressed states as product states, and a start state in the wrong basis fits [`evolution_gradient`](@ref) by its size.
+  With `basis=:bare` there is a warning when `ψ0` could be a dressed state.
+  In the dressed basis there is none, neither for a ket nor for a density on the product states given as `[ρ0]`.
   [`gate_loss`](@ref) makes the right start states itself.
+- **No error.** In a run of `optimize_pulse` with `circuit`, levels can cross while the circuit moves, and a label or a start state may then stand for another state.
+  The warning about this compares only the final circuit with the given one, and only the states that a label or `ψ0` names.
+- **No error.** The rates in `jumps` and `dephasing` keep their numbers while `optimize_pulse` moves the circuit, although the decay of a real device would change with it.
+- **No error.** `optimize_pulse` does not check the slopes that your `penalty` returns.
+  With wrong slopes the loss stays right and the search gets worse, so compare them with a difference once.
 - **No error.** The gradient of [`evolution_gradient`](@ref) converges later than the fidelity when a node drops states, so compare gradients at two numbers of kept states.
 - The lab frame needs tighter `reltol` and `abstol` than the interaction frame for the same accuracy.
 - Only the root and its direct children can be evolved.
@@ -71,8 +84,7 @@ They used to come with `using KronFreeCircuits` alone, so older code needs this 
   - a driven Hamiltonian as an observable
   - rate tables from one basis in the other
   - `kernels=:fast` in the dressed basis
-  - `evolution_gradient` with noise beyond the first order
-  - `evolution_gradient` in the bare basis with noise or with derivatives along circuit parameters, which throws an error
+  - `evolution_gradient` and `optimize_pulse` in the bare basis with noise of either kind or with circuit parameters, which throws an error
   - the lab frame of a dressed Hamiltonian on a GPU, which throws an error and names `frame=:interaction` instead
 - `sesolve_map` has not been tested on a GPU.
 
