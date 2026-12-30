@@ -33,6 +33,7 @@ makedocs(;
             "Qubit and resonator" => "examples/transmon_resonator.md",
             "Checking convergence" => "examples/convergence.md",
             "Two tunable transmons" => "examples/two_transmons_zz.md",
+            "Tuning a circuit" => "examples/tuning_a_circuit.md",
             "A soft zero-pi qubit" => "examples/soft_zero_pi.md",
             "Two coupled soft zero-pi qubits" => "examples/two_zero_pi.md",
             "Time evolution of two transmons" => "examples/time_evolution.md",
