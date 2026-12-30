@@ -178,9 +178,9 @@ end
 # ---- the points of the integrals
 
 # The evolution of a circuit that sits still, where a drive that is off has the derivative 4π Im tr(A(t) O ρ(t))
-function mg_exact(Ω, O, ρ, A, ν, T; n=10_000)
+function mg_exact(Ω, O, ρ, A, ν, T; n=10_000, loss=0.0)                   # `loss` is the rate at which each entry of ρ falls
     turned(X, t) = X .* cis.(-(Ω .- Ω') .* t)
-    ts = T / n .* ((1:n) .- 0.5); d = [4π * imag(dot(turned(A, t - T), O * turned(ρ, t))) for t in ts]
+    ts = T / n .* ((1:n) .- 0.5); d = [4π * imag(dot(turned(A, t - T), O * (turned(ρ, t) .* exp.(-loss .* t)))) for t in ts]
     return [sum(d .* f.(2π * ν .* ts)) * T / n for f in (cos, sin)]
 end
 
@@ -196,8 +196,37 @@ end
     @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ mg_exact(Ω, O, ρ, A, ν, 3.0) rtol = 1e-4
 end
 
+# The coherence of the two states is gone at the time T, where the solve back begins. The population does not move
+@testset "a fast transition that decays while the cotangent sits still ($name)" for (name, alg) in EG_BOTH_SOLVERS
+    sys = eg_still(); Ω = 2π .* (energies(sys) .- minimum(energies(sys))); O = port(sys, EG_COS[1]...); a, c = dressed_index(sys, (1, 1)), dressed_index(sys, (3, 1))
+    ψ = zeros(ComplexF64, 36); ψ[[a, c]] .= 1 / √2; ρ = ψ * ψ'; A = mg_unit(36, c, c); g = 10 * mg_unit(36, c); ν = Ω[c] / 2π
+    r = mg_gradient(ρ -> (real(ρ[c, c, 1]), reshape(A, 36, 36, 1)), sys, [EG_COS[1] => (p, t) -> 0.0], [Qobj(ρ; dims=36)], 3.0; dephasing=g, alg)
+    exact = mg_exact(Ω, O, ρ, A, ν, 3.0; n=30_000, loss=(g .+ g') .* (1 .- I(36)))
+    @test [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ exact rtol = 1e-4
+end
+
+# The drive empties the state 00 of EG_FAST at the time T, in one last step forward. The speed at its end is zero
+@testset "a fast term that goes within one step" begin
+    T = 0.6; sys = EG_FAST; ν = energies(sys)[3] - energies(sys)[1]; d = dressed_index(sys, (1, 2))
+    backwards = drive_hamiltonian(sys, eg_dark_drives((p, t) -> 5t^2))[1]                   # H is real, so conj(ψ) runs back in time
+    ψ0 = conj(sesolve(backwards, eg_dark_state(sys, 0, 1, 1), [0.0, T]; reltol=1e-12, abstol=1e-13, progress_bar=Val(false)).states[end])
+    f = (p, t) -> 5 * (T - t)^2; loss(ρ) = (dJ = zero(ρ); dJ[d, d, 1] = -1; (1 - real(ρ[d, d, 1]), dJ))
+    r = mg_gradient(loss, sys, eg_dark_drives(f), [ket2dm(ψ0)], T; reltol=1e-9, abstol=1e-5)
+    @test eg_tone(r, ν) ≈ eg_tone_fd(sys, f, ψ0, T, ν) rtol = 1e-4
+end
+
+# The large matrix gives nothing, since it is not in the loss. The small one has the whole derivative. The same with a start matrix of zeros
+@testset "a start matrix that gives nothing next to a small one ($name)" for (name, first_start, B) in (
+        ("not in the loss", Matrix{ComplexF64}(I, 36, 36) / 36, zeros(36, 36)), ("zero", zeros(ComplexF64, 36, 36), mg_matrix(36, 0.3)))
+    sys = eg_still(); Ω = 2π .* (energies(sys) .- minimum(energies(sys))); O = port(sys, EG_COS[1]...); a, c = dressed_index(sys, (1, 1)), dressed_index(sys, (3, 1))
+    ψ = zeros(ComplexF64, 36); ψ[a] = √0.8; ψ[c] = √0.2; ρ = ψ * ψ'; ν = Ω[c] / 2π
+    A = zeros(ComplexF64, 36, 36); A[a, c] = cis(3.0 * Ω[c]); A[c, a] = conj(A[a, c]); dJ = stack((B, A))
+    r = mg_gradient(ρ -> (real(dot(dJ, ρ)), copy(dJ)), sys, [EG_COS[1] => (p, t) -> 0.0], [Qobj(x; dims=36) for x in (first_start, 1e-8ρ)], 3.0)
+    @test 1e8 .* [sum(r.drives[:, 1] .* f.(2π * ν .* r.times)) for f in (cos, sin)] ≈ mg_exact(Ω, O, ρ, A, ν, 3.0) rtol = 1e-4
+end
+
 # The cotangent is conserved, so the steps back in time are long, while the density decays within the first of the steps forward
-@testset "a cotangent that sits still while the density decays ($name)" for (name, alg) in (("DP5", QuantumToolbox.DP5()), ("Vern7", QuantumToolbox.Vern7()))
+@testset "a cotangent that sits still while the density decays ($name)" for (name, alg) in EG_BOTH_SOLVERS
     sys = eg_solve(eg_root()); Γ = 20.0; loss(ρ) = (real(ρ[1, 1, 1] + ρ[2, 2, 1]), reshape(mg_unit(9, 1, 1) + mg_unit(9, 2, 2), 9, 9, 1))
     r = mg_gradient(loss, sys, [], [mg_dm(mg_unit(9, 1) .+ 0im)], EG_T; jumps=Γ * mg_unit(9, 2, 1), alg)
     @test r.jumps[3, 1] ≈ -(1 - exp(-Γ * EG_T)) / Γ rtol = 1e-5
@@ -206,7 +235,7 @@ end
 
 # ---- the steps that are done again
 
-@testset "a drive that jumps on a tstop ($name)" for (name, alg) in (("DP5", QuantumToolbox.DP5()), ("Vern7", QuantumToolbox.Vern7()))
+@testset "a drive that jumps on a tstop ($name)" for (name, alg) in EG_BOTH_SOLVERS
     sys = eg_solve(eg_root()); edges = [2.0, 4.0]; p0 = [0.3, -0.2, 0.4]; loss = gate_loss(GL_X, MG_LABELS); R = fn_jumps(9, 1e-2)
     steps(p) = [EG_KEYS[1] => (_, t) -> p[searchsortedlast(edges, t)+1]]
     r = mg_gradient(loss, sys, steps(p0), EG_T; tstops=edges, jumps=R, alg, reltol=1e-9)
@@ -216,7 +245,7 @@ end
     end
 end
 
-@testset "a drive that is not a function of time alone ($name)" for (name, alg) in (("DP5", QuantumToolbox.DP5()), ("Vern7", QuantumToolbox.Vern7()))
+@testset "a drive that is not a function of time alone ($name)" for (name, alg) in EG_BOTH_SOLVERS
     sys = eg_solve(eg_root()); calls = Ref(0); drive = [EG_KEYS[1] => (p, t) -> (calls[] += 1; (0.1 + 1e-6 * calls[]) * eg_env(t) * cos(2π * 14t))]
     @test_throws ["done again", "function of p and t alone"] mg_gradient(gate_loss(GL_X, MG_LABELS), sys, drive, EG_T; alg)
 end

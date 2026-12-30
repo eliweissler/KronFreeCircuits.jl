@@ -15,7 +15,7 @@
 # is taken off before that.
 #
 # Only the states at the steps of the solve forward are kept. On the way back each of these steps is done once more from its start
-# state, which gives the state at any time in it.
+# state, which gives the state at any time in it. The points of the integrals are those of `_integrate_back!`.
 
 function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, alg, params, reltol, abstol, jumps, dephasing, kwargs...)
     (; E, fs, ports, generator, problem, ω, sizes) =
@@ -31,7 +31,7 @@ function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, al
     # ∂J/∂T = Σ_s tr(A_s dρ_s/dt) in the lab frame, where H₀ adds 2 Im tr(A_s H₀ ρ_s) to what the generator gives
     dρ = similar(uT); problem.f(dρ, uT, params, T)
     dT = real(dot(A, reshape(reshape(Array(dρ), n, :) .- 2im .* ω .* reshape(host, n, :), n, n, m) .* members(sizes)))
-    size_A = _norms(A); factors = sizes .* size_A                          # these go back into the integrals
+    size_A = _norms(A); factors = sizes .* size_A                          # these go back into the integrals. Zero for a matrix of zeros
 
     forward = StepsAgain(problem, alg, states, times, lengths)
     reversed = KronFreeSciMLOperator(_reversed(generator), n^2, true; hermitian=false, constant=false)
@@ -40,7 +40,7 @@ function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, al
         mul!(dA, reversed, A, -1, false)
         return nothing
     end
-    u = adapt(on, reshape(A ./ members(size_A), n^2, m))
+    u = adapt(on, reshape(_unit(A, size_A), n^2, m))
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=u, tspan=(T, 0.0)), alg; calck=true)
 
     Ω = adapt(on, ω); block = PointBlock(uT, u); integral = GradientIntegral(on, ports, Ω, block, with_ports)
@@ -50,18 +50,10 @@ function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, al
         rates === nothing || _add_rates!(rates, on, block)                 # before the rows are turned
         _add_block!(integral, on, block, fs, params, 2 .* columns)
     end
-    squares = adapt(on, [abs2(P[a, b]) for a in 1:n, b in 1:n, P in ports]); tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
-    turns = abs.(Ω .- Ω'); S = similar(uT, n, n); M² = similar(turns); ρ = similar(uT); least = (minimum(abstol) * sum(factors))^2
-    for step in backward
-        forward(ρ, step.tprev); _term_squares!(M², S, step.uprev, ρ, columns, least)      # both at the start of the step back
-        speed = maximum(_panel_speed(terms, q, tone) for (terms, tone) in zip(_drive_speeds(M², squares, turns, minimum(reltol)), tones); init=0.0)
-        for (a, b) in _cut(times, step.t, step.tprev), (t, w) in _gauss_points(a, b, _panels(speed, b - a), rule)
-            _add_point!(add_block, block, (forward, step), t, w)
-        end
-    end
-    add_block()
-    backward.t == 0 || _stopped("backward", backward.t, backward.sol.retcode)
-    _check_finite(backward.u, "backward", backward.t)
+    fastest = _fastest_term(on, ports, drives, Ω, alg, reltol); S = similar(uT, n, n); M² = similar(Ω, n, n)
+    least = (minimum(abstol) * sum(factors))^2                             # a matrix of zeros stays one and has no noise
+    speed(A, ρ) = fastest(_term_squares!(M², S, A, ρ, columns, least))
+    _integrate_back!(add_block, block, backward, forward, times, states, speed, alg)
     _check_again(forward)
 
     _warn_unreliable(run, reached, 0.0, n)
@@ -89,7 +81,7 @@ function _master_problem(sys, drives, ρ0, T, node; on, shortest_feature=nothing
     start = _start_densities(ρ0, n); m = size(start, 3); _check_length(T)
     fs, ports = _coefficients_and_ports(sys, drives, node, n)
     L, frame = _dressed_liouvillian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node, nothing, jumps, dephasing, nothing, :interaction, on)
-    sizes = _norms(start); u0 = adapt(on, reshape(start ./ reshape(sizes, 1, 1, m), n^2, m))
+    sizes = _norms(start); u0 = adapt(on, reshape(_unit(start, sizes), n^2, m))
     # The error of a step is that of the whole stack, per density. The average over all entries, which the solver takes by itself,
     # is n times smaller, since most entries are close to zero.
     stack_norm(u, t) = u isa Number ? abs(u) : norm(u) / sqrt(m)
@@ -116,7 +108,8 @@ function _start_densities(ρ0, n)
         (x .+ x') ./ 2
     end
 end
-_norms(x) = [iszero(a) ? 1.0 : norm(a) for a in eachslice(x; dims=3)]      # a matrix of zeros stays one
+_norms(x) = map(norm, eachslice(x; dims=3))
+_unit(x, sizes) = x ./ reshape(ifelse.(iszero.(sizes), 1.0, sizes), 1, 1, :)                  # each matrix at norm one, but zeros stay zeros
 
 # The densities from the frame of the solve in the lab frame, at their own size
 _lab_densities(u, ω, T, sizes) = (n = length(ω); reshape(u, n, n, :) .* cis.((ω' .- ω) .* T) .* reshape(sizes, 1, 1, :))
@@ -153,30 +146,30 @@ _negated(d::AnyDrive) = (f = d.f; AnyDrive((p, t) -> -f(p, t)))
 
 # ---- the states of the solve forward between its steps
 
-mutable struct StepsAgain{I,S,V}
-    const solver::I
-    const states::Vector{S}
-    const times::Vector{Float64}
-    const lengths::Vector{Float64}        # as the solver used them. The difference of two times can be another number in the last bit
-    const off::V                          # Σ over the steps done again of the square of the relative distance to where they ended before
-    done::Int                             # the number of the step that `solver` holds
+struct StepsAgain{I,S,V}
+    solvers::NTuple{2,I}                  # two, since a step back may begin in one step forward and end in the one before
+    done::Vector{Int}                     # the number of the step that each of them holds
+    states::Vector{S}
+    times::Vector{Float64}
+    lengths::Vector{Float64}              # as the solver used them. The difference of two times can be another number in the last bit
+    off::V                                # Σ over the steps done again of the square of the relative distance to where they ended before
 end
 function StepsAgain(problem, alg, states, times, lengths)
     # without the callback and the tstops, which would change nothing in a step whose length is given
     again = SciMLBase.ODEProblem{true,SciMLBase.FullSpecialize}(problem.f, states[1], problem.tspan, problem.p)
-    solver = SciMLBase.init(again, alg; adaptive=false, dt=lengths[1], save_everystep=false, dense=false, calck=true, _solver_options(states[1])...)
-    return StepsAgain(solver, states, times, lengths, fill!(similar(states[1], Float64, 1, 1), 0), 0)
+    solver() = SciMLBase.init(again, alg; adaptive=false, dt=lengths[1], save_everystep=false, dense=false, calck=true, _solver_options(states[1])...)
+    return StepsAgain((solver(), solver()), fill(typemax(Int), 2), states, times, lengths, fill!(similar(states[1], Float64, 1, 1), 0))
 end
 function (s::StepsAgain)(out, t)
-    k = clamp(searchsortedlast(s.times, t), 1, length(s.lengths))
-    if k != s.done
-        SciMLBase.reinit!(s.solver, s.states[k]; t0=s.times[k], tf=s.times[end], reset_dt=false)
-        SciMLBase.set_proposed_dt!(s.solver, s.lengths[k]); SciMLBase.step!(s.solver)
+    k = clamp(searchsortedlast(s.times, t), 1, length(s.lengths)); i = something(findfirst(==(k), s.done), argmax(s.done)); solver = s.solvers[i]
+    if k != s.done[i]                                                      # in place of the later step, which the solve back has passed
+        SciMLBase.reinit!(solver, s.states[k]; t0=s.times[k], tf=s.times[end], reset_dt=false)
+        SciMLBase.set_proposed_dt!(solver, s.lengths[k]); SciMLBase.step!(solver)
         before = s.states[k+1]
-        s.off .+= _lazy_sum((a, b) -> abs2(a - b), s.solver.u, before; dims=(1, 2)) ./ max.(sum(abs2, before; dims=(1, 2)), floatmin())
-        s.done = k
+        s.off .+= _lazy_sum((a, b) -> abs2(a - b), solver.u, before; dims=(1, 2)) ./ max.(sum(abs2, before; dims=(1, 2)), floatmin())
+        s.done[i] = k
     end
-    return s.solver(out, t)
+    return solver(out, t)
 end
 _lazy_sum(f, xs...; dims) = sum(Broadcast.instantiate(Broadcast.broadcasted(f, xs...)); dims, init=0.0)      # without an array for f
 _check_again(s::StepsAgain) = only(Array(s.off)) <= 1e-24 || throw(ArgumentError(
@@ -194,14 +187,6 @@ function _term_squares!(M², S, A, ρ, columns, least)
     n = size(S, 1); mul!(S, reshape(A, n, :), (columns .* reshape(ρ, n, :))')
     M² .= (x -> x > least ? x : zero(x)).(abs2.(S .- S') ./ 4)
     return M²
-end
-
-# The parts of a step back from b to a, latest first. The cotangents may stand still while the densities move, as under a strong
-# decay, so a step that holds a whole step of the solve forward is cut at the ends of those.
-function _cut(times, a, b)
-    inside = searchsortedlast(times, a)+1:searchsortedfirst(times, b)-1
-    edges = length(inside) > 1 ? [b; reverse(times[inside]); a] : [b, a]
-    return zip(edges[2:end], edges)
 end
 
 # The sums for the derivatives along the rates

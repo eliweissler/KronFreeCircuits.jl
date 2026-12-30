@@ -219,3 +219,24 @@ end
         @test parts(r) ≈ parts(exact) atol = off
     end
 end
+
+# The circuit of "the state moves while the cotangent sits still". Rates far below the tolerance leave the cotangent still too, and the state
+# moves much faster than any transition turns. The noise is linear in the rates, so its differences are exact.
+@testset "first-order noise while the cotangent sits still ($name)" for (name, alg) in EG_BOTH_SOLVERS
+    sys = EG_SLOW; ψ0 = eg_dark_state(sys, 1, 0, 0.6); drives = eg_dark_drives((p, t) -> 10.0); none = zeros(3, 3), zeros(3)
+    value(R, g; kw...) = TimeEvolution._loss_value(eg_dark_loss(sys), sys, drives, ψ0, 3.0; jumps=R, dephasing=g, alg, kw...)
+    for (R, g) in ((fn_jumps(3, 1e-9), fn_dephasing(3, 1e-9)), none)
+        r = evolution_gradient(eg_dark_loss(sys), sys, drives, ψ0, 3.0; jumps=R, dephasing=g, alg)
+        @test r.value ≈ value(R, g) atol = 1e-9
+        @test r.noise ≈ value(R, g) - value(none...) rtol = 1e-5
+        slope(R1, g1) = value(R .+ R1, g .+ g1; EG_TIGHT...) - value(R, g; EG_TIGHT...)
+        for (i, j) in ((2, 1), (1, 2), (3, 1))
+            R1 = zeros(3, 3); R1[i, j] = 1
+            @test r.jumps[i, j] ≈ slope(R1, none[2]) atol = 1e-4
+        end
+        for l in 1:3
+            g1 = zeros(3); g1[l] = 1
+            @test r.dephasing[l] ≈ slope(none[1], g1) atol = 1e-4
+        end
+    end
+end

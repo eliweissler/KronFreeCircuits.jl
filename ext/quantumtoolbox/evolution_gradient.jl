@@ -12,7 +12,8 @@
 #
 # G_ab turns at the frequency E_a − E_b, also where a weak drive lets the solver take long steps. So each step is cut into
 # panels in which no matrix element above `reltol` turns far, and the large ones by at most PANEL_PHASE. Within a step the
-# states also move as fast as the solver can follow, so the number of Gauss points in each panel goes with its order.
+# states also move as fast as the solver can follow, so the number of Gauss points in each panel goes with its order. The steps
+# back in time follow y alone, and x may move much faster, so a long one is cut at the steps of x first (`_integrate_back!`).
 #
 # Noise to first order adds an integral over x(t) to J and a source to the equation of y(t), see first_order_noise.jl.
 # The master equation gives the same integrals with the columns of densities, see master_gradient.jl.
@@ -81,23 +82,14 @@ function _ket_gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, on, short
     backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=adapt(on, lab(cotangent ./ scale, -T)), tspan=(T, 0.0)), alg;
                               save_everystep=false, dense=false, calck=true, _solver_options(forward.u[end])...)
     top = adapt(on, collect(_top_states(E))); reached = max.(_top_populations(block.states[1], top), _top_populations(forward.u[end], top))
-    squares = adapt(on, [abs2(P[a, b]) for a in 1:n, b in 1:n, P in ports]); tones = _tones(drives); q = _points_per_panel(alg); rule = _gauss_rule(q)
-    ω = abs.(Ω .- Ω'); M² = similar(ω)
+    fastest = _fastest_term(on, ports, drives, Ω, alg, reltol); M² = similar(Ω, n, n)
+    speed(y, x) = (mul!(M², abs.(y), abs.(x)'); M² .*= M²; fastest(M²))
     function add_block()
         reached .= max.(reached, _top_populations(block.states[1], top))
         noise === nothing || _add_noise!(noise, block.states[1], block.weights)     # before the phases, which it does not need
         _add_block!(integral, on, block, fs, params, scale)
     end
-    for step in backward
-        mul!(M², abs.(step.u), abs.(forward(step.t))'); M² .*= M²
-        speed = maximum(_panel_speed(terms, q, tone) for (terms, tone) in zip(_drive_speeds(M², squares, ω, minimum(reltol)), tones); init=0.0)
-        for (t, w) in _gauss_points(step.t, step.tprev, _panels(speed, step.tprev - step.t), rule)
-            _add_point!(add_block, block, (forward, step), t, w)
-        end
-    end
-    add_block()
-    backward.t == 0 || _stopped("backward", backward.t, backward.sol.retcode)
-    _check_finite(backward.u, "backward", backward.t)
+    _integrate_back!(add_block, block, backward, forward, forward.t, forward.u, speed, alg)
 
     dR, dg, added = noise === nothing ? (nothing, nothing, 0.0) : _rate_derivatives(noise)
     dR, dg = adapt(Array, (dR, dg)); top_population = maximum(reached)
@@ -106,6 +98,38 @@ function _ket_gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, on, short
     integrals = _collected(integral, block, E, with_ports, dcircuit)
     return (; value=value + added, noise=added, integrals.parameters, T=dT, integrals.energies, integrals.ports, integrals.times,
             integrals.weights, integrals.drives, jumps=dR, dephasing=dg, top_population)
+end
+
+# The solve back in time, with the points of the integrals added after each step. The steps forward ended at `times` in `states`, and
+# `forward(x, t)` writes the state at any time.
+#
+# The steps back follow the cotangent alone. When it stands still they grow long, whatever the tolerance, and the state may do much
+# in one of them. So a step back that holds two or more ends of steps forward is cut at them. With one end in it a step back is
+# shorter than the two steps forward around that end, and its error falls with the tolerance as elsewhere.
+#
+# `speed(y, x)` sets the panels. A term may be absent at one end of a piece and large at the other, so the larger speed of the two
+# counts. Each end is worked out once, since the next piece begins there.
+function _integrate_back!(add_block, block, backward, forward, times, states, speed, alg)
+    rule = _gauss_rule(_points_per_panel(alg)); x, y = similar(states[end]), similar(backward.u)
+    function add_piece(step, a, b, late, y, x)                             # from b back to a, where the states are y and x
+        early = speed(y, x)
+        for (t, w) in _gauss_points(a, b, _panels(max(early, late), b - a), rule)
+            _add_point!(add_block, block, (forward, step), t, w)
+        end
+        return early
+    end
+    late = speed(backward.u, states[end])
+    for step in backward
+        b = step.tprev; inside = searchsortedlast(times, step.t)+1:searchsortedfirst(times, b)-1
+        for k in reverse(length(inside) > 1 ? inside : 1:0)
+            step(y, times[k]); late = add_piece(step, times[k], b, late, y, states[k]); b = times[k]
+        end
+        forward(x, step.t); late = add_piece(step, step.t, b, late, step.u, x)
+    end
+    add_block()
+    backward.t == 0 || _stopped("backward", backward.t, backward.sol.retcode)
+    _check_finite(backward.u, "backward", backward.t)
+    return nothing
 end
 
 # What the integrals give of the result, on the host
@@ -353,6 +377,13 @@ _panels(speed, h) = max(1, ceil(Int, speed * h / PANEL_PHASE))
 # a parameter of a pulse has the derivative of the pulse as a factor, which turns as fast as its highest `tone`. The product of
 # both with a large term turns at the sum of the two and gets q − 1 rad too, or the large term would leak into that derivative.
 _panel_speed((large, all), q, tone) = max(large, max(all, large + tone) * PANEL_PHASE / max(q - 1, 1))
+
+# The function that gives the speed for the panels from the squares M² of `_term_speeds`, over all drives
+function _fastest_term(on, ports, drives, Ω, alg, reltol)
+    squares = adapt(on, [abs2(P[a, b]) for a in eachindex(Ω), b in eachindex(Ω), P in ports]); turns = abs.(Ω .- Ω')
+    tones = _tones(drives); q = _points_per_panel(alg)
+    return M² -> maximum(_panel_speed(terms, q, tone) for (terms, tone) in zip(_drive_speeds(M², squares, turns, minimum(reltol)), tones); init=0.0)
+end
 
 # The highest frequency in rad/ns in each drive, as far as the drive tells it
 _tones(drives) = [2π * TimeEvolution._top_frequency(f) for (_, f) in drives]

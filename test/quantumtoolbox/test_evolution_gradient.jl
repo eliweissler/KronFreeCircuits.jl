@@ -198,6 +198,46 @@ end
     end
 end
 
+# Three states, 00, 10 and 01. The first port moves the first two and leaves 01 alone. The loss sees 01 alone, so its cotangent sits still
+# and the solve back in time takes long steps, while the state may move fast. The second port joins 00 and 01.
+eg_dark(E_J2, E_C2) = eg_solve(Node([Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(2), ports=[EG_KEYS[i]]) for i in 1:2]; solver=Dense(),
+                                    keep=lowest(3), ports=EG_KEYS), (; E_J1=2.0, E_C1=0.2, n_g1=0.0, E_J2, E_C2, n_g2=0.0, g=0.0))
+const EG_SLOW, EG_FAST = eg_dark(0.2, 0.05), eg_dark(30.0, 1.0)          # 01 is 0.26 and 14 GHz above 00, and 10 is 1.6 GHz above it
+function eg_dark_state(sys, x...)
+    ψ = zeros(ComplexF64, 3); ψ[[dressed_index(sys, l) for l in ((1, 1), (2, 1), (1, 2))]] .= x
+    return Qobj(normalize(ψ); dims=3)
+end
+eg_dark_loss(sys) = (d = dressed_index(sys, (1, 2)); ψ -> (y = zero(ψ); y[d] = -2ψ[d]; (1 - abs2(ψ[d]), y)))
+eg_dark_drives(f) = [EG_KEYS[1] => f, EG_KEYS[2] => (p, t) -> 0.0]
+const EG_BOTH_SOLVERS = (("DP5", QuantumToolbox.DP5()), ("Vern7", QuantumToolbox.Vern7()))
+# the derivatives along the two parts of a tone in the second port, from a result and from differences
+eg_tone(r, ν) = [sum(r.drives[:, 2] .* f.(2π * ν .* r.times)) for f in (cos, sin)]
+function eg_tone_fd(sys, f, ψ0, T, ν; kw...)
+    H(h, g) = drive_hamiltonian(sys, [EG_KEYS[1] => f, EG_KEYS[2] => (p, t) -> h * g(2π * ν * t)])[1]; loss = eg_dark_loss(sys)
+    value(h, g) = first(loss(sesolve(H(h, g), ψ0, [0.0, T]; reltol=1e-12, abstol=1e-13, progress_bar=Val(false), kw...).states[end].data))
+    return [eg_fd(h -> value(h, g), 1e-3) for g in (cos, sin)]
+end
+
+@testset "the state moves while the cotangent sits still ($name)" for (name, alg) in EG_BOTH_SOLVERS
+    run(sys, f, ψ0, T; kw...) = evolution_gradient(eg_dark_loss(sys), sys, eg_dark_drives(f), ψ0, T; alg, kw...)
+    @testset "a drive of $amp GHz" for amp in (1.0, 3.0)
+        ψ0 = eg_dark_state(EG_SLOW, 1, 0, 0.6); f = (p, t) -> amp; r = run(EG_SLOW, f, ψ0, 10.0)
+        for ν in (0.0, 0.2, 1.0)
+            @test eg_tone(r, ν) ≈ eg_tone_fd(EG_SLOW, f, ψ0, 10.0, ν) atol = 1e-4
+        end
+    end
+    ν = energies(EG_FAST)[3] - energies(EG_FAST)[1]; ψ0 = eg_dark_state(EG_FAST, 0, 1, 1)                # 00 is empty at first
+    @testset "a fast term that is absent at the start" begin
+        f = (p, t) -> 0.1
+        @test eg_tone(run(EG_FAST, f, ψ0, 10.0), ν) ≈ eg_tone_fd(EG_FAST, f, ψ0, 10.0, ν) rtol = 1e-3
+    end
+    # nothing moves until 1 ns, and then one step forward takes the state from nothing to much. The speed at its start is zero
+    @testset "a fast term that comes within one step" begin
+        f = (p, t) -> t < 1 ? 0.0 : 30 * (t - 1)^2
+        @test eg_tone(run(EG_FAST, f, ψ0, 1.3; reltol=1e-4, tstops=[1.0]), ν) ≈ eg_tone_fd(EG_FAST, f, ψ0, 1.3, ν; tstops=[1.0]) rtol = 1e-3
+    end
+end
+
 @testset "evolution_gradient of a piecewise constant pulse, with tstops at its edges" begin
     sys = eg_solve(eg_root()); ψ0 = qt_ket(sys, EG_LABELS); edges = [2.0, 4.0]
     steps(p) = [EG_KEYS[1] => (_, t) -> p[searchsortedlast(edges, t)+1]]
