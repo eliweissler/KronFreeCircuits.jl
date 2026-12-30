@@ -557,8 +557,8 @@ Keywords
 - `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. A `WaveformPulse` or a
   [`TonePulse`](@ref) given as a drive adds its own stops, in either basis and with every kind of noise. Those of a
   waveform are the knots of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps. At a
-  fixed tolerance a waveform then takes 10% to 50% more time. A function around a pulse adds none. The knots of a
-  waveform `w` are `range(0, w.T; length=length(w.spline) - 2)`, and you can give them as `tstops` there.
+  fixed tolerance a waveform then takes 10% to 50% more time. A function around a pulse adds none, so give the pulse
+  itself as the drive.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 - `noise` is `:first_order`, or `:master` to take the rates in full.
