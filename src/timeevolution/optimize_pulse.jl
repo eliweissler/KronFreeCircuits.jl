@@ -65,6 +65,8 @@ The circuit
   these must be good enough within all of the limits. The tree may not hold augmented children, a [`GivenSystem`](@ref),
   a custom solver that is missing after [`load_system`](@ref), or nodes that took their states or their phases from a
   `previous` solution. The basis must be the dressed one.
+- Each circuit and its derivatives are solved where the solver of each node runs, whatever `on` says. A large leaf of two
+  or more modes gains from `solver=Auto(on=CuArray)`.
 - The rates in `jumps` and `dephasing` stay the numbers that were given. They do not follow the circuit, and they count
   the kept states.
 - The labels of a [`gate_loss`](@ref) are assigned again at each circuit. An integer label and `ψ0` count the kept states,
@@ -85,10 +87,12 @@ The circuit
 Your `penalty`
 - `penalty` holds a property of the circuit, such as the frequency of a qubit, while the pulse and the circuit move. It is
   a function of the [`Derivatives`](@ref) of each circuit that is tried, along the names in `circuit`. It returns a value
-  and the slopes of this value, one for each of these names in any order.
+  and the slopes of this value, one for each of these names in any order. It must give the same answer for the same
+  circuit, whatever was called before. One that changes between calls makes the search worse without an error.
 - The value is added to the loss, and `logarithm=true` takes the logarithm of the sum. The value must not be negative
   then. Its size next to the loss decides how firmly it holds. With the factor 100 below, a shift by 10 MHz counts as much
-  as a loss of 0.01.
+  as a loss of 0.01. It should be near zero where it is satisfied, since the solver sees the sum and may stop while the
+  loss itself still falls.
 - An energy that is counted by its number, as below, goes over to another state where two levels cross. The number
   `dressed_index(D.sys, label)` follows a product label.
 

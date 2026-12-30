@@ -715,7 +715,7 @@ It ends a little above its limit, with a warning, and still leaves an error of 1
 A larger `E_L` makes a stronger drive of the same flux, and the joint run takes the error down to about 1e-5.
 But the joint run also raises the frequency of the qubit from 0.37 to 0.49 GHz.
 With the penalty the frequency stays within 1 MHz, since a smaller `E_C` makes up for the larger `E_L`, and the error is 0.4 %.
-In both runs `E_L` ends at its upper limit, so a wider one is worth a try.
+In both runs `E_L` ends at its upper limit, so a higher one is worth a try.
 The warnings about the highest quarter of the kept states come from trial pulses (see [When a run falls short](@ref)).
 
 Another start can do much better.

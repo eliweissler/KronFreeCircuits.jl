@@ -12,7 +12,8 @@ that comes out.
 module TimeEvolution
 
 using LinearAlgebra
-using ..KronFreeCircuits: System, energies, port_operator, bare_labels, dressed_index, derivatives, Derivatives      # for the docstrings
+using ..KronFreeCircuits: System, energies, port_operator, bare_labels, dressed_index, derivatives, Derivatives, GivenSystem,
+                          load_system                                      # for the docstrings
 
 export qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian, Frame, to_lab, evolve_states,
        evolution_gradient, top_population, skipped_pulse_check, average_gate_fidelity, logical_channel,

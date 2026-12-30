@@ -486,7 +486,9 @@ the keywords and the result are the same. The first form takes a loss of your ow
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
   return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the
   charge of a phase grid is.
-- `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the same `basis` and with all its states.
+- `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the same `basis` and with all its states. In the
+  dressed basis of a `node` that keeps every state, a ket or a density on the product states fits by its size too and is
+  read as one on the dressed states without a warning.
 - `loss(ψ)` takes the final amplitudes, a vector for a ket and a matrix with one column per ket for a stack. They are in
   the same `basis` and the lab frame, with phases counted from the lowest kept energy. It returns the tuple `(J, dJ)`
   of the real value and its cotangent `∂J/∂Re ψ + i ∂J/∂Im ψ`, an array of the size of `ψ`. This is the gradient that
@@ -592,8 +594,8 @@ The bare basis
 - With `basis=:bare` the evolution has all product states of the children, also those that `node` dropped. Compare its
   `value` and `drives` with those of the dressed basis to see whether `node` keeps enough states.
 - [`gate_loss`](@ref) starts from the dressed states of its labels and looks for them at the end, as in the dressed basis.
-  For a loss of your own these states are columns of `eigenvectors(sys, node)`. A `ψ0` from the dressed basis is not
-  noticed when `node` keeps as many states as there are product states.
+  For a loss of your own these states are columns of `eigenvectors(sys, node)`. When `node` keeps as many states as there
+  are product states, a `ψ0` from the dressed basis fits by its size, and there is a warning when it could be one.
 - The result has the derivatives along the drives and along `T`. `energies`, `ports`, `jumps` and `dephasing` are
   `nothing`, and `parameters` is empty.
 - `wrt`, `jumps` and `dephasing` work in the dressed basis only and throw an error here.
