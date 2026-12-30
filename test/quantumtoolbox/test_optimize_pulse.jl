@@ -90,7 +90,9 @@ end
     points(a; kw...) = 3 * (length(EG_X._solve_forward(EG_X._forward_problem(a..., sys.root.node; on=Array, kw...).problem, QuantumToolbox.DP5(); dense=true).t) - 1)
     @test points((sys, eg_drives(), qt_ket(sys, EG_LABELS), 0.01); EG_TIGHT...) < 16
     a = (sys, eg_drives(), qt_ket(sys, (2, 1)), EG_T); extra() = (@allocated value(eg_loss, a...; jumps=R)) - @allocated value(eg_loss, a...)
-    extra(); @test extra() < 8 * 30^2 * points(a)                          # less than one matrix on the kept states for each point
+    extra()                                                                # the first call compiles
+    # less than one matrix on the kept states for each point. @allocated counts what every task of the process allocates, so the smallest of three
+    @test minimum(_ -> extra(), 1:3) < 8 * 30^2 * points(a)
 end
 
 at_once(state, l) = true                                                 # stops a solver at the start

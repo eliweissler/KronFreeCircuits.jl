@@ -160,11 +160,16 @@ end
         ("a child that follows", jo_x([(1, 1), (2, 1)]), (sys = jo_three(); jo_three(follow(eigenvectors(sys, sys.root.node.children[1]))))))
     logs, r = jo_cross(loss, sys); @test r.sys !== sys && r.value < r.start_value && jo_quiet(logs)
 end
-# A drive of the first transmon that fits it on the other side. Its state is number 3 there and has kept its label
-@testset "a product label that crosses with its state gives no warning" begin
+# A drive of the first transmon that fits it on the other side. Its state is number 3 there and has kept its label, but rates stay on number 2
+@testset "a product label that crosses with its state gives a warning only for rates" begin
     sys = jo_pair(); pulse = TonePulse(6.0; frequencies=[13.15], cosine=[0.12], shape=(sigma=1.5,))
     logs, r = jo_cross(jo_x([(1, 1), (2, 1)]), sys; key=EG_KEYS[1], pulse); @test isempty(logs)
     @test r.value < r.start_value / 2 && [dressed_index(s, (2, 1)) for s in (sys, r.sys)] == [2, 3]
+    for rates in ((; jumps=[(i, j) == (1, 2) ? 1e-5 : 0.0 for i in 1:9, j in 1:9]), (; dephasing=1e-5 * (1:9 .== 2)))
+        logs, r = jo_cross(jo_x([(1, 1), (2, 1)]), sys; key=EG_KEYS[1], pulse, rates...); l = only(filter(l -> occursin("optimize_pulse", l.message), logs))
+        @test dressed_index(r.sys, (2, 1)) == 3 && !occursin(JO_OTHER, l.message) && !occursin("label (1, 1)", l.message)
+        @test all(occursin(l.message), ("label (2, 1) went from 2 to 3", "the same state", "jumps and dephasing", "limits in circuit", "second run"))
+    end
 end
 @testset "states that cannot be compared give a warning" begin
     leaf = Node([:phi_1 => ChargeBasis(8)]; compute=5, keep=within(24.5), ports=[EG_KEYS[1]])      # the third state leaves the window

@@ -73,9 +73,11 @@ The circuit
 - There is a warning when a label or a state in `ψ0` is another state in the final circuit than in `sys`. The ways out
   are limits that leave the crossing out, product labels, or `keep=follow(eigenvectors(sys, node))` for the node where the
   levels cross.
-- This warning compares the final circuit with `sys` and looks only at the states of the labels or of `ψ0`. It does not
-  see a crossing that the run came back from, a state that only a loss of your own names, or rates that went over to
-  another state while a product label stayed with its own.
+- With rates there is also a warning when a label is still the same state but has another number now, since the rates then
+  belong to other states. Set limits that leave the crossing out, or start a second run from the result with the rates in
+  the new order.
+- Both warnings compare the final circuit with `sys` and look only at the states of the labels or of `ψ0`. They do not see
+  a crossing that the run came back from, or a state that no label and no `ψ0` names, not even if it has a rate.
 - A small change of a level can need a new pulse, since a shift `δ` of a transition turns its phase by `2π δ T` during the
   gate. The circuit therefore moves slowly for long gates.
 
