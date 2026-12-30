@@ -535,9 +535,10 @@ Keywords
 - `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
 - `on` is `Array`, or `CuArray` (with `using CUDA, cuTENSOR`) to run both solves and the integrals on a GPU, in either
   basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. An RTX A4500 was
-  faster than 8 cores from 500 to 600 kept states in the dressed basis with 4 kets. In the bare basis it was faster from
-  about 1000 product states of three children with one ket, and from 350 with 4. That card is slow in double precision,
-  and one with fast double precision should pay off earlier.
+  faster than 8 cores from 500 to 600 kept states in the dressed basis with 4 kets. With `noise=:master` and 4 densities
+  a gradient took about as long as on 8 cores at 50 kept states, and a half to a third of the time from 100 to 300. In the
+  bare basis the card was faster from about 1000 product states of three children with one ket, and from 350 with 4. It is
+  slow in double precision, and a card with fast double precision should pay off earlier.
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).
@@ -613,7 +614,8 @@ loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
   that `abstol` sets the accuracy and `reltol` hardly counts. The error of the gradient does not shrink with the
   gradient, so near an optimum use `Vern7` with `reltol=1e-8` and `abstol=1e-8`. At the optimized pulse of a 25 ns gate
   with 157 kept states this left an error of 0.6% in the gradient, and 0.1% with `abstol=1e-9`. The defaults left 7%.
-  Compare the gradients of two tolerances to see if they are tight enough.
+  Compare the gradients of two tolerances to see if they are tight enough. In a long solve rounding moves the steps, so
+  the GPU and the host can differ by as much as these errors.
 - The densities at all steps of the solve forward stay in memory, on the GPU with `on=CuArray`, and take `16 m n²` bytes
   a step for `m` densities. The four densities of that gate took 7.5 GB with `abstol=1e-8` and 10.4 GB with 1e-9.
 - Each step of the solve forward in time is done again on the way back, so a drive must give the same number each time

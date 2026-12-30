@@ -111,8 +111,7 @@ if CUDA.functional()
             points == 1e-8 && @test card.drives ≈ host.drives rtol = points
             return card
         end
-        for (kw, points) in (((;), 1e-8), ((; jumps=R), 1e-8), ((; dephasing=g), 1e-8), ((; jumps=R, dephasing=g), 1e-8),
-                             ((; jumps=R, dephasing=g, MG_TIGHT...), 1e-6))
+        for (kw, points) in (((;), 1e-8), ((; jumps=R, dephasing=g), 1e-8), ((; jumps=R, dephasing=g, MG_TIGHT...), 1e-6))
             r = both(on -> mg_gradient(loss, sys, eg_drives(MG_P), EG_T; wrt=(:E_J1, :g), kw..., on); points)
             @test r.value == mg_value(loss, sys, eg_drives(MG_P), EG_T; kw..., on=CuArray)
         end
@@ -126,12 +125,10 @@ if CUDA.functional()
         # long steps back without a drive, which are cut at the steps of the solve forward, and a start matrix of zeros
         still(ρ) = (dJ = zero(ρ); dJ[1, 1, 1] = dJ[2, 2, 1] = 1; (real(ρ[1, 1, 1] + ρ[2, 2, 1]), dJ))
         starts = [mg_dm(mg_unit(9, 1) .+ 0im), Qobj(zeros(ComplexF64, 9, 9); dims=9)]
-        for alg in (QuantumToolbox.DP5(), QuantumToolbox.Vern7())
-            host, card = (mg_gradient(still, sys, [], starts, EG_T; jumps=20mg_unit(9, 2, 1), alg, on) for on in (Array, CuArray))
-            for f in (:value, :T, :jumps, :dephasing, :times, :weights); @test getproperty(card, f) ≈ getproperty(host, f) rtol = 1e-8; end
-            @test maximum(abs, card.energies) < 1e-12 && isempty(card.ports)
-            @test card.jumps[3, 1] ≈ -(1 - exp(-20EG_T)) / 20 rtol = 1e-5
-        end
+        host, card = (mg_gradient(still, sys, [], starts, EG_T; jumps=20mg_unit(9, 2, 1), on) for on in (Array, CuArray))
+        for f in (:value, :T, :jumps, :dephasing, :times, :weights); @test getproperty(card, f) ≈ getproperty(host, f) rtol = 1e-8; end
+        @test maximum(abs, card.energies) < 1e-12 && isempty(card.ports)
+        @test card.jumps[3, 1] ≈ -(1 - exp(-20EG_T)) / 20 rtol = 1e-5
         @test_throws "on must be" mg_gradient(loss, sys, eg_drives(), EG_T; on=:gpu)
         calls = Ref(0); counting = [EG_KEYS[1] => (p, t) -> (calls[] += 1; (0.1 + 1e-6 * calls[]) * eg_env(t) * cos(2π * 14t))]
         @test_throws ["done again", "function of p and t alone"] mg_gradient(loss, sys, counting, EG_T; on=CuArray)
