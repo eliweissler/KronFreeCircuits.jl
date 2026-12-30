@@ -895,13 +895,13 @@ end
 # is zeroed before any check, so a generator R − Diagonal(sum(R, dims=1)) is taken as it is. A rate must be real,
 # finite and not negative, and so must the outgoing rate of each state and the damping. Run at build only.
 function _rate_tables(jumps, dephasing, n)
-    R = jumps === nothing ? zeros(n, n) : _real_rates(jumps, "jumps")
-    g = dephasing === nothing ? zeros(n) : _real_rates(dephasing, "dephasing")
-    ndims(R) == 2 || throw(ArgumentError("jumps must be a matrix of rates, got $(ndims(R)) dimensions"))
-    ndims(g) == 1 || throw(ArgumentError("dephasing must be a vector of rates, got $(ndims(g)) dimensions"))
-    size(R) == (n, n) || throw(ArgumentError("jumps must be $n×$n for n = $n kept states, got $(size(R))"))
-    length(g) == n || throw(ArgumentError("dephasing must have n = $n entries, got $(length(g))"))
-    R = Matrix{Float64}(R); g = Vector{Float64}(g)
+    J = jumps === nothing ? zeros(n, n) : _real_rates(jumps, "jumps")
+    d = dephasing === nothing ? zeros(n) : _real_rates(dephasing, "dephasing")
+    ndims(J) == 2 || throw(ArgumentError("jumps must be a matrix of rates, got $(ndims(J)) dimensions"))
+    ndims(d) == 1 || throw(ArgumentError("dephasing must be a vector of rates, got $(ndims(d)) dimensions"))
+    size(J) == (n, n) || throw(ArgumentError("jumps must be $n×$n for n = $n kept states, got $(size(J))"))
+    length(d) == n || throw(ArgumentError("dephasing must have n = $n entries, got $(length(d))"))
+    R = Matrix{Float64}(J); g = Vector{Float64}(d)            # new names, since the comprehension below would box a g assigned twice
     R[diagind(R)] .= 0
     for (name, x) in (("jumps", R), ("dephasing", g))
         k = findfirst(!isfinite, x)
