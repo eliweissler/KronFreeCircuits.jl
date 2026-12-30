@@ -140,6 +140,12 @@ end
     @test ψ0.data == qt_ket(sys, EG_LABELS[1:2]).data
 end
 
+@testset "rates that add too much for the first order" begin
+    sys = eg_solve(eg_root())
+    @test_logs (:warn, r"too much for the first order.*noise=:master or drive_liouvillian") match_mode = :any evolution_gradient(
+        fn_quiet, sys, eg_drives(), qt_ket(sys, EG_LABELS), EG_T; jumps=fn_jumps(9, 0.1))
+end
+
 @testset "first-order noise without a drive is T times the noise of the start ($name)" for (name, drives) in (
         ("no drive", []), ("zero amplitude", eg_drives([0, 14.0, 0.3, 0, 12.0])))
     sys = eg_solve(eg_root()); ψ = eg_target(9, 3); R = fn_jumps(9, 1e-3) .* (1 .- I(9)); g = fn_dephasing(9, 1e-3); dR, dg = fn_factors(ψ)

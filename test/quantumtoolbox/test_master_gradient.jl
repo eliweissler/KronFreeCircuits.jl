@@ -105,9 +105,10 @@ end
     value(noise, s) = MG_TE._loss_value(gate_loss(V, 1:9; correction=phases), sys, eg_drives(MG_P), EG_T; noise,
                                         jumps=fn_jumps(9, 1e-3s), dephasing=fn_dephasing(9, 5e-4s), MG_TIGHT...)
     @test abs(value(:master, 0.0)) < 1e-10
-    off = [value(:first_order, s) - value(:master, s) for s in (1.0, 0.5)]
+    off = [value(:first_order, s) - value(:master, s) for s in (1.0, 0.5, 0.25)]
     @test off[1] > 1e-5
     @test off[1] / off[2] ≈ 4 atol = 0.2
+    @test off[2] / off[3] ≈ 4 atol = 0.2
 end
 
 @testset "a gate on a child of the root, with states by number" begin
@@ -173,6 +174,16 @@ end
     # nothing to do
     zero_loss = run(ρ -> (1.0, zero(ρ)), ρ0)
     @test zero_loss.value == 1 && all(iszero, all_of(zero_loss))
+end
+
+# The error of a step is that of the matrices that are not zero. Counting the others too would take it for smaller than it is
+@testset "matrices that are zero do not loosen the solve ($name)" for (name, alg) in EG_BOTH_SOLVERS
+    sys = eg_solve(eg_root()); ρ = mg_starts(9)[1]; R = fn_jumps(9, 4e-3); C = mg_matrix(9, 0.4); others(f) = [f(mg_dm(mg_matrix(9, 0.1i)[:, 1])) for i in 1:99]
+    seen(ρ) = (dJ = zero(ρ); dJ[:, :, 1] = C; (real(dot(dJ, ρ)), dJ))       # the loss sees the first one alone
+    run(ρ0; kw...) = (r = mg_gradient(seen, sys, eg_drives(MG_P), ρ0, EG_T; jumps=R, alg, kw...); [fn_slopes(r, (eg_f1, eg_f2), MG_P); vec(r.jumps)])
+    exact, alone = run([ρ]; MG_TIGHT...), run([ρ])
+    @test run([ρ; others(zero)]) ≈ alone rtol = 1e-10                       # the same steps in both directions
+    @test norm(run([ρ; others(identity)]) - exact) < 2.5 * norm(alone - exact)            # 12 and 5 times with a mean over all
 end
 
 # ---- the points of the integrals
@@ -262,6 +273,19 @@ end
 end
 
 # ----
+
+# Its columns fit as 9 kets, and the value would be that of the loss of ρ ⋅ U'
+@testset "a density without a vector is not read as kets ($basis)" for basis in (:dressed, :bare)
+    sys = eg_solve(eg_root()); d = eg_drives(); H = Matrix{ComplexF64}(I, 9, 9) - fill(2 / 9, 9, 9)       # H is Hermitian and unitary
+    for f in (evolution_gradient, MG_TE._loss_value)
+        for ρ in (mg_starts(9)..., Qobj(ComplexF64.(I(9)) ./ 9; dims=9), ket2dm(qt_ket(sys, (1, 1); basis)), 1e-8 * mg_starts(9)[1])
+            @test_throws ["ArgumentError", "looks like a density", "[ρ0] with noise=:master" * (basis === :bare ? " and basis=:dressed" : "")] f(fn_quiet, sys, d, ρ, EG_T; basis)
+        end
+        for U in (I(9), reverse(I(9); dims=2), H, gl_unitary(9, 0.7), mg_matrix(9, 0.3))                  # the last one is not Hermitian
+            @test f(fn_quiet, sys, d, Qobj(ComplexF64.(U); dims=9), 0.1; basis) isa Union{NamedTuple,Float64}
+        end
+    end
+end
 
 @testset "noise=:master refuses requests that would go wrong" begin
     sys = eg_solve(eg_root()); ρ0 = mg_starts(9); d = eg_drives(); gate = gate_loss(GL_X, MG_LABELS)

@@ -477,8 +477,8 @@ function top_population end
         -> (; value, noise, parameters, T, energies, ports, times, weights, drives, jumps, dephasing, top_population)
 
 The value and the gradient of a loss of the states at time `T` (in ns), for a drive without noise, with noise to first
-order in its rates, or with the noise of the full master equation (`noise=:master`, see below). One solve forward and one backward in time give the derivatives along every circuit and every pulse
-parameter at once (the adjoint method).
+order in its rates, or with the noise of the full master equation (`noise=:master`, see below). One solve forward and one
+backward in time give the derivatives along every circuit and every pulse parameter at once (the adjoint method).
 
 For the average infidelity of a gate use the second form. [`gate_loss`](@ref) supplies the loss and the start states, and
 the keywords and the result are the same. The first form takes a loss of your own.
@@ -552,12 +552,12 @@ Keywords
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 - `noise` is `:first_order`, or `:master` to take the rates in full.
 
-With rates and `noise=:first_order`, the noise acts on the states of the evolution without noise. This takes the time of a closed system, since
-no density is evolved. The infidelity is averaged over all states in the space of the start states, so these must be
-orthonormal. For one ket it is the infidelity of that state. The result is good when the rates add little and the gate
-without noise is close to its target, and there is a warning when they add more than 0.1. Check the final pulse with
-`noise=:master`. `loss` should be the average gate infidelity as well, so that the two
-parts add up. For `m` start states, a target `V` with one column per start, and leakage counted as an error, it is
+With rates and `noise=:first_order`, the noise acts on the states of the evolution without noise. This takes the time of a
+closed system, since no density is evolved. The infidelity is averaged over all states in the space of the start states,
+so these must be orthonormal. For one ket it is the infidelity of that state. The result is good when the rates add little
+and the gate without noise is close to its target, and there is a warning when they add more than 0.1. Check the final
+pulse with `noise=:master`. `loss` should be the average gate infidelity as well, so that the two parts add up. For `m`
+start states, a target `V` with one column per start, and leakage counted as an error, it is
 
 ```julia
 loss(ψ) = (M = V' * ψ; s = tr(M); (1 - (sum(abs2, M) + abs2(s)) / (m * (m + 1)), -2 / (m * (m + 1)) .* V * (M + s * I)))

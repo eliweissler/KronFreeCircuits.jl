@@ -41,7 +41,7 @@ function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, al
         return nothing
     end
     u = adapt(on, reshape(_unit(A, size_A), n^2, m))
-    backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=u, tspan=(T, 0.0)), alg; calck=true)
+    backward = SciMLBase.init(SciMLBase.remake(problem; f=adjoint, u0=u, tspan=(T, 0.0)), alg; calck=true, internalnorm=_stack_norm(size_A))
 
     Ω = adapt(on, ω); block = PointBlock(uT, u); integral = GradientIntegral(on, ports, Ω, block, with_ports)
     columns = adapt(on, reshape(repeat(factors; inner=n), 1, :))           # the factor of each column of the densities
@@ -82,11 +82,8 @@ function _master_problem(sys, drives, ρ0, T, node; on, shortest_feature=nothing
     fs, ports = _coefficients_and_ports(sys, drives, node, n)
     L, frame = _dressed_liouvillian(sys, Pair[k => f for ((k, _), f) in zip(drives, fs)], node, nothing, jumps, dephasing, nothing, :interaction, on)
     sizes = _norms(start); u0 = adapt(on, reshape(_unit(start, sizes), n^2, m))
-    # The error of a step is that of the whole stack, per density. The average over all entries, which the solver takes by itself,
-    # is n times smaller, since most entries are close to zero.
-    stack_norm(u, t) = u isa Number ? abs(u) : norm(u) / sqrt(m)
     problem = SciMLBase.ODEProblem{true,SciMLBase.FullSpecialize}(L.data, u0, (0.0, Float64(T)), params; reltol, abstol, tstops,
-        _solver_options(u0)..., internalnorm=stack_norm, save_everystep=false, dense=false,
+        _solver_options(u0)..., internalnorm=_stack_norm(sizes), save_everystep=false, dense=false,
         callback=skipped_pulse_check(L; shortest_feature))                 # checks both solves
     return (; E, fs, ports, generator=L.data.op, problem, frame.ω, sizes)
 end
@@ -110,6 +107,10 @@ function _start_densities(ρ0, n)
 end
 _norms(x) = map(norm, eachslice(x; dims=3))
 _unit(x, sizes) = x ./ reshape(ifelse.(iszero.(sizes), 1.0, sizes), 1, 1, :)                  # each matrix at norm one, but zeros stay zeros
+
+# The error of a step is that of the whole stack, per matrix that is not zero. A matrix of zeros stays one and has no error. The average
+# over all entries, which the solver takes by itself, is n times smaller, since most entries are close to zero.
+_stack_norm(sizes) = (m = max(1, count(!iszero, sizes)); (u, t) -> u isa Number ? abs(u) : norm(u) / sqrt(m))
 
 # The densities from the frame of the solve in the lab frame, at their own size
 _lab_densities(u, ω, T, sizes) = (n = length(ω); reshape(u, n, n, :) .* cis.((ω' .- ω) .* T) .* reshape(sizes, 1, 1, :))

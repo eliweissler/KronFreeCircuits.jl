@@ -258,7 +258,7 @@ function _warn_unreliable(run, reached, added, n)
         "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept " *
         "states" maxlog _id=(:kept_states, run)
     added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *
-        "order in them. Use drive_liouvillian" maxlog _id=(:rates, run)
+        "order in them. Use noise=:master or drive_liouvillian" maxlog _id=(:rates, run)
     return nothing
 end
 
@@ -436,6 +436,10 @@ function _check_start(ψ0, n, T, basis=:dressed)
     size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node " *
         (basis === :dressed ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
          "has $n product states. Build it with qt_ket and basis=:bare, or from columns of eigenvectors(sys, node)")))
+    X = size(ψ0.data, 2) == n ? Array(ψ0.data) : nothing                  # a density has this size too
+    X === nothing || !(X ≈ X') || X' * X ≈ I || throw(ArgumentError("the start state is Hermitian and its columns are not orthonormal, " *
+        "so it looks like a density and not like a stack of $n kets. For a density ρ0 give [ρ0] with noise=:master" *
+        (basis === :dressed ? "" : " and basis=:dressed")))
     _check_length(T)
     return nothing
 end
