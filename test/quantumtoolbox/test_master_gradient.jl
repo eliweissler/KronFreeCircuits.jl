@@ -179,11 +179,14 @@ end
 # The error of a step is that of the matrices that are not zero. Counting the others too would take it for smaller than it is
 @testset "matrices that are zero do not loosen the solve ($name)" for (name, alg) in EG_BOTH_SOLVERS
     sys = eg_solve(eg_root()); ρ = mg_starts(9)[1]; R = fn_jumps(9, 4e-3); C = mg_matrix(9, 0.4); others(f) = [f(mg_dm(mg_matrix(9, 0.1i)[:, 1])) for i in 1:99]
-    seen(ρ) = (dJ = zero(ρ); dJ[:, :, 1] = C; (real(dot(dJ, ρ)), dJ))       # the loss sees the first one alone
-    run(ρ0; kw...) = (r = mg_gradient(seen, sys, eg_drives(MG_P), ρ0, EG_T; jumps=R, alg, kw...); [fn_slopes(r, (eg_f1, eg_f2), MG_P); vec(r.jumps)])
+    # the loss sees the first one alone, and the trace of the others, which never moves
+    seen(c) = ρ -> (dJ = zero(ρ); dJ[:, :, 2:end] .= c .* I(9); dJ[:, :, 1] = C; (real(dot(dJ, ρ)), dJ))
+    run(ρ0, c=0.0; kw...) = (r = mg_gradient(seen(c), sys, eg_drives(MG_P), ρ0, EG_T; jumps=R, alg, kw...); [fn_slopes(r, (eg_f1, eg_f2), MG_P); vec(r.jumps)])
     exact, alone = run([ρ]; MG_TIGHT...), run([ρ])
     @test run([ρ; others(zero)]) ≈ alone rtol = 1e-10                       # the same steps in both directions
-    @test norm(run([ρ; others(identity)]) - exact) < 2.5 * norm(alone - exact)            # 12 and 5 times with a mean over all
+    unseen = run([ρ; others(identity)])
+    @test norm(unseen - exact) < 2.5 * norm(alone - exact)                  # 12 and 5 times with a mean over all
+    @test run([ρ; others(identity)], 0.1) ≈ unseen rtol = 1e-10             # 0.1 less the mean of nine times 0.1 is 4e-17 and not zero
 end
 
 # ---- the points of the integrals
@@ -278,10 +281,14 @@ end
 @testset "a density without a vector is not read as kets ($basis)" for basis in (:dressed, :bare)
     sys = eg_solve(eg_root()); d = eg_drives(); H = Matrix{ComplexF64}(I, 9, 9) - fill(2 / 9, 9, 9)       # H is Hermitian and unitary
     for f in (evolution_gradient, MG_TE._loss_value)
-        for ρ in (mg_starts(9)..., Qobj(ComplexF64.(I(9)) ./ 9; dims=9), ket2dm(qt_ket(sys, (1, 1); basis)), 1e-8 * mg_starts(9)[1])
-            @test_throws ["ArgumentError", "looks like a density", "[ρ0] with noise=:master" * (basis === :bare ? " and basis=:dressed" : "")] f(fn_quiet, sys, d, ρ, EG_T; basis)
+        # a density on the product states would be read as another one on the kept states, so the way out has to say where to build it
+        way_out = basis === :dressed ? ["[ρ0] with noise=:master"] : ["from qt_ket in the dressed basis", "[ρ0] with noise=:master and basis=:dressed"]
+        for ρ in (mg_starts(9)..., Qobj(ComplexF64.(I(9)) ./ 9; dims=9), ket2dm(qt_ket(sys, (1, 1); basis)), 1e-8 * mg_starts(9)[1],
+                  mg_starts(9)[1] + Qobj(1e-6 * mg_matrix(9, 0.3); dims=9))                               # Hermitian to 1e-6 only
+            @test_throws ["ArgumentError", "looks like a density", way_out...] f(fn_quiet, sys, d, ρ, EG_T; basis)
         end
-        for U in (I(9), reverse(I(9); dims=2), H, gl_unitary(9, 0.7), mg_matrix(9, 0.3))                  # the last one is not Hermitian
+        # mg_matrix is not Hermitian, and a solver can leave norms like those of the last one
+        for U in (I(9), reverse(I(9); dims=2), H, gl_unitary(9, 0.7), mg_matrix(9, 0.3), (1 + 1e-6) * H)
             @test f(fn_quiet, sys, d, Qobj(ComplexF64.(U); dims=9), 0.1; basis) isa Union{NamedTuple,Float64}
         end
     end
@@ -305,7 +312,7 @@ end
               (; kw...) -> mg_gradient(mg_loss, sys, d, ρ0, EG_T; kw...))
         @test_throws ["ArgumentError", "noise must be :first_order or :master"] f(; noise=:lindblad)
         @test_throws ["ArgumentError", "noise must be :first_order or :master"] f(; noise=3)
-        @test_throws ["ArgumentError", "noise=:master works with basis=:dressed only"] f(; noise=:master, basis=:bare)
+        @test_throws ["ArgumentError", "noise=:master works with basis=:dressed only", "density of your own from qt_ket in that basis"] f(; noise=:master, basis=:bare)
         @test_throws ["ArgumentError", "9×9"] f(; noise=:master, jumps=zeros(8, 8))
         @test_throws ["ArgumentError", "negative rate"] f(; noise=:master, dephasing=fill(-1.0, 9))
         @test_throws ["ArgumentError", "on must be"] f(; noise=:master, on=:gpu)

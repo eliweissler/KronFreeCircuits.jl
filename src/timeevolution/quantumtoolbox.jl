@@ -613,9 +613,10 @@ loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
 - The solver sees every matrix with norm one and judges the error of the matrix as a whole. Most entries are so small
   that `abstol` sets the accuracy and `reltol` hardly counts. The error of the gradient does not shrink with the
   gradient, so near an optimum use `Vern7` with `reltol=1e-8` and `abstol=1e-8`. At the optimized pulse of a 25 ns gate
-  with 157 kept states this left an error of 0.6% in the gradient, and 0.1% with `abstol=1e-9`. The defaults left 7%.
-  Compare the gradients of two tolerances to see if they are tight enough. In a long solve rounding moves the steps, so
-  the GPU and the host can differ by as much as these errors.
+  with 157 kept states this left an error of 0.6% in the gradient, and 0.1% with `abstol=1e-9`. The defaults are not
+  enough there. They left 7% in the gradient as a whole and 63% in the slope along one direction of the pulse. Compare
+  the gradients of two tolerances to see if they are tight enough. In a long solve rounding moves the steps, so the GPU
+  and the host can differ by as much as these errors.
 - The densities at all steps of the solve forward stay in memory, on the GPU with `on=CuArray`, and take `16 m n²` bytes
   a step for `m` densities. The four densities of that gate took 7.5 GB with `abstol=1e-8` and 10.4 GB with 1e-9.
 - Each step of the solve forward in time is done again on the way back, so a drive must give the same number each time

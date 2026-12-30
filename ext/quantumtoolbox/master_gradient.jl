@@ -26,7 +26,7 @@ function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, al
     ρT = _lab_densities(host, ω, T, sizes)
     value, cotangent = _checked_loss(loss(copy(ρT)), ρT)
     A = ComplexF64.(cotangent .+ conj.(permutedims(cotangent, (2, 1, 3)))) ./ 2
-    foreach(a -> a[diagind(a)] .-= tr(a) / n, eachslice(A; dims=3))
+    foreach(_without_trace!, eachslice(A; dims=3))
     A .*= cis.((ω .- ω') .* T)                                             # into the frame of the solve
     # ∂J/∂T = Σ_s tr(A_s dρ_s/dt) in the lab frame, where H₀ adds 2 Im tr(A_s H₀ ρ_s) to what the generator gives
     dρ = similar(uT); problem.f(dρ, uT, params, T)
@@ -106,6 +106,13 @@ function _start_densities(ρ0, n)
 end
 _norms(x) = map(norm, eachslice(x; dims=3))
 _unit(x, sizes) = x ./ reshape(ifelse.(iszero.(sizes), 1.0, sizes), 1, 1, :)                  # each matrix at norm one, but zeros stay zeros
+
+# Rounding leaves something of a multiple of 1. At norm one it would count as a matrix, so it becomes zero.
+function _without_trace!(a)
+    n = size(a, 1); before = norm(a); a[diagind(a)] .-= tr(a) / n
+    norm(a) <= n * eps() * before && fill!(a, 0)
+    return a
+end
 
 # The error of a step is that of the whole stack, per matrix that is not zero. A matrix of zeros stays one and has no error. The average
 # over all entries, which the solver takes by itself, is n times smaller, since most entries are close to zero.

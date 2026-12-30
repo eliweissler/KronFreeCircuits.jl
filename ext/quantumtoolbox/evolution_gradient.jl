@@ -436,10 +436,13 @@ function _check_start(ψ0, n, T, basis=:dressed)
     size(ψ0.data, 1) == n || throw(DimensionMismatch("the start state has $(size(ψ0.data, 1)) rows and the node " *
         (basis === :dressed ? "keeps $n states. Build it with qt_ket in the dressed basis, without n" :
          "has $n product states. Build it with qt_ket and basis=:bare, or from columns of eigenvectors(sys, node)")))
-    X = size(ψ0.data, 2) == n ? Array(ψ0.data) : nothing                  # a density has this size too
-    X === nothing || !(X ≈ X') || X' * X ≈ I || throw(ArgumentError("the start state is Hermitian and its columns are not orthonormal, " *
-        "so it looks like a density and not like a stack of $n kets. For a density ρ0 give [ρ0] with noise=:master" *
-        (basis === :dressed ? "" : " and basis=:dressed")))
+    # A density has the size of n kets too. The tolerance is that of a solver. A density on the product states is another one on the kept
+    # states, and when all are kept nothing would notice.
+    X = size(ψ0.data, 2) == n ? Array(ψ0.data) : nothing; alike(a, b) = isapprox(a, b; rtol=1e-4)
+    X === nothing || !alike(X, X') || alike(X' * X, I) || throw(ArgumentError("the start state is Hermitian and its columns are not " *
+        "orthonormal, so it looks like a density and not like a stack of $n kets. " * (basis === :dressed ?
+        "For a density ρ0 give [ρ0] with noise=:master" :
+        "Build a density ρ0 from qt_ket in the dressed basis and give [ρ0] with noise=:master and basis=:dressed")))
     _check_length(T)
     return nothing
 end
