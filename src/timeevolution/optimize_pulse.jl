@@ -70,9 +70,9 @@ The circuit
   so where two levels cross they go over to another state. A product label counts the kept states of the children. It
   goes over too when two levels cross inside a child. The loss jumps there, and it can get small for another gate than
   the one you meant.
-- There is a warning when a label or a state in `ψ0` is another state in the final circuit than in `sys`. The ways out
-  are limits that leave the crossing out, product labels, or `keep=follow(eigenvectors(sys, node))` for the node where the
-  levels cross.
+- There is a warning when a label or a state in `ψ0` is another state in the final circuit than in `sys`, or when a state
+  that is not kept could be closer to it. Keep more states to see which it is. The ways out are limits that leave the
+  crossing out, product labels, or `keep=follow(eigenvectors(sys, node))` for the node where the levels cross.
 - With rates there is also a warning when a label is still the same state but has another number now, since the rates then
   belong to other states. Set limits that leave the crossing out, or start a second run from the result with the rates in
   the new order.

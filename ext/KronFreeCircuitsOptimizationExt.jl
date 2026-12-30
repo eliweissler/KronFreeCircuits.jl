@@ -386,12 +386,15 @@ end
 # The loss may then be good for another gate than the one that was asked for. So each state that is named must have its largest overlap with
 # the state of the same name in the final circuit. Only these are looked at, since high states mix and change their order without harm. A label
 # can also stay with its state while the number of the state changes, and then only the rates belong to other states.
+#
+# The squares of the overlaps with all final states sum to one. So what the kept ones leave out is the most that a state can have that is not
+# kept, here or in a child. The state of the same name must have at least that much.
 function _warn_other_states(problem, given::Circuit, final::Circuit)
     final.sys === given.sys && return nothing
     rated = any(k -> get(problem.kwargs, k, nothing) !== nothing, (:jumps, :dephasing))
     rates = rated ? " The rates in jumps and dephasing count the kept states too." : ""
-    overlaps = try
-        abs.(_child_overlap(materialized(given.sys, problem.node), materialized(final.sys, problem.node)))
+    overlaps = try                                                         # squared
+        abs2.(_child_overlap(materialized(given.sys, problem.node), materialized(final.sys, problem.node)))
     catch e
         e isa ArgumentError || rethrow()
         @warn "optimize_pulse: the states of the final circuit could not be compared with those of the given system. Look whether the " *
@@ -400,11 +403,13 @@ function _warn_other_states(problem, given::Circuit, final::Circuit)
         return nothing
     end
     named = _named_states(problem, given.loss, final.loss)
-    same = [argmax(view(overlaps, i, :)) == j for (_, i, j) in named]
+    is_same(row, j) = argmax(row) == j && row[j] >= 1 - sum(row)
+    same = [is_same(view(overlaps, i, :), j) for (_, i, j) in named]
     other = first.(named[.!same])
     isempty(other) || @warn "optimize_pulse: at the final circuit there are other states than in the given system behind " *
-        "$(join(other, ", ", " and ")), as after a crossing of levels. The loss may be that of another gate.$rates Set limits in circuit " *
-        "that leave the crossing out, use product labels, or give the node where the levels cross keep=follow(eigenvectors(sys, node))"
+        "$(join(other, ", ", " and ")), as after a crossing of levels. It can also be a crossing with a state that is not kept, and " *
+        "keeping more states shows which it is. The loss may be that of another gate.$rates Set limits in circuit that leave the " *
+        "crossing out, use product labels, or give the node where the levels cross keep=follow(eigenvectors(sys, node))"
     moved = ["the number of $name went from $i to $j" for (name, i, j) in named[same] if i != j]
     rated && !isempty(moved) && @warn "optimize_pulse: $(join(moved, ", ", " and ")) among the kept states. Such a label is still the same " *
         "state as in the given system, but the rates in jumps and dephasing count the old numbers, so they belong to other states now. Set " *
@@ -416,7 +421,7 @@ _named_states(problem, given::GateLoss, final) =
     [("label $l", i, j) for (l, i, j) in zip(problem.loss.labels, given.labels, final.labels)]
 function _named_states(problem, given, final)
     ψ0 = only(problem.ψ0)
-    weights = ψ0 isa QuantumObject ? abs2.(Array(ψ0.data)) : [abs(ρ.data[i, i]) for i in axes(first(ψ0).data, 1), ρ in ψ0]
+    weights = ψ0 isa QuantumObject ? abs2.(Array(ψ0.data)) : mapreduce(ρ -> abs.(Array(ρ.data)), hcat, ψ0)
     return [("state $i of ψ0", i, i) for i in findall(>(1e-3), vec(maximum(weights; dims=2)))]
 end
 

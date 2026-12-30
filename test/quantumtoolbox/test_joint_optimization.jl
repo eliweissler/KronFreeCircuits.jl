@@ -142,15 +142,23 @@ jo_cross(loss, sys, start...; key=(:phi_2, nport()), pulse=JO_SECOND, kw...) = T
 jo_x(labels) = gate_loss(GL_X, labels; correction=gl_x_phases)
 jo_down(ψ) = (y = zero(ψ); y[1, 1] = -2ψ[1, 1]; (1 - abs2(ψ[1, 1]), y))    # from the kept state 2 to 1
 jo_downρ(ρ) = (y = zero(ρ); y[1, 1, 1] = -1; (1 - real(ρ[1, 1, 1]), y))
+# The start is σx and σy of the kept states 1 and 2, with nothing on the diagonal. It is good when σx + iσy = 2|1⟩⟨2| ends as |2⟩⟨1| up to a phase
+const JO_σ = [Qobj([(i, j) == (1, 2) ? z : (i, j) == (2, 1) ? conj(z) : 0im for i in 1:9, j in 1:9]; dims=9) for z in (1.0 + 0im, -1.0im)]
+jo_swap(ρ) = (z = (ρ[2, 1, 1] + im * ρ[2, 1, 2]) / 2; y = zero(ρ); y[2, 1, 1] = -z; y[2, 1, 2] = im * z; (1 - abs2(z), y))
 const JO_OTHER = "at the final circuit there are other states than in the given system behind"
 @testset "states that are others at the final circuit give a warning ($name)" for (name, run, says) in (
         ("an integer label", () -> jo_cross(jo_x([1, 2]), jo_pair()), "$JO_OTHER label 2, "),
         ("rates", () -> jo_cross(jo_x([1, 2]), jo_pair(); jumps=fill(1e-6, 9, 9)), "$JO_OTHER label 2, "),
         ("a crossing inside a child", () -> jo_cross(jo_x([(1, 1), (2, 1)]), jo_three()), "$JO_OTHER label (2, 1), "),
         ("ψ0", () -> jo_cross(jo_down, jo_pair(), Qobj(ComplexF64.(1:9 .== 2); dims=9)), "$JO_OTHER state 2 of ψ0, "),
-        ("a density", () -> jo_cross(jo_downρ, jo_pair(), [ket2dm(Qobj(ComplexF64.(1:9 .== 2); dims=9))]; noise=:master), "$JO_OTHER state 2 of ψ0, "))
+        ("a density", () -> jo_cross(jo_downρ, jo_pair(), [ket2dm(Qobj(ComplexF64.(1:9 .== 2); dims=9))]; noise=:master), "$JO_OTHER state 2 of ψ0, "),
+        ("densities with an empty diagonal", () -> jo_cross(jo_swap, jo_pair(), JO_σ; noise=:master), "$JO_OTHER state 2 of ψ0, "),
+        # the given state is number 3 after the crossing, and only two are kept
+        ("a crossing with a state that is not kept", () -> jo_cross(jo_x([1, 2]), jo_pair(lowest(2))), "$JO_OTHER label 2, "),
+        ("a crossing with a state that a child does not keep", () -> jo_cross(jo_x([(1, 1), (2, 1)]), jo_three(lowest(2))), "$JO_OTHER label (2, 1), "))
     logs, r = run(); l = only(filter(l -> occursin(JO_OTHER, l.message), logs))
     @test r.circuit.E_J1 > 22 && occursin(says, l.message) && occursin("keep=follow(eigenvectors(sys, node))", l.message)
+    @test occursin("a state that is not kept, and keeping more states shows which it is", l.message)
     @test occursin("The rates in jumps and dephasing count the kept states too", l.message) == (name == "rates")
 end
 # The ways out that the warning names. Product labels do not go over at a crossing of two transmons, and a node that follows keeps its order.
@@ -159,6 +167,11 @@ end
         ("a root that follows", jo_x([1, 2]), jo_pair(follow(eigenvectors(jo_pair())))),
         ("a child that follows", jo_x([(1, 1), (2, 1)]), (sys = jo_three(); jo_three(follow(eigenvectors(sys, sys.root.node.children[1]))))))
     logs, r = jo_cross(loss, sys); @test r.sys !== sys && r.value < r.start_value && jo_quiet(logs)
+end
+# The run ends at the limit just before the crossing, where state 2 is nearly half of the given state 3
+@testset "a state that mixes with another kept state gives no warning" begin
+    sys = jo_pair(); logs, r = jo_cross(jo_x([1, 2]), sys; circuit=(E_J1=(18.0, 21.57),)); @test jo_quiet(logs) && r.value < r.start_value
+    overlaps = abs2.(KronFreeCircuits._child_overlap(sys.root, r.sys.root)[2, :]); @test 0.4 < overlaps[3] < overlaps[2] < 0.6
 end
 # A drive of the first transmon that fits it on the other side. Its state is number 3 there and has kept its label, but rates stay on number 2
 @testset "a product label that crosses with its state gives a warning only for rates" begin
