@@ -307,7 +307,8 @@ function _user_penalty(problem, D)
     issetequal(keys(slopes), names) || throw(ArgumentError("$form, got the names $(keys(slopes))"))
     for (what, x) in [("value", value); [("slope along $n", slopes[n]) for n in names]]
         x isa Real && isfinite(x) || throw(ArgumentError("penalty gave $(repr(x)) as the $what at $here, and it must be a finite real " *
-            "number. Levels that cross have no derivative, so if two of them cross there, start from another circuit or change the limits"))
+            "number" * (x isa Real ? ". Levels that cross have no derivative, so if two of them cross there, start from another circuit " *
+            "or change the limits" : "")))
     end
     problem.logarithm && value < 0 && throw(ArgumentError(
         "penalty gave $value as the value at $here, and the logarithm of the loss needs one that is not negative. Pass logarithm=false"))

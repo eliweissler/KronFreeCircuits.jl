@@ -337,6 +337,9 @@ end
                       ((1.0, (E_C=0.0, E_L=NaN)), "NaN as the slope along E_L"), ((1.0, (E_C=[0.0], E_L=0.0)), "[0.0] as the slope along E_C"))
         @test_throws ["ArgumentError", "penalty gave $says at E_C = 1.4, E_L = 0.8", "finite real number"] run(y)
     end
+    hinted(message) = occursin("Levels that cross", message)               # which gives a NaN and never a string
+    @test_throws !hinted run(("1", zeros2))
+    @test_throws hinted run((NaN, zeros2))
     @test_throws ["ArgumentError", "penalty gave -0.1 as the value at E_C = 1.4, E_L = 0.8", "logarithm=false"] run((-0.1, zeros2))
     r = run((-0.1, zeros2); logarithm=false); @test r.solution.objective ≈ r.value - 0.1
 end
