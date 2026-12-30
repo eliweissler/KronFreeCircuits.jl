@@ -65,9 +65,10 @@ The solver
 - `maxiters`, `maxtime` in seconds and `callback` go to `solve` of Optimization.jl. `callback(state, l)` gets the value
   `l` that the solver sees, which is the logarithm to base 10 of the loss with its penalty, and ends the run when it
   returns `true`. `state.u` holds the changes of the parameters from the start in scaled units.
-- `reltol`, `abstol` and `alg` are for the evolution. All other keywords go to [`evolution_gradient`](@ref), such as
-  `jumps`, `dephasing`, `noise`, `shortest_feature` and `tstops`. With `basis=:bare` every simulation has all product
-  states of the children and no noise. `on=CuArray` runs the simulations on a GPU in either basis.
+- `reltol`, `abstol` and `alg` are for the evolution. It stops at the knots of a waveform and at the edges of a pulse of
+  tones, also under a map. All other keywords go to [`evolution_gradient`](@ref), such as `jumps`, `dephasing`, `noise`,
+  `shortest_feature` and `tstops`. With `basis=:bare` every simulation has all product states of the children and no
+  noise. `on=CuArray` runs the simulations on a GPU in either basis.
 
 The result is a named tuple.
 - `pulses` has the distinct pulses in the order of `drives`.

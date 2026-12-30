@@ -179,7 +179,7 @@ function op_still_gradient(drive, basis; reltol=1e-8, abstol=reltol / 10, alg=Qu
                                 (; basis, reltol, abstol, alg, kw...), :run)
     return OP_X._evaluate(problem, zeros(length(moving[1].parameters)), true).gradient
 end
-# a waveform is a cubic spline, so its error is the largest here, about 1e-5
+# The solvers stop at the knots of the waveform, so its fast tones cost nothing here
 @testset "the gradient resolves the highest tone of a pulse ($basis, $name)" for basis in (:dressed, :bare), (name, drive) in (
         ("tones", TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0])), ("waveform", WaveformPulse(t -> 0.0, 3.0; band=(0, 60))),
         ("map", (TonePulse(3.0; frequencies=[0.0, 60.0], cosine=[0.0, 0.0]), (x, θ) -> θ.E_J1 * x)))

@@ -81,8 +81,8 @@ function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, 
     return (; problem, H=H.data.op, fs, frame.ω, children=_children(sys, node, dims, on))
 end
 @noinline _dressed_only(name, why) =
-    throw(ArgumentError("$name works with basis=:dressed only. $why. Leave it out or take the dressed basis, and build a start " *
-                        "state or density of your own from qt_ket in that basis"))
+    throw(ArgumentError("$name works with basis=:dressed only. $why. Leave it out, or take the dressed basis and build a start " *
+                        "state or density of your own from qt_ket there"))
 
 # With every state kept a ψ0 of the user from the dressed basis fits by its size. A column is right without a doubt when both bases read
 # it as the same state, or when it is a column of V, the dressed states, and no product state.

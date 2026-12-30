@@ -517,8 +517,7 @@ The result is a named tuple.
     1e-7 of the largest one remains whatever `reltol` is, and `shortest_feature` lowers it.
   - A tone that is faster than every transition in use needs denser times. A [`TonePulse`](@ref) or a
     [`WaveformPulse`](@ref) given as the drive tells its highest frequency and gets them. The fast structure of an
-    envelope of yours does not count. A `WaveformPulse` is a spline with weak faster tones, which leave an error of about
-    1e-4 of the largest derivative with the default solver and less with `Vern7`.
+    envelope of yours does not count.
   - For a function of yours, also one that calls a pulse, the highest frequency is not known. The derivative along a fast
     tone that is absent from it can then be wrong by as much as the largest derivative, without a warning. Give half a
     period of the fastest such tone as `shortest_feature`.
@@ -534,21 +533,32 @@ The result is a named tuple.
 Keywords
 - `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
 - `on` is `Array`, or `CuArray` (with `using CUDA, cuTENSOR`) to run both solves and the integrals on a GPU, in either
-  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. An RTX A4500 was
-  faster than 8 cores from 500 to 600 kept states in the dressed basis with 4 kets. With `noise=:master` and 4 densities
-  a gradient took about as long as on 8 cores at 50 kept states, and a half to a third of the time from 100 to 300. In the
-  bare basis the card was faster from about 1000 product states of three children with one ket, and from 350 with 4. It is
-  slow in double precision, and a card with fast double precision should pay off earlier.
+  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. For a gate of 3 ns with two
+  drives and no noise a card was faster than 8 threads of the processor next to it from these numbers of states on.
+  - An RTX A4500 next to an i7-11700K was faster from 530 kept states with one ket and from 520 with 4. In the bare basis
+    with three children it was faster from 900 product states with one ket and from 350 with 4.
+  - An A100 next to an EPYC 7502 was faster from 250 and 200 kept states, and from 640 product states with one ket.
+  - An H200 next to an EPYC 9555 was faster from 430 and 315 kept states, and from 660 product states with one ket.
+  - With 4 kets in the bare basis the last two were faster below 343 product states already. With four children all three
+    were faster from 256 product states at the latest.
+  - With `noise=:master` and 4 densities a gradient on the A4500 took about as long as on 8 cores at 50 kept states, and a
+    half to a third of the time from 100 to 300.
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).
 - `params` goes to the coefficients as `p`.
 - `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation.
-- `reltol` and `abstol` are for both solves. The default can be too loose for a good gate under a long pulse. On a 25 ns
-  gate with a 7 GHz drive it missed the infidelity by 6e-5. Near an optimum the gradient itself is small, so the same
-  tolerance leaves a large relative error in it. At the best pulse of that gate the default was useless, and `Vern7` was
-  28% off at `reltol=1e-7`, 4.5% at 1e-8 and 1% at 1e-9. Tighten both for the last stretch of an optimization.
-- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks.
+- `reltol` and `abstol` are for both solves. The errors are absolute, so they do not shrink with the loss or with the
+  gradient. On a 25 ns gate with 157 kept states and a [`WaveformPulse`](@ref) the defaults left about 1e-5 in the value
+  and 1e-4 in the gradient. A loss below about 1e-4 therefore needs `Vern7` and a tighter tolerance. At the best pulse of
+  that gate the gradient is small, and the defaults left 6% of it. `Vern7` left 0.06% at `reltol=1e-6` and 0.006% at 1e-7.
+  With a function around the same pulse the solvers do not know its knots, and `Vern7` left 25% at 1e-7, 6% at 1e-8 and
+  1.2% at 1e-9.
+- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. A `WaveformPulse` or a
+  [`TonePulse`](@ref) given as a drive adds its own stops, in either basis and with every kind of noise. Those of a
+  waveform are the knots of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps. At a
+  fixed tolerance a waveform then takes 10% to 50% more time. A function around a pulse adds none. The knots of a
+  waveform `w` are `range(0, w.T; length=length(w.spline) - 2)`, and you can give them as `tstops` there.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
   the average gate infidelity that the noise causes to `J`, to first order in the rates.
 - `noise` is `:first_order`, or `:master` to take the rates in full.
@@ -611,14 +621,18 @@ loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
 ```
 
 - The solver sees every matrix with norm one and judges the error of the matrix as a whole. Most entries are so small
-  that `abstol` sets the accuracy and `reltol` hardly counts. The error of the gradient does not shrink with the
-  gradient, so near an optimum use `Vern7` with `reltol=1e-8` and `abstol=1e-8`. At the optimized pulse of a 25 ns gate
-  with 157 kept states this left an error of 0.6% in the gradient, and 0.1% with `abstol=1e-9`. The defaults are not
-  enough there. They left 7% in the gradient as a whole and 63% in the slope along one direction of the pulse. Compare
-  the gradients of two tolerances to see if they are tight enough. In a long solve rounding moves the steps, so the GPU
-  and the host can differ by as much as these errors.
+  that `abstol` sets the accuracy and `reltol` hardly counts. In a long solve rounding moves the steps, so the GPU and the
+  host can differ by as much as the errors below.
+- With a [`WaveformPulse`](@ref) the solvers stop at its knots, and the errors then fall about as fast as the tolerances.
+  They are absolute. They do not shrink with the loss or with the gradient. At the optimized pulse of a 25 ns gate with
+  157 kept states the defaults left an error of 0.3% in the gradient as a whole and 0.9% in the slope along one direction
+  of the pulse. `Vern7` with `reltol=1e-6` left 2e-5 of the gradient, and 3e-4 with `abstol=1e-6` as well. Close to an
+  optimum compare the gradients of two tolerances before you trust the looser one.
+- With a function around the same pulse the defaults left 7% in the gradient and 63% in that slope. `Vern7` left 0.6% in
+  the gradient with `reltol=1e-8` and `abstol=1e-8`, and 0.1% with `abstol=1e-9`.
 - The densities at all steps of the solve forward stay in memory, on the GPU with `on=CuArray`, and take `16 m n²` bytes
-  a step for `m` densities. The four densities of that gate took 7.5 GB with `abstol=1e-8` and 10.4 GB with 1e-9.
+  a step for `m` densities. With the waveform the four densities of that gate took 8 GB with `Vern7` at `reltol=1e-6`,
+  10 GB with `reltol=1e-8` and `abstol=1e-8`, and 13 GB with `abstol=1e-9`.
 - Each step of the solve forward in time is done again on the way back, so a drive must give the same number each time
   it is called with the same `p` and `t`, and `alg` must not use earlier steps. An error says so when this fails.
 

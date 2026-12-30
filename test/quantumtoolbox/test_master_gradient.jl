@@ -312,7 +312,7 @@ end
               (; kw...) -> mg_gradient(mg_loss, sys, d, ρ0, EG_T; kw...))
         @test_throws ["ArgumentError", "noise must be :first_order or :master"] f(; noise=:lindblad)
         @test_throws ["ArgumentError", "noise must be :first_order or :master"] f(; noise=3)
-        @test_throws ["ArgumentError", "noise=:master works with basis=:dressed only", "density of your own from qt_ket in that basis"] f(; noise=:master, basis=:bare)
+        @test_throws ["ArgumentError", "noise=:master works with basis=:dressed only", "density of your own from qt_ket there"] f(; noise=:master, basis=:bare)
         @test_throws ["ArgumentError", "9×9"] f(; noise=:master, jumps=zeros(8, 8))
         @test_throws ["ArgumentError", "negative rate"] f(; noise=:master, dephasing=fill(-1.0, 9))
         @test_throws ["ArgumentError", "on must be"] f(; noise=:master, on=:gpu)
