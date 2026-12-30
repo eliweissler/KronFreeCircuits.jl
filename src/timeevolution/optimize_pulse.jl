@@ -65,8 +65,8 @@ The circuit
   these must be good enough within all of the limits. The tree may not hold augmented children, a [`GivenSystem`](@ref),
   a custom solver that is missing after [`load_system`](@ref), or nodes that took their states or their phases from a
   `previous` solution. The basis must be the dressed one.
-- Each circuit and its derivatives are solved where the solver of each node runs, whatever `on` says. A large leaf of two
-  or more modes gains from `solver=Auto(on=CuArray)`.
+- `on` is for the evolution alone. Each circuit and its derivatives are solved where the solver of each node runs, so a
+  large leaf of two or more modes gains from `solver=Auto(on=CuArray)` also when the evolution stays on the host.
 - The rates in `jumps` and `dephasing` stay the numbers that were given. They do not follow the circuit, and they count
   the kept states.
 - The labels of a [`gate_loss`](@ref) are assigned again at each circuit. An integer label and `ψ0` count the kept states,
