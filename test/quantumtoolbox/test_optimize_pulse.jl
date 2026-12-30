@@ -107,7 +107,7 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     @test isempty(moving[2].parameters) && moving[1].drives == [1, 3]
     moving, parts = OP_X._moving(drives, [0.05, 0.04], (:sigma, :cosine, :frequencies, :sine), (sigma=(1.0, 2.0), frequencies=(-0.1, 0.3)), false)
     problem = OP_X.PulseProblem(eg_loss, OP_SYS, (qt_ket(OP_SYS, EG_LABELS),), 4.0, OP_SYS.root.node, first.(drives), parts, moving, true,
-                                logarithm, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()), :run)
+                                logarithm, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()), :run, (;))
     n = sum(m -> length(m.parameters), moving); u = [0.2sin(3i) for i in 1:n]
     r = OP_X._evaluate(problem, u, true)
     @test length(moving) == 2 && n == 4 + length(wave.coefficients)
@@ -146,7 +146,7 @@ end
     # everything between the solver and the simulation, with the penalty at work
     for (loss, start) in ((op_moves, (ρ0,)), (gate_loss(GL_X, MG_LABELS; correction=gl_x_phases), ())), logarithm in (true, false)
         moving, parts = OP_X._moving([EG_KEYS[1] => (OP_X_START, (x, θ) -> x + θ.g * x^2)], 0.05, (:cosine, :sine, :frequencies), (;), false)
-        problem = OP_X.PulseProblem(loss, sys, start, 6.0, sys.root.node, [EG_KEYS[1]], parts, moving, true, logarithm, (; OP_NOISE..., MG_TIGHT...), :run)
+        problem = OP_X.PulseProblem(loss, sys, start, 6.0, sys.root.node, [EG_KEYS[1]], parts, moving, true, logarithm, (; OP_NOISE..., MG_TIGHT...), :run, (;))
         u = [0.2, -0.1, 0.15]; s = OP_X._evaluate(problem, u, true)
         @test only(OP_X._penalty.(s.pulses, moving)).value > 1e-3
         @test s.value == OP_X._evaluate(problem, u, false).value
@@ -166,7 +166,7 @@ end
     start = TonePulse(4.0; frequencies=[15.703125], cosine=[0.06], envelope=:flat, shape=(; ramp=1.0))
     moving, parts = OP_X._moving([EG_KEYS[1] => start], 0.05, (name,), bounds, false)
     problem = OP_X.PulseProblem(eg_loss, OP_SYS, (qt_ket(OP_SYS, EG_LABELS),), 4.0, OP_SYS.root.node, [EG_KEYS[1]], parts, moving, true,
-                                false, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()), :run)
+                                false, (; EG_TIGHT..., alg=QuantumToolbox.Vern7()), :run, (;))
     @test only(OP_X._evaluate(problem, [0.0], true).gradient) ≈ eg_fd(h -> OP_X._evaluate(problem, [h], false).objective, 1e-4) rtol = 1e-4
 end
 
@@ -176,7 +176,7 @@ function op_still_gradient(drive, basis; reltol=1e-8, abstol=reltol / 10, alg=Qu
     sys = eg_still(); ψ0 = qt_ket(sys, (1, 1); basis); C = cis(0.7) * ψ0.data
     moving, parts = OP_X._moving([EG_COS[1] => drive], 8.0, (:cosine, :sine), (;), false)
     problem = OP_X.PulseProblem(ψ -> (real(dot(C, ψ)), copy(C)), sys, (ψ0,), 3.0, sys.root.node, [EG_COS[1]], parts, moving, true, false,
-                                (; basis, reltol, abstol, alg, kw...), :run)
+                                (; basis, reltol, abstol, alg, kw...), :run, (;))
     return OP_X._evaluate(problem, zeros(length(moving[1].parameters)), true).gradient
 end
 # The solvers stop at the knots of the waveform, so its fast tones cost nothing here
@@ -200,7 +200,7 @@ end
     @test [TE._knots(mapped); TE._edges(mapped)] == [TE._knots(w); TE._edges(w)] ≈ ps_knots(w)
     moving, parts = OP_X._moving(drives, 1.0, (:cosine,), (;), false); u = zeros(length(w.coefficients)); d = normalize(cos.(eachindex(u) .^ 2))
     at(u, gradient; kw...) = ps_quietly(() -> OP_X._evaluate(OP_X.PulseProblem(PS_LOSS, SP_SYS, (), EG_T, SP_SYS.root.node, first.(drives), parts,
-                                                                               moving, true, false, (; alg=PS_V7, kw...), :run), u, gradient))
+                                                                               moving, true, false, (; alg=PS_V7, kw...), :run, (;)), u, gradient))
     tight = (; reltol=1e-11, tstops=ps_knots(w)); exact = at(u, true; tight...).gradient
     @test dot(exact, d) ≈ eg_fd(h -> at(h .* d, false; tight...).objective, 2e-3) atol = 1e-9 * norm(exact)
     @test norm(at(u, true; reltol=1e-6).gradient - exact) < 2e-7 * norm(exact)
@@ -254,7 +254,7 @@ op_drifting(drift) = (n = Ref(0); ψ -> ((J, y) = eg_loss(ψ); (J * (1 + drift *
 @testset "a point keeps its first value, and a loss with two values for one pulse is refused" begin
     moving, parts = OP_X._moving([EG_KEYS[1] => OP_START], 0.4, (:cosine,), (;), false)
     run(drift) = OP_X.Run(OP_X.PulseProblem(op_drifting(drift), OP_SYS, (qt_ket(OP_SYS, [(1, 1), (2, 1)]),), 4.0, OP_SYS.root.node, [EG_KEYS[1]], parts, moving,
-                                            true, true, (; reltol=1e-7), :run))
+                                            true, true, (; reltol=1e-7), :run, (;)))
     r = run(5e-4); u = [0.1]; alone, both = OP_X._visit!(r, u, false), OP_X._visit!(r, u, true)
     @test !haskey(alone, :gradient) && isfinite(only(both.gradient))
     @test both.value === alone.value === r.best.value === only(r.history) && both.objective === alone.objective

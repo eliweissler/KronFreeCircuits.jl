@@ -183,9 +183,27 @@ function _check_rematerialize(sys::System)
         n = mn.node
         n isa GivenSystem && throw(ArgumentError("the child GivenSystem :$(n.mode) holds numbers, which would not follow the parameters. " *
             "To move the parameters build this part of the tree from terms"))
-        (mn.retained.followed || n.keep isa Follow && n.keep.reference === nothing) && throw(ArgumentError("the node on modes " *
-            "$(modes(n)) followed a previous solution, and each new circuit is solved alone. To move the parameters start from a system " *
-            "that `materialize` solved without `previous`, with a `keep` and a `phase` that do not follow"))
+        n.solver isa SavedSolver && throw(ArgumentError("the node on modes $(modes(n)) was solved with the custom solver $(n.solver.name), " *
+            "which is not available here. To move the parameters load the system with load_system(path; solvers=[$(n.solver.name)])"))
+        bare_rule = n.keep isa Follow && n.keep.reference === nothing
+        (mn.retained.followed || bare_rule) && throw(ArgumentError("the node on modes $(modes(n)) followed a previous solution, and each new " *
+            "circuit is solved alone. To move the parameters start from a system that `materialize` solved without `previous`" *
+            (bare_rule ? ". Its rule needs the states to follow then, as in keep=follow(eigenvectors(sys, node))" : "")))
+    end
+    return nothing
+end
+
+# A rule that can read a previous solution may have kept other states with it than every new circuit will keep, and `sys` does not tell. So a
+# tree with such a rule is solved once more at its own parameters.
+function _check_same_kept(sys::System)
+    _check_rematerialize(sys)
+    nodes = _all_nodes(sys.root)
+    all(mn -> mn.node.keep isa Union{Lowest,Indices,Connected,Within}, nodes) && return nothing
+    solved = _all_nodes(_rematerialize(sys, sys.θ).root)
+    for (given, new) in zip(reverse(nodes), reverse(solved))               # children first, since a child can be the reason for its parent
+        given.kept == new.kept || throw(ArgumentError("the node on modes $(modes(given.node)) keeps the states $(given.kept) here and " *
+            "$(new.kept) without a previous solution, and each new circuit is solved alone. To move the parameters start from a system that " *
+            "`materialize` solved without `previous`. To hold the states of this one give the node keep=follow(eigenvectors(sys, node))"))
     end
     return nothing
 end

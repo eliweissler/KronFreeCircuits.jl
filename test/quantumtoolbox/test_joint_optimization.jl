@@ -1,6 +1,6 @@
 # optimize_pulse with circuit parameters next to the pulse. A fluxonium at half flux whose flux pulse x(t) enters as E_L x φ, and two
 # transmons whose first junction gets the flux x(t), as −E_J1 cos(φ + x). The helpers come from the files before this one.
-using KronFreeCircuits: augment, bare_child, node_timings, UnionReport
+using KronFreeCircuits: augment, bare_child, node_timings, UnionReport, SelectionRule, Solver
 
 const JO_FLUX, JO_JUNCTION = (:phi_1, phiport()), [(:phi_1, cosphi()), (:phi_1, sinphi())]
 const JO_θ, JO_CIRCUIT = (E_J=5.7, E_C=1.4, E_L=0.8, varphi_ext=1.0π), (E_C=(0.8, 2.0), E_L=(0.4, 1.4))
@@ -14,11 +14,12 @@ const JO_DRIVES = [JO_FLUX => (JO_PULSE, jo_flux)]
 jo_run(drives=JO_DRIVES; sys=JO_SYS, max_amplitude=0.5, circuit=JO_CIRCUIT, kw...) = optimize_pulse(JO_X, sys, drives; max_amplitude, circuit, kw...)
 
 # What the solver sees of a run, as a function of its scaled changes u. Those of the circuit are the last ones
-function jo_problem(loss, sys, drives, circuit; start=(), free=(:cosine, :frequencies), logarithm=false, kw...)
-    moving, parts = OP_X._moving(drives, 0.5, free, (;), false)
-    return OP_X.PulseProblem(loss, sys, start, first(moving).start.T, sys.root.node, first.(drives), parts, moving, true, logarithm,
+function jo_problem(loss, sys, drives, circuit; start=(), free=(:cosine, :frequencies), bounds=(;), mapped=true, logarithm=false, kw...)
+    moving, parts = OP_X._moving(drives, 0.5, free, bounds, !mapped)
+    return OP_X.PulseProblem(loss, sys, start, first(moving).start.T, sys.root.node, first.(drives), parts, moving, mapped, logarithm,
                              (; MG_TIGHT..., kw...), :run, OP_X._circuit_parameters(circuit, sys, first.(drives), parts, :dressed))
 end
+jo_quiet(logs) = all(l -> occursin("highest quarter", l.message), logs)      # strong pulses reach the highest kept states, and nothing else is wrong
 jo_fd(problem, u, i) = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* (eachindex(u) .== i), false).objective, 2e-4)
 
 const JO_TRANSMONS = eg_solve(Node([Node([:phi_1 => ChargeBasis(8)]; keep=lowest(3), ports=JO_JUNCTION), eg_leaf(2)]; solver=Dense(), keep=lowest(9), ports=JO_JUNCTION))
@@ -30,7 +31,8 @@ const JO_JUNCTION_DRIVES = (pulse = TonePulse(4.0; frequencies=[15.7], cosine=[0
         (noise, rates) in (("no noise", (;)), ("first order", (1e-3, :first_order)), ("master", (1e-3, :master)))
     n = length(energies(sys))
     kw = isempty(rates) ? (;) : (; jumps=fn_jumps(n, rates[1]), dephasing=fn_dephasing(n, rates[1]), noise=rates[2])
-    problem = jo_problem(loss, sys, drives, circuit; kw...); u = [0.1, -0.2, 0.3, -0.4]; r = ps_quietly(() -> OP_X._evaluate(problem, u, true))
+    problem = jo_problem(loss, sys, drives, circuit; kw...); u = [0.1, -0.2, 0.3, -0.4]
+    logs, r = Test.collect_test_logs(() -> OP_X._evaluate(problem, u, true)); @test jo_quiet(logs)
     @test r.value ≈ ps_quietly(() -> OP_X._evaluate(problem, u, false)).value rtol = 1e-14
     @test 0.01 < r.value < 0.95
     for i in (1, 3, 4)
@@ -38,6 +40,14 @@ const JO_JUNCTION_DRIVES = (pulse = TonePulse(4.0; frequencies=[15.7], cosine=[0
         @test abs(fd) > 0.04
         @test r.gradient[i] ≈ fd atol = 1e-6
     end
+end
+
+# A loss without a correction sees every phase of the gate
+@testset "the gradient with the logarithm, the box of a solver and a loss that sees the phases" begin
+    problem = jo_problem(gate_loss([1 -im; -im 1] / sqrt(2), [1, 2]), JO_SYS, JO_DRIVES, JO_CIRCUIT; logarithm=true, mapped=false, bounds=(; frequencies=(-0.2, 0.2)))
+    u = [0.1, -0.02, 0.3, -0.4]; r = OP_X._evaluate(problem, u, true)
+    @test r.objective ≈ log10(r.value) && problem.latest[].sys.θ[keys(JO_CIRCUIT)] == (E_C=1.4 + 0.6 * 0.3, E_L=0.8 - 0.5 * 0.4)
+    @test all(i -> abs(r.gradient[i]) > 0.04 && isapprox(r.gradient[i], jo_fd(problem, u, i); atol=1e-6), 1:4)
 end
 
 # θ.E_L x and 0.8x are the same drive at the start, and only the first one moves with E_L
@@ -60,7 +70,7 @@ end
 end
 
 @testset "the result holds its circuit" begin
-    r = ps_quietly(() -> jo_run(; maxiters=5))                             # one of the pulses it tries reaches the highest kept states
+    logs, r = Test.collect_test_logs(() -> jo_run(; maxiters=5)); @test jo_quiet(logs)
     @test r.value < r.start_value && keys(r.circuit) == keys(JO_CIRCUIT) && r.circuit != JO_θ[keys(JO_CIRCUIT)]
     @test all(JO_CIRCUIT[k][1] < r.circuit[k] < JO_CIRCUIT[k][2] for k in keys(r.circuit))
     @test r.sys.θ == merge(JO_θ, r.circuit) && r.sys.spec === JO_SYS.spec && energies(r.sys) == energies(jo_solve(JO_SYS.root.node, r.sys.θ))
@@ -70,7 +80,7 @@ end
     @test still.sys === JO_SYS && still.circuit == JO_θ[keys(JO_CIRCUIT)]
     fixed = optimize_pulse(JO_X, JO_SYS, JO_DRIVES; max_amplitude=0.5, maxiters=2)
     @test fixed.sys === JO_SYS && fixed.circuit === nothing
-    tuned = jo_run(; free=(), maxiters=5)                                  # the circuit alone
+    tuned = @test_logs jo_run(; free=(), maxiters=5)                       # the circuit alone, and nothing to warn about
     @test tuned.pulses[1] === JO_PULSE && tuned.value < tuned.start_value && tuned.circuit != JO_θ[keys(JO_CIRCUIT)]
     edge = jo_run(; circuit=(E_C=(1.4, 2.4),), callback=at_once)           # moved in from its limit by 1% of the range
     @test edge.circuit.E_C ≈ 1.41
@@ -118,6 +128,62 @@ jo_second(ψ) = (y = zero(ψ); y[2] = -2ψ[2]; (1 - abs2(ψ[2]), y))
     @test r.sys.θ[keys(r.circuit)] == r.circuit && length(energies(r.sys)) == (name == "labels" ? 3 : 8)
 end
 
+# The first excitations of two transmons cross at E_J1 = 21.6, just above the start. The pulse drives the second transmon, so the loss of the
+# kept states 1 and 2 is small on the other side only. In the tree of three the first child holds the two.
+const JO_SECOND = TonePulse(6.0; frequencies=[13.056], cosine=[0.12], shape=(sigma=1.5,))
+jo_pair(keep=lowest(9); leaf=eg_leaf(1)) = eg_solve(Node([leaf, eg_leaf(2)]; solver=Dense(), keep, ports=EG_KEYS), merge(EG_θ, (; E_J1=21.3, g=0.02)))
+function jo_three(keep=lowest(6))
+    n(i) = (Symbol("phi_$i"), nport()); leaf(i) = Node([Symbol("phi_$i") => ChargeBasis(8)]; keep=lowest(3), ports=[n(i)])
+    root = Node([Node([leaf(1), leaf(2)]; solver=Dense(), keep, ports=[n(1), n(2)]), leaf(3)]; solver=Dense(), keep=lowest(10), ports=[n(1), n(2)])
+    return materialize(root, load_spec(fixture("three_transmons.json")), merge(three_transmons_params(g=0.02), (; E_J1=21.3)))
+end
+jo_cross(loss, sys, start...; key=(:phi_2, nport()), pulse=JO_SECOND, kw...) = Test.collect_test_logs(() -> optimize_pulse(loss, sys, [key => (pulse, (x, θ) -> x)],
+    start...; max_amplitude=0.3, free=(), circuit=(E_J1=(18.0, 28.0),), maxiters=10, kw...))
+jo_x(labels) = gate_loss(GL_X, labels; correction=gl_x_phases)
+jo_down(ψ) = (y = zero(ψ); y[1, 1] = -2ψ[1, 1]; (1 - abs2(ψ[1, 1]), y))    # from the kept state 2 to 1
+jo_downρ(ρ) = (y = zero(ρ); y[1, 1, 1] = -1; (1 - real(ρ[1, 1, 1]), y))
+const JO_OTHER = "at the final circuit there are other states than in the given system behind"
+@testset "states that are others at the final circuit give a warning ($name)" for (name, run, says) in (
+        ("an integer label", () -> jo_cross(jo_x([1, 2]), jo_pair()), "$JO_OTHER label 2, "),
+        ("rates", () -> jo_cross(jo_x([1, 2]), jo_pair(); jumps=fill(1e-6, 9, 9)), "$JO_OTHER label 2, "),
+        ("a crossing inside a child", () -> jo_cross(jo_x([(1, 1), (2, 1)]), jo_three()), "$JO_OTHER label (2, 1), "),
+        ("ψ0", () -> jo_cross(jo_down, jo_pair(), Qobj(ComplexF64.(1:9 .== 2); dims=9)), "$JO_OTHER state 2 of ψ0, "),
+        ("a density", () -> jo_cross(jo_downρ, jo_pair(), [ket2dm(Qobj(ComplexF64.(1:9 .== 2); dims=9))]; noise=:master), "$JO_OTHER state 2 of ψ0, "))
+    logs, r = run(); l = only(filter(l -> occursin(JO_OTHER, l.message), logs))
+    @test r.circuit.E_J1 > 22 && occursin(says, l.message) && occursin("keep=follow(eigenvectors(sys, node))", l.message)
+    @test occursin("The rates in jumps and dephasing count the kept states too", l.message) == (name == "rates")
+end
+# The ways out that the warning names. Product labels do not go over at a crossing of two transmons, and a node that follows keeps its order.
+@testset "states that stay give no warning ($name)" for (name, loss, sys) in (
+        ("product labels", jo_x([(1, 1), (2, 1)]), jo_pair()), ("on the other side of the crossing", jo_x([(1, 1), (1, 2)]), jo_pair()),
+        ("a root that follows", jo_x([1, 2]), jo_pair(follow(eigenvectors(jo_pair())))),
+        ("a child that follows", jo_x([(1, 1), (2, 1)]), (sys = jo_three(); jo_three(follow(eigenvectors(sys, sys.root.node.children[1]))))))
+    logs, r = jo_cross(loss, sys); @test r.sys !== sys && r.value < r.start_value && jo_quiet(logs)
+end
+# A drive of the first transmon that fits it on the other side. Its state is number 3 there and has kept its label
+@testset "a product label that crosses with its state gives no warning" begin
+    sys = jo_pair(); pulse = TonePulse(6.0; frequencies=[13.15], cosine=[0.12], shape=(sigma=1.5,))
+    logs, r = jo_cross(jo_x([(1, 1), (2, 1)]), sys; key=EG_KEYS[1], pulse); @test isempty(logs)
+    @test r.value < r.start_value / 2 && [dressed_index(s, (2, 1)) for s in (sys, r.sys)] == [2, 3]
+end
+@testset "states that cannot be compared give a warning" begin
+    leaf = Node([:phi_1 => ChargeBasis(8)]; compute=5, keep=within(24.5), ports=[EG_KEYS[1]])      # the third state leaves the window
+    logs, r = jo_cross(jo_x([1, 2]), jo_pair(lowest(5); leaf)); l = only(filter(l -> occursin("could not be compared", l.message), logs))
+    @test r.sys.root.dims == [2, 3] && l.kwargs[:exception] isa ArgumentError && !any(l -> occursin(JO_OTHER, l.message), logs)
+end
+
+# The given system follows `previous` and each new circuit would follow the reference alone, or whatever a rule of the user does without `previous`
+struct JOReads <: SelectionRule end
+KronFreeCircuits.select(::JOReads, ctx::KronFreeCircuits.SelectionContext) = ctx.previous === nothing ? [1, 2, 3, 4] : [1, 3, 2, 5]
+@testset "a system that keeps other states than its new circuits is refused ($(nameof(typeof(keep))))" for keep in (follow(eigenvectors(jo_pair(lowest(4)))), JOReads())
+    solve(; kw...) = materialize(Node([eg_leaf(1), eg_leaf(2)]; solver=Dense(), keep, phase=:positive_sector, ports=EG_KEYS), load_spec(fixture("two_transmons.json")),
+                                 merge(EG_θ, (; E_J1=21.3, g=0.02)); kw...)
+    other = solve(; previous=jo_pair(indices([1, 3, 2, 5]))); @test other.root.kept == [1, 3, 2, 5]
+    @test_throws ["ArgumentError", "modes [:phi_1, :phi_2]", "[1, 3, 2, 5]", "[1, 2, 3, 4]", "previous", "follow(eigenvectors(sys, node))"] jo_cross(jo_x([1, 2]), other)
+    (_, r), solved = node_timings(() -> jo_cross(jo_x([(1, 1), (2, 1)]), solve(); maxiters=1))      # allowed without `previous`
+    @test r.value < r.start_value && length(solved) == 3 * (1 + 1 + length(r.history) - 1)          # the tree of the test, the one at the start and the trials
+end
+
 @testset "a derivative of the circuit that is not a number" begin
     equal = eg_solve(eg_root(), merge(EG_θ, (E_J2=30.0, E_C2=1.2, n_g1=0.0, n_g2=0.0, g=0.0)))       # the first excitations of the two cross here
     drives = [EG_KEYS[1] => (OP_START, (x, θ) -> x)]; loss = gate_loss(GL_X, [1, 2]; correction=gl_x_phases)
@@ -128,6 +194,8 @@ end
     @test_throws ["ArgumentError", "derivative along E_L is", "map"] jo_run([JO_FLUX => (JO_PULSE, (x, θ) -> θ.E_L * x + 0sqrt(θ.E_L - 0.8))])
 end
 
+struct JOSolver <: Solver end
+KronFreeCircuits.solve(::JOSolver, H, m; kwargs...) = KronFreeCircuits.solve(Dense(), H, m; kwargs...)
 @testset "requests with circuit that would go wrong" begin
     form = ["ArgumentError", "port => (f, (x, θ) -> "]
     @test_throws form jo_run([JO_FLUX => JO_PULSE])
@@ -146,15 +214,19 @@ end
     @test_throws ["ArgumentError", "no term of the circuit depends on extra"] jo_run(; sys=jo_solve(jo_leaf(), merge(JO_θ, (extra=1.0,))), circuit=(extra=(0.0, 2.0),))
     # Trees that cannot be solved again at another circuit
     sys = eg_solve(eg_root()); root = sys.root.node; leaf = root.children[1]
-    run(sys) = optimize_pulse(gate_loss(GL_X, MG_LABELS), sys, [EG_KEYS[1] => (OP_START, (x, θ) -> x)]; max_amplitude=0.4, circuit=(g=(0.1, 0.4),))
+    run(sys) = optimize_pulse(gate_loss(GL_X, MG_LABELS), sys, [EG_KEYS[1] => (OP_START, (x, θ) -> x)]; max_amplitude=0.4, circuit=(g=(0.1, 0.4),), maxiters=1)
     bare = bare_child(root, sys.terms, sys.θ, leaf)
     child = augment(root, sys.terms, sys.θ, leaf, bare, Matrix{ComplexF64}(bare.vectors), UnionReport(["bare"], [3], [0]))
     @test_throws ["ArgumentError", "augmented"] run(materialize(root, load_spec(fixture("two_transmons.json")), EG_θ; augmented=[child]))
     given = Node([eg_leaf(1), eg_leaf(2), GivenSystem(:r; energies=[0.0, 5.0], operators=Dict(:x => [0 1; 1 0]))]; solver=Dense(), keep=lowest(9), ports=EG_KEYS)
     coupling = Term[Term(Coefficient(0.1), [Factor(:phi_1, nport()), Factor(:r, Port(:x, 0))])]
     @test_throws ["ArgumentError", "GivenSystem :r"] run(materialize(given, load_spec(fixture("two_transmons.json")), EG_θ; extra_terms=coupling))
-    for kw in ((; phase=:follow), (; keep=follow(), phase=:positive_sector))
+    for (kw, way) in (((; phase=:follow), "solved without `previous`"), ((; keep=follow(), phase=:positive_sector), "keep=follow(eigenvectors(sys, node))"))
         node = Node(root.children; solver=Dense(), keep=lowest(9), ports=EG_KEYS, kw...); spec = load_spec(fixture("two_transmons.json"))
-        @test_throws ["ArgumentError", "previous"] run(materialize(node, spec, EG_θ; previous=sys))
+        @test_throws ["ArgumentError", "followed a previous solution", way] run(materialize(node, spec, EG_θ; previous=sys))
     end
+    # A loaded system whose solver is not there
+    path = joinpath(mktempdir(), "sys.jld2"); save_system(path, eg_solve(Node(root.children; solver=JOSolver(), compute=9, keep=lowest(9), ports=EG_KEYS)))
+    @test_throws ["ArgumentError", "solver JOSolver", "load_system(path; solvers=[JOSolver])"] run(load_system(path))
+    r = ps_quietly(() -> run(load_system(path; solvers=[JOSolver]))); @test r.value < r.start_value && r.circuit.g != EG_θ.g
 end

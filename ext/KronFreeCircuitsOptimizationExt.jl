@@ -10,7 +10,7 @@ module KronFreeCircuitsOptimizationExt
 using ForwardDiff: ForwardDiff
 using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
-using KronFreeCircuits: System, Node, Derivatives, derivatives, _rematerialize, _check_rematerialize
+using KronFreeCircuits: System, Node, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap
 using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered,
                                       _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
 import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _edges, _knots
@@ -58,7 +58,7 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, circuit=nothing,
     T = first(moving).start.T
     problem = PulseProblem(loss, sys, ψ0, T, node, first.(drives), parts, moving, mapped, logarithm,
                            (; kwargs..., reltol, abstol, alg), gensym(:run), of_circuit)
-    run = Run(problem)
+    run = Run(problem); given = problem.latest[]
     u = zeros(length(parameters))
     first_point = _visit!(run, u, gradient)                                # an error here is thrown
 
@@ -92,6 +92,7 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, circuit=nothing,
     for (m, pulse) in zip(moving, best.pulses)
         _warn_peak(pulse, m.amplitude)
     end
+    _warn_other_states(problem, given, best.at)
     sys = best.at.sys
     return (; best.pulses, drives=_drives_at(problem, best.pulses, sys.θ), circuit=circuit === nothing ? nothing : sys.θ[keys(circuit)],
             sys, best.value, start_value=first_point.value, check, run.history,
@@ -225,7 +226,7 @@ function _circuit_parameters(circuit, sys, ports, parts, basis)
         "parameter, such as (E_L=(0.4, 1.4),) with the comma, got $(repr(circuit))"))
     basis === :bare && throw(ArgumentError("circuit needs the derivatives along the circuit, which basis=:bare does not have. Leave out " *
                                            "basis, and compare the result with basis=:bare in evolution_gradient"))
-    _check_rematerialize(sys)
+    _check_same_kept(sys)
     plain = findfirst(((f, g),) -> g === nothing, parts)
     plain === nothing || throw(ArgumentError("the drive of $(ports[plain]) does not say how it depends on the circuit, which a free " *
         "circuit needs. Give port => (f, (x, θ) -> θ.E_L * x) for a drive with a factor E_L, and port => (f, (x, θ) -> x) for one " *
@@ -268,7 +269,7 @@ struct PulseProblem{L,S<:Tuple,K<:NamedTuple}
     circuit::NamedTuple                    # the free parameters of the circuit, a Parameter for each name
     latest::Base.RefValue{Circuit}         # the only circuit that is kept here, since a System can be large
 end
-PulseProblem(loss, sys, ψ0, T, node, ports, parts, moving, mapped, logarithm, kwargs, run, circuit=(;)) =
+PulseProblem(loss, sys, ψ0, T, node, ports, parts, moving, mapped, logarithm, kwargs, run, circuit) =
     PulseProblem(loss, sys, ψ0, T, node, ports, parts, moving, mapped, logarithm, kwargs, run, circuit,
                  Ref(Circuit(sys, _numbered(loss, sys, node), nothing)))
 
@@ -379,6 +380,37 @@ function _warn_peak(pulse, A)
     peak > 1.01A && @warn "optimize_pulse: the pulse reaches $peak, above max_amplitude = $A. The loss may need a larger " *
         "amplitude. Run again with a longer pulse, or with a lower max_amplitude to stay below this one"
     return nothing
+end
+
+# Labels, ψ0 and rates count the kept states of the node or of its children, and where two levels cross a number goes over to another state.
+# The loss may then be good for another gate than the one that was asked for. So each state that is named must have its largest overlap with
+# the state of the same name in the final circuit. Only these are looked at, since high states mix and change their order without harm.
+function _warn_other_states(problem, given::Circuit, final::Circuit)
+    final.sys === given.sys && return nothing
+    rates = any(k -> get(problem.kwargs, k, nothing) !== nothing, (:jumps, :dephasing)) ?
+        " The rates in jumps and dephasing count the kept states too." : ""
+    overlaps = try
+        abs.(_child_overlap(materialized(given.sys, problem.node), materialized(final.sys, problem.node)))
+    catch e
+        e isa ArgumentError || rethrow()
+        @warn "optimize_pulse: the states of the final circuit could not be compared with those of the given system. Look whether the " *
+              "labels or ψ0 still name the same states.$rates A child that keeps the same number of states at every circuit, as with " *
+              "keep=lowest(n), can be compared" exception = e
+        return nothing
+    end
+    other = [name for (name, i, j) in _named_states(problem, given.loss, final.loss) if argmax(view(overlaps, i, :)) != j]
+    isempty(other) || @warn "optimize_pulse: at the final circuit there are other states than in the given system behind " *
+        "$(join(other, ", ", " and ")), as after a crossing of levels. The loss may be that of another gate.$rates Set limits in circuit " *
+        "that leave the crossing out, use product labels, or give the node where the levels cross keep=follow(eigenvectors(sys, node))"
+    return nothing
+end
+# The states that a loss names, each with its number in the given system and in the final circuit
+_named_states(problem, given::GateLoss, final) =
+    [("label $l", i, j) for (l, i, j) in zip(problem.loss.labels, given.labels, final.labels)]
+function _named_states(problem, given, final)
+    ψ0 = only(problem.ψ0)
+    weights = ψ0 isa QuantumObject ? abs2.(Array(ψ0.data)) : [abs(ρ.data[i, i]) for i in axes(first(ψ0).data, 1), ρ in ψ0]
+    return [("state $i of ψ0", i, i) for i in findall(>(1e-3), vec(maximum(weights; dims=2)))]
 end
 
 # ---- a run

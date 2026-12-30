@@ -61,12 +61,21 @@ The circuit
   `port => (pulse, (x, θ) -> x)` for one that does not depend on it. The same goes for a fixed drive `port => (f, map)`.
   ForwardDiff takes the derivatives along `θ` too. `node` must form the port of every drive (its `ports` keyword).
 - Each circuit that is tried is solved from scratch, with the solvers, grids and truncation of the tree in `sys`, so
-  these must be good enough within all of the limits. The tree may not hold augmented children, a [`GivenSystem`](@ref)
-  or nodes that followed a previous solution. The basis must be the dressed one.
-- The rates in `jumps` and `dephasing` stay the numbers that were given. They do not follow the circuit.
-- The labels of a [`gate_loss`](@ref) are assigned again at each circuit. A label that changes its state, as where two
-  levels cross, makes the loss jump. An integer label, `ψ0` and the rates count the kept states, so they go over to other
-  states at such a crossing without a warning.
+  these must be good enough within all of the limits. The tree may not hold augmented children, a [`GivenSystem`](@ref),
+  a custom solver that is missing after [`load_system`](@ref), or nodes that took their states or their phases from a
+  `previous` solution. The basis must be the dressed one.
+- The rates in `jumps` and `dephasing` stay the numbers that were given. They do not follow the circuit, and they count
+  the kept states.
+- The labels of a [`gate_loss`](@ref) are assigned again at each circuit. An integer label and `ψ0` count the kept states,
+  so where two levels cross they go over to another state. A product label counts the kept states of the children. It
+  goes over too when two levels cross inside a child. The loss jumps there, and it can get small for another gate than
+  the one you meant.
+- There is a warning when a label or a state in `ψ0` is another state in the final circuit than in `sys`. The ways out
+  are limits that leave the crossing out, product labels, or `keep=follow(eigenvectors(sys, node))` for the node where the
+  levels cross.
+- This warning compares the final circuit with `sys` and looks only at the states of the labels or of `ψ0`. It does not
+  see a crossing that the run came back from, a state that only a loss of your own names, or rates that went over to
+  another state while a product label stayed with its own.
 - A small change of a level can need a new pulse, since a shift `δ` of a transition turns its phase by `2π δ T` during the
   gate. The circuit therefore moves slowly for long gates.
 
