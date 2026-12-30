@@ -111,6 +111,20 @@ end
 _hostnorms(A::AbstractMatrix) = vec(Array(_colnorms(A)))
 _colredot(A::AbstractMatrix, B::AbstractMatrix) = vec(Array(real.(sum(conj.(A) .* B; dims=1))))
 
+# The same for the stopping test of every iteration, on a host block without a copy of it. The sums differ from those above in the last
+# bits, so they are for comparisons alone and never enter a result. A view or a device array takes the lines above.
+const _HostBlock = Union{Matrix{Float64},Matrix{ComplexF64}}
+_stopnorms(A) = _hostnorms(A)
+_stopnorms(A::_HostBlock) = sqrt.(_stopredot(A, A))
+_stopredot(A, B) = _colredot(A, B)
+_stopredot(A::T, B::T) where {T<:_HostBlock} = map(eachcol(A), eachcol(B)) do a, b
+    s = 0.0
+    @inbounds @simd for i in eachindex(a, b)
+        s += real(conj(a[i]) * b[i])
+    end
+    s
+end
+
 # The round-off cap of the complement solve, in units of `eps ‖R_j‖`: the floors measured on the weak-coupling cases were
 # 2 to 180 eps ‖R_j‖ (5e-16 to 4e-14), so 1000 eps leaves a factor of 5 over the largest.
 const _FLOOR_CAP = 1000
@@ -158,7 +172,7 @@ end
 function LinearAlgebra.mul!(y::AbstractVector, A::_GroupOp, x::AbstractVector)
     X, Y = reshape(x, A.N, A.w), reshape(y, A.N, A.w)
     _apply_group!(Y, A, X)
-    A.κ = _colredot(X, Y)
+    A.κ = _stopredot(X, Y)
     return y
 end
 
@@ -342,12 +356,12 @@ function _complement_group(H, D, basis, Bn, shifts, E, met, atfloor, capn, tol, 
         Tw .-= Xq .* S
         _project!(Tw, basis, Cw)
         Tw .-= Bn
-        return _hostnorms(Tw)
+        return _stopnorms(Tw)
     end
     iters = Ref(0)
     function stop(ws)
         iters[] += 1
-        rn = _hostnorms(reshape(ws.r, N, w))
+        rn = _stopnorms(reshape(ws.r, N, w))
         for j in 1:w
             (met[j] || atfloor[j] || isempty(A.κ) || A.κ[j] > 0) && continue
             rn[j] <= capn[j] && (atfloor[j] = true; continue)     # round-off, not a missing state: checked after

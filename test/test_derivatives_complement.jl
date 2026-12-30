@@ -1,5 +1,5 @@
 using Test, LinearAlgebra, Random, KronFreeCircuits
-using KronFreeCircuits: _complement_solve, _full_diagonal, with_block_capacity, operator
+using KronFreeCircuits: _complement_solve, _full_diagonal, with_block_capacity, operator, _hostnorms, _colredot, _stopnorms, _stopredot
 
 @testset "the projected solve against the sum over the remaining states, real and complex" for periodic in (false, true)
     c = dc_two_transmons(; periodic, leafkeep=8); sys = dc_solve(c)                  # root dimension 64, real or complex
@@ -55,6 +55,20 @@ end
     sys = dc_solve(dc_two_transmons(; leafkeep=8)); H = with_block_capacity(operator(sys), 4)
     F = eigen(Hermitian(Matrix(operator(sys)))); B = randn(MersenneTwister(6), 64, 2); B[1, 2] = NaN
     @test_throws "did not converge at column 2" _complement_solve(H, _full_diagonal(H), F.vectors[:, 1:6], B, F.values[1:2]; tol=1e-10, maxiter=5000)
+end
+
+@testset "the numbers of the stopping test, without a copy of the block ($T)" for T in (Float64, ComplexF64)
+    A, B = (randn(MersenneTwister(seed), T, 2000, 20) for seed in (7, 8))
+    @test _stopnorms(A) ≈ _hostnorms(A) rtol = 1e-12
+    @test _stopredot(A, B) ≈ _colredot(A, B) rtol = 1e-12
+    # equal to the last bit where no sum rounds, with the same underflow and overflow
+    odd = stack([[fill(T(x), 7) for x in (0.0, -0.0, 1e-170, 1e170, Inf, NaN)]; [T[Inf, NaN, 1, 1, 1, 1, 1]]])
+    @test isequal(_stopnorms(odd)[1:5], [0, 0, 0, Inf, Inf]) && all(isnan, _stopnorms(odd)[6:7])
+    for X in (odd, zeros(T, 5, 0), zeros(T, 0, 3), view(A, 1:1999, :))     # a view takes the other form, and so does a device array
+        @test isequal(_stopnorms(X), _hostnorms(X)) && isequal(_stopredot(X, X), _colredot(X, X))
+    end
+    bytes(f) = minimum(_ -> @allocated(f()), 1:3)                          # other tasks count too
+    @test max(bytes(() -> _stopnorms(A)), bytes(() -> _stopredot(A, B))) < 2000 < sizeof(A) / 100
 end
 
 @testset "the complement solve in groups of columns" begin
