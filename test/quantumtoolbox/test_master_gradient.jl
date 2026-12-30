@@ -322,6 +322,5 @@ end
     @test_throws "T must be" mg_gradient(mg_loss, sys, d, ρ0, 0.0)
     @test_throws "size (9, 9, 3)" mg_gradient(ρ -> (1.0, ρ[:, :, 1]), sys, d, ρ0, EG_T)
     @test_throws "return real numbers" mg_gradient(gate, sys, [EG_KEYS[1] => (p, t) -> 0.1im], EG_T)
-    @test_throws "wrt" MG_TE._loss_gradient(:run, gate, sys, d, EG_T, sys.root.node; noise=:master, wrt=:g)
     @test_logs (:warn,) match_mode = :any (@test_throws "solve forward in time stopped" mg_gradient(gate, sys, [EG_KEYS[1] => (p, t) -> t < 1 ? 0.1 : NaN], EG_T))
 end

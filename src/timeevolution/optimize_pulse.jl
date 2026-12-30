@@ -1,15 +1,15 @@
 const _OPTIMIZE_HINT = "load QuantumToolbox and OptimizationOptimJL to use optimize_pulse (`using QuantumToolbox, OptimizationOptimJL`)"
 
 """
-    optimize_pulse(gate_loss(target, labels), sys, drives, node=root; max_amplitude,
+    optimize_pulse(gate_loss(target, labels), sys, drives, node=root; max_amplitude, circuit=nothing,
                    free=(:cosine, :sine, :frequencies), bounds=(;), logarithm=true, solver=nothing, maxiters=200,
                    maxtime=nothing, callback=nothing, reltol=1e-8, abstol=reltol/10, alg=Vern7(), kwargs...)
     optimize_pulse(loss, sys, drives, ψ0, node=root; max_amplitude, kwargs...)
-        -> (; pulses, drives, value, start_value, check, history, retcode, solution)
+        -> (; pulses, drives, circuit, sys, value, start_value, check, history, retcode, solution)
 
-Change the pulses in `drives` so that the loss gets small, with the gradient of [`evolution_gradient`](@ref) and a
-solver of Optimization.jl. The defaults are a quick start. They find a minimum near the start and not the best pulse
-there is, so a good gate may take several starts.
+Change the pulses in `drives`, and the circuit too if asked for, so that the loss gets small, with the gradient of
+[`evolution_gradient`](@ref) and a solver of Optimization.jl. The defaults are a quick start. They find a minimum near
+the start and not the best pulse there is, so a good gate may take several starts.
 
 The first form is for a gate and takes a [`gate_loss`](@ref). The second form takes a loss of your own and its start
 states `ψ0`, both as in [`evolution_gradient`](@ref). With `noise=:master` a vector of densities takes the place of `ψ0`.
@@ -29,10 +29,10 @@ fine = optimize_pulse(loss, sys, [(:phi_1, nport()) => full]; max_amplitude=0.8,
 `drives` is a vector with one entry per port.
 - `port => pulse` is a [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) that moves.
 - `port => (pulse, (x, θ) -> value)` drives the port with a function of the value `x` of the pulse and of the circuit
-  parameters `θ`, which are `sys.θ`. A flux pulse on an inductor is `(pulse, (x, θ) -> θ.E_L * x)`. ForwardDiff takes
-  the derivative along `x`. The gradient resolves tones up to four times the highest one of the pulse. A map with
-  sharper structure, such as a kink, a clip or a sine that the pulse drives through more than two periods, needs
-  `shortest_feature`.
+  parameters `θ`, which are `sys.θ` or those of the circuit that is tried. A flux pulse on an inductor is
+  `(pulse, (x, θ) -> θ.E_L * x)`. ForwardDiff takes the derivative along `x`. The gradient resolves tones up to four
+  times the highest one of the pulse. A map with sharper structure, such as a kink, a clip or a sine that the pulse drives
+  through more than two periods, needs `shortest_feature`.
 - `port => f` with a function `f(p, t)` stays fixed, and so does `port => (f, (x, θ) -> value)`.
 - The same pulse object under several ports is one pulse. Two pulses with equal numbers are two.
 
@@ -52,6 +52,23 @@ What moves
   since it could not leave the limit otherwise. A free `ramp` or `sigma` needs a lower limit above zero.
 - With several different pulses, `max_amplitude`, `free` and `bounds` may each be a vector with one entry per pulse, in
   the order in which the pulses appear in `drives`.
+
+The circuit
+- `circuit` frees parameters of the circuit within limits, as in `circuit=(E_C=(0.8, 2.0), E_L=(0.4, 1.4))`. They start
+  from `sys.θ`, and one closer to a limit than 1% of the range is moved in to there. `free=()` keeps the pulses and tunes
+  the circuit to them.
+- Every drive must then say how it depends on the circuit, as `port => (pulse, (x, θ) -> θ.E_L * x)` does. Write
+  `port => (pulse, (x, θ) -> x)` for one that does not depend on it. The same goes for a fixed drive `port => (f, map)`.
+  ForwardDiff takes the derivatives along `θ` too. `node` must form the port of every drive (its `ports` keyword).
+- Each circuit that is tried is solved from scratch, with the solvers, grids and truncation of the tree in `sys`, so
+  these must be good enough within all of the limits. The tree may not hold augmented children, a [`GivenSystem`](@ref)
+  or nodes that followed a previous solution. The basis must be the dressed one.
+- The rates in `jumps` and `dephasing` stay the numbers that were given. They do not follow the circuit.
+- The labels of a [`gate_loss`](@ref) are assigned again at each circuit. A label that changes its state, as where two
+  levels cross, makes the loss jump. An integer label, `ψ0` and the rates count the kept states, so they go over to other
+  states at such a crossing without a warning.
+- A small change of a level can need a new pulse, since a shift `δ` of a transition turns its phase by `2π δ T` during the
+  gate. The circuit therefore moves slowly for long gates.
 
 The solver
 - `logarithm=true` minimizes the logarithm of the loss, which must not be negative then. A loss below 1e-12 counts as
@@ -74,11 +91,13 @@ The result is a named tuple.
 - `pulses` has the distinct pulses in the order of `drives`.
 - `drives` has these pulses and their maps as plain `port => f` pairs, for [`drive_hamiltonian`](@ref),
   [`drive_liouvillian`](@ref) or `evolution_gradient`.
-- `value` is the loss of these pulses, without the penalty. `start_value` is the loss at the start, after any move away
-  from a limit. There is a warning when the run finds nothing better than the start.
+- `circuit` has the final values of the free circuit parameters, and `nothing` without them. `sys` is the final
+  [`System`](@ref), which is the one that was given if the circuit did not move.
+- `value` is the loss of these pulses and this circuit, without the penalty. `start_value` is the loss at the
+  start, after any move away from a limit. There is a warning when the run finds nothing better than the start.
 - `check` is `value` again at a hundred times tighter tolerances. There is a warning when the two differ by more than 10%
   and by more than 1e-8. Run again from the result with a smaller `reltol` then.
-- `history` has the loss of every pulse that the run tried, the first one at the start.
+- `history` has the loss of every point that the run tried, a pulse with its circuit. The first one is the start.
 - `retcode` and `solution` are those of the solver. A stop by the callback or by `maxtime` gives `Failure`, and so does a
   line search that finds nothing better. The pulses are good all the same.
 
@@ -109,8 +128,8 @@ function optimize_pulse end
 function _loss_value end
 
 # `evolution_gradient` with one more argument in front, `nothing` or the name of a run of `optimize_pulse`. In a run `ports` is
-# `nothing`, which saves 7 to 25 % of the time, and each warning comes a few times for all of its pulses together. The methods are in
-# the same extension.
+# `nothing` unless `wrt` needs it, which saves 7 to 25 % of the time, and each warning comes a few times for all of its pulses together.
+# `wrt` may also be the `Derivatives` of `sys`. The methods are in the same extension.
 function _loss_gradient end
 
 # The keywords of both, read off the method in the same extension, so that there is one list of them
@@ -123,5 +142,6 @@ function _check_keywords(name, given, known)
     end
 end
 
-# A gate loss with the numbers of the kept states as its labels, so that a run looks these up once, in the same extension.
-function _numbered end
+# A gate loss with the numbers of the kept states as its labels, so that a run looks these up once for each circuit. That method is in
+# the same extension. Any other loss stays as it is.
+_numbered(loss, sys, node) = loss

@@ -167,6 +167,29 @@ function materialize(root::Node, spec::Spec, θ::NamedTuple; previous::Union{Not
     return System(sys.root, spec, sys.terms, sys.θ, sys.constant, sys.augmented)
 end
 
+# The tree, the terms and the constant of `sys` solved again at the parameters `θ`, from scratch and not from the solution in `sys`.
+# `optimize_pulse` moves the circuit with this.
+function _rematerialize(sys::System, θ::NamedTuple)::System
+    _check_rematerialize(sys)
+    new = materialize(sys.root.node, sys.terms, θ; constant=sys.constant)
+    return System(new.root, sys.spec, new.terms, new.θ, new.constant)
+end
+
+# Refuses what would not follow the parameters and what `sys` does not keep
+function _check_rematerialize(sys::System)
+    isempty(sys.augmented) || throw(ArgumentError("the system has augmented children, which hold only at the parameters they were " *
+        "built at. To move the parameters start from a tree that is solved without `augmented`"))
+    for mn in _all_nodes(sys.root)
+        n = mn.node
+        n isa GivenSystem && throw(ArgumentError("the child GivenSystem :$(n.mode) holds numbers, which would not follow the parameters. " *
+            "To move the parameters build this part of the tree from terms"))
+        (mn.retained.followed || n.keep isa Follow && n.keep.reference === nothing) && throw(ArgumentError("the node on modes " *
+            "$(modes(n)) followed a previous solution, and each new circuit is solved alone. To move the parameters start from a system " *
+            "that `materialize` solved without `previous`, with a `keep` and a `phase` that do not follow"))
+    end
+    return nothing
+end
+
 # Everything `_materialize` needs for the tree under `root` solved on `terms`, after the checks (real parameters, bases
 # against `modetypes`, periodic harmonics of the terms and of `keys`, duplicate modes): the routed terms, each node's
 # arithmetic (`classify` on `constant`, or complex for every node when `complex`), and the ports and joint ports each node

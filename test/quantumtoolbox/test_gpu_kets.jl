@@ -1,5 +1,5 @@
 # Kets in the dressed basis on the GPU against the same calls on the host, and the densities of noise=:master. The circuits, drives and
-# losses are those of test_evolution_gradient.jl and test_master_gradient.jl.
+# losses are those of test_evolution_gradient.jl, test_master_gradient.jl and test_joint_optimization.jl.
 
 # Every field of a gradient on the host and on the device. The steps of the solver differ by rounding, so single points of
 # `drives` differ more than their sum. `points` is the tolerance of what goes with single steps.
@@ -99,6 +99,12 @@ if CUDA.functional()
         a, b = (optimize_pulse(loss, sys, pulse; max_amplitude=0.4, maxiters=1, free=(:cosine,), reltol=1e-6, noisy..., on) for on in (Array, CuArray))
         @test b.history ≈ a.history rtol = 1e-6
         @test b.check ≈ a.check rtol = 1e-6
+        # with the circuit, which is solved on the host. The derivatives along it need the ports from the card
+        for noise in ((;), (; noise=:master, jumps=fill(1e-5, 8, 8)))
+            a, b = (OP_X._evaluate(jo_problem(JO_X, JO_SYS, JO_DRIVES, JO_CIRCUIT; noise..., on), [0.1, -0.2, 0.3, -0.4], true) for on in (Array, CuArray))
+            @test b.value ≈ a.value rtol = 1e-9
+            @test b.gradient ≈ a.gradient rtol = 1e-8
+        end
     end
 
     # The two solves, the steps done again and the sums over densities

@@ -65,7 +65,7 @@ end
 # What both need for the solve forward in time, after the checks of the node and of the form of the drives
 function _bare_problem(sys, drives, ψ0, T, node; on, shortest_feature=nothing, params=QuantumToolbox.NullParameters(), reltol=1e-6,
                        abstol=reltol / 10, tstops=Float64[], wrt=(), jumps=nothing, dephasing=nothing)
-    (wrt isa Symbol || !isempty(wrt)) && _dressed_only("wrt", "The bare basis has no derivatives along circuit parameters")
+    (wrt isa Union{Symbol,Derivatives} || !isempty(wrt)) && _dressed_only("wrt", "The bare basis has no derivatives along circuit parameters")
     for (name, rates) in (("jumps", jumps), ("dephasing", dephasing))
         rates === nothing || _dressed_only(name, "Noise to first order is not built for the bare basis, and drive_liouvillian takes rates there")
     end

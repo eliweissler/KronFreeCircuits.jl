@@ -9,8 +9,8 @@ using LinearAlgebra
 using QuantumToolbox
 using KernelAbstractions: KernelAbstractions, @kernel, @index, @Const, get_backend
 using KronFreeCircuits
-using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, TimeEvolution, diagonal, operator, materialized,
-                        _on_storage, adapt
+using KronFreeCircuits: System, Node, Port, KronFreeOperator, MaterializedNode, Derivatives, TimeEvolution, diagonal, operator,
+                        materialized, _on_storage, adapt
 using KronFreeCircuits.TimeEvolution: Frame
 import KronFreeCircuits.TimeEvolution: qt_hamiltonian, qt_operator, qt_ket, to_dressed, drive_hamiltonian, drive_liouvillian,
                                        to_lab, logical_channel, evolve_states, evolution_gradient, skipped_pulse_check,

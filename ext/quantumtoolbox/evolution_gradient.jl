@@ -40,8 +40,6 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     options = (; on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
     basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; wrt, options...)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
-    run === nothing || isempty(dcircuit) || throw(ArgumentError(
-        "the derivatives along wrt need those along the ports. Leave out wrt or call evolution_gradient"))
     gradient = noise === :master ? _master_gradient : _ket_gradient
     return gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, options...)
 end
@@ -56,7 +54,7 @@ end
 
 # Kets without noise, or with noise to first order
 function _ket_gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
-    with_ports = run === nothing
+    with_ports = run === nothing || !isempty(dcircuit)
     (; E, fs, ports, noise, problem, frame) =
         _forward_problem(sys, drives, ψ0, T, node; on, shortest_feature, params, reltol, abstol, tstops, jumps, dephasing)
     n = length(E)
@@ -432,8 +430,10 @@ end
 # For each parameter of `wrt`, the derivatives of the energies and of the drives' ports
 function _circuit_derivatives(sys, wrt, portkeys, node)
     names = wrt isa Symbol ? (wrt,) : Tuple(wrt)
-    isempty(names) && return (;)
-    d = derivatives(sys; wrt=names)
+    return isempty(names) ? (;) : _circuit_derivatives(sys, derivatives(sys; wrt=names), portkeys, node)
+end
+function _circuit_derivatives(sys, d::Derivatives, portkeys, node)
+    d.sys === sys || throw(ArgumentError("wrt holds the derivatives of another system. Give those of sys, from derivatives(sys; wrt=names)"))
     along(x) = (; energies=energies(d, x, node), ports=[port(d, x, _keyvec(k), node) for k in portkeys])
     return NamedTuple(x => along(x) for x in d.wrt)
 end

@@ -125,7 +125,15 @@ end
         @test keys(a) == keys(b) && length(a.ports) == length(d) && b.ports === nothing
         @test all(k -> getfield(a, k) == getfield(b, k), filter(!=(:ports), keys(a)))
     end
-    @test_throws "wrt" without(eg_loss, transmons, eg_drives(), qt_ket(transmons, EG_LABELS); wrt=:g)
+    # the derivatives along the circuit need them, and take the derivatives of the energies and ports that are there already
+    a = (eg_loss, transmons, eg_drives(), qt_ket(transmons, EG_LABELS)); D = derivatives(transmons; wrt=(:g, :E_J1))
+    for noise in (:first_order, :master), rates in ((;), (; jumps=fill(1e-4, 9, 9)))
+        b = noise === :master ? (gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), transmons, eg_drives()) : a
+        r, s = evolution_gradient(b..., EG_T; wrt=(:g, :E_J1), noise, rates...), without(b...; wrt=D, noise, rates...)
+        @test r.parameters == s.parameters && r.ports == s.ports && r.drives == s.drives
+    end
+    @test_throws ["ArgumentError", "another system"] without(gate_loss([0 1; 1 0], [1, 2]), eg_solve(eg_root()), eg_drives(); wrt=D)
+    @test_throws ["ArgumentError", "wrt works with basis=:dressed"] evolution_gradient(a[1:3]..., qt_ket(transmons, EG_LABELS; basis=:bare), EG_T; wrt=D, basis=:bare)
     for basis in (:dressed, :bare)
         @test_throws "with_ports" evolution_gradient(eg_loss, transmons, eg_drives(), qt_ket(transmons, EG_LABELS; basis), EG_T; basis, with_ports=false)
         @test_throws "with_ports" evolution_gradient(gate_loss([0 1; 1 0], [1, 2]), transmons, eg_drives(), EG_T; basis, with_ports=false)

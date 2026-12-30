@@ -20,7 +20,7 @@
 function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, alg, params, reltol, abstol, jumps, dephasing, kwargs...)
     (; E, fs, ports, generator, problem, ω, sizes) =
         _master_problem(sys, drives, ρ0, T, node; on, params, reltol, abstol, jumps, dephasing, kwargs...)
-    n, m = length(E), length(sizes); with_ports = run === nothing; members(x) = reshape(x, 1, 1, m)
+    n, m = length(E), length(sizes); with_ports = run === nothing || !isempty(dcircuit); members(x) = reshape(x, 1, 1, m)
     (; reached, states, times, lengths) = _master_forward(problem, alg, E, sizes, on; keep=true)
     uT = states[end]; host = Array(uT)
     ρT = _lab_densities(host, ω, T, sizes)
