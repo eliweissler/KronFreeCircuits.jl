@@ -95,7 +95,7 @@ end
 # A real H applied to complex v packs [Re V | Im V] into one real N×2m block and applies once; a complex H applies
 # directly. Buffers live with H and are reallocated when the block width changes. The core `mul!` applies H on the host and on
 # a device. The fiber products of bare_fibers.jl did it on a device before and are off. `_fiber_steps(H)` in place of
-# `nothing` in the constructor brings them back.
+# `nothing` in the constructor brings them back, for the driven Hamiltonian only together with a `_driven_sites` that gives nothing.
 mutable struct KronFreeApply{O<:KronFreeOperator,R,C,F}
     H::O
     scale::Float64
@@ -552,9 +552,9 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     if basis === :bare
         # without drives the lab frame gives the static object, an observable as qt_hamiltonian's is
         lab && isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
-        Ω = lab ? nothing : _bare_frequencies(_axis_frequencies(sys, node, operator(sys, node)))
-        F = _bare_driven(sys, drives, node, on, batch, Ω)
-        return _bare_qobjevo(F, F.N), Frame(Ω, false, :bare)
+        ω = lab ? nothing : _axis_frequencies(sys, node, operator(sys, node))
+        F = _bare_driven(sys, drives, node, on, batch, ω)
+        return _bare_qobjevo(F, F.N), Frame(lab ? nothing : _bare_frequencies(ω), false, :bare)
     end
     ports = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
     if lab
@@ -579,8 +579,11 @@ include("quantumtoolbox/bare_frame.jl")
 # concretely typed.
 # The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
 # applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
-mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
-    Ω::V                 # rad/ns, where the states live (empty in the lab frame)
+# On a device the whole of it, in either frame, is one chain of sites (`_driven_sites`). H0 and the ports then serve what reads them
+# one by one, the gradient and the check for skipped pulses, and the buffers here stay empty.
+mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple,S}
+    ω::Union{Nothing,Vector{Vector{Float64}}}    # rad/ns for each child, nothing in the lab frame
+    Ω::V                 # their sum for each product state, where the states live (empty in the lab frame)
     interaction::Bool    # false for the lab frame
     ph::C                # e^{−iΩt}
     H0::A                # 2π(H0 − E₀)
@@ -588,8 +591,26 @@ mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple}
     fs::F                # f_k(p, t)
     X::M                 # ph .* V
     acc::M               # the bracket applied to X
+    sites::S             # nothing, or the chain of sites
     c::Vector{ComplexF64}    # f_k at the last update
     t::Float64               # the time of the last update
+end
+function InteractionApply(ω, Ω, H0::KronFreeApply, ops::Tuple, fs::Tuple, c, t)
+    sites = _driven_sites(H0, ops, ω)
+    X = similar(Ω, ComplexF64, sites === nothing ? length(Ω) : 0, 0)         # sized on the first apply in a frame
+    return InteractionApply(ω, Ω, ω !== nothing, similar(X, size(X, 1)), H0, ops, fs, X, similar(X), sites, c, t)
+end
+
+# The driven Hamiltonian as a chain of sites (src/site_product.jl), for storage whose library contracts an axis in the middle, so on
+# a CUDA device. Nothing on the host, and nothing where H0 and all ports are stored as a few bands. The large energies
+# cancel against the frame here, on the host, and not on the states.
+function _driven_sites(H0::KronFreeApply, ops::Tuple, ω)
+    H = H0.H
+    KronFreeCircuits._contracts_in_place(H.diag) && any(O -> O.H.bands === nothing, (H0, ops...)) || return nothing
+    term(t, k, scale) = (scale * t.coeff, k, [(a, KronFreeCircuits.dense(op)) for (a, op) in t.factors])
+    terms = [[term(t, 0, H0.scale) for t in H.terms]; [term(t, k, O.scale) for (k, O) in enumerate(ops) for t in KronFreeCircuits._axis_terms(O.H)]]
+    ω = something(ω, zeros.(H.dims))
+    return KronFreeCircuits._SiteProduct(H.on, H.dims, terms, ω, H0.scale .* (Array(H.diag) .- H0.shift) .- _bare_frequencies(ω))
 end
 _op_storage(A::InteractionApply) = _op_storage(A.H0)
 
@@ -600,12 +621,10 @@ function _update!(A::InteractionApply, p, t)
 end
 
 # H† = 2π(H0 − E₀) + Σ_k conj(f_k) 2π O_k† in the same frame (H0 and Ω are real), with the kept values conjugated. It
-# shares H0, Ω, the Hermitian ports and so the flag of `L`, and has the other buffers of its own.
+# shares H0, Ω, the Hermitian ports and so the flag of `L`, and has the other buffers and a chain of sites of its own.
 function _adjoint(A::InteractionApply, L)
     ops = map(O -> ishermitian(O.H) ? O : KronFreeApply(O.H', O.scale, O.shift), A.ops)
-    X0 = similar(A.X, size(A.X, 1), 0)
-    B = InteractionApply(A.Ω, A.interaction, similar(A.ph), A.H0, ops, map(_conjugate, A.fs), X0, similar(X0),
-                         conj.(A.c), A.t)
+    B = InteractionApply(A.ω, A.Ω, A.H0, ops, map(_conjugate, A.fs), conj.(A.c), A.t)
     return KronFreeSciMLOperator(B, L.N, L.batch, false, L.constant, L.busy)
 end
 
@@ -617,6 +636,7 @@ function _add_drives!(w, v, ops::Tuple, c, α, k=1)
 end
 
 function _apply!(A::InteractionApply, w, v, α, β)
+    A.sites === nothing || return KronFreeCircuits._apply_sites!(w, A.sites, v, A.t, A.c, α, β)
     if !A.interaction
         _apply!(A.H0, w, v, α, β)
         return _add_drives!(w, v, A.ops, A.c, α)
@@ -794,16 +814,15 @@ Base.:\(L::KronFreeSciMLOperator, ::AbstractVecOrMat) = _no_inverse(L)
 LinearAlgebra.ldiv!(L::KronFreeSciMLOperator, ::AbstractVecOrMat) = _no_inverse(L)
 LinearAlgebra.ldiv!(::AbstractVecOrMat, L::KronFreeSciMLOperator, ::AbstractVecOrMat) = _no_inverse(L)
 
-# The driven bare Hamiltonian in the subsystem frame Ω, or in the lab frame for `Ω === nothing`, as one operator. With
-# drives it is not flagged Hermitian, since a coefficient may be complex.
-function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, Ω)
+# The driven bare Hamiltonian in the frame of the subsystems with the frequencies ω, or in the lab frame for `ω === nothing`, as one
+# operator. With drives it is not flagged Hermitian, since a coefficient may be complex.
+function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, ω)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
     ops = Tuple(KronFreeApply(port_operator(sys, k, node; on), 2π, 0.0) for (k, _) in drives)
-    Ωd = Ω === nothing ? similar(H.diag, Float64, 0) : adapt(on, Ω)
-    X0 = similar(Ωd, ComplexF64, N, 0)                                  # sized on the first apply in a frame
-    A = InteractionApply(Ωd, Ω !== nothing, similar(Ωd, ComplexF64), KronFreeApply(H, 2π, _ground_energy(sys, node)),
-                         ops, Tuple(AnyDrive(f) for (_, f) in drives), X0, similar(X0), zeros(ComplexF64, length(drives)), 0.0)
+    Ω = ω === nothing ? similar(H.diag, Float64, 0) : adapt(on, _bare_frequencies(ω))
+    A = InteractionApply(ω, Ω, KronFreeApply(H, 2π, _ground_energy(sys, node)), ops, Tuple(AnyDrive(f) for (_, f) in drives),
+                         zeros(ComplexF64, length(drives)), 0.0)
     return KronFreeSciMLOperator(A, N, batch; hermitian=isempty(drives), constant=false)
 end
 

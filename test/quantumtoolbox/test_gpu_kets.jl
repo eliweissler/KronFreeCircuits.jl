@@ -188,24 +188,78 @@ if CUDA.functional()
         end
     end
 
-    # Circuits of two and three children, and given systems with real, imaginary, complex and banded factors on every axis
+    # Circuits of two and three children, and given systems with real, imaginary, complex and banded factors on every axis. Then two where
+    # H0 is diagonal on the child in the middle, one of which drives it, and one with ports that are not Hermitian.
     ladder(ns) = (n = length(ns); _gnode_terms(ns, Any[(0.07, [(1, :q), (n, :p)]), (0.05, [(n - 1, :x), (n, :y)]), (0.02, [(k, :p) for k in 1:n])]; extra=_ladder_extra(ns)))
-    @testset "bare kets on the GPU through the core operator ($name)" for (name, dims, sys, drives) in (
-            ("two transmons", (3, 3), eg_solve(eg_root(9)), [EG_KEYS[1] => (p, t) -> 0.3, EG_KEYS => (p, t) -> 0.1 - 0.2im]),
-            ("three transmons", (5, 4, 3), gk_three((5, 4, 3)), [(:phi_2, nport()) => (p, t) -> cis(t), [(:phi_1, nport()), (:phi_3, nport())] => (p, t) -> 0.2]),
-            (("given systems of $ns states", Tuple(ns), sys, _drv(nm, Any[(2, :p) => F0, (1, :q) => _F2, (2, :x) => _FC])) for (ns, (sys, nm, _)) in ((ns, ladder(ns)) for ns in ([5, 18], [4, 5, 3])))...)
+    given(ns, sys, nm) = ("given systems of $ns states", Tuple(ns), sys, _drv(nm, Any[(length(ns), :p) => F0, (1, :q) => _F2, (length(ns), :x) => _FC]))
+    outer = [_given(name, n, n) for (name, n) in ((:a, 4), (:b, 3))]
+    apart = materialize(Node([outer[1], :c => ChargeBasis(2), outer[2]]; solver=Dense(), keep=lowest(60)),
+                        [Term(Coefficient(0.07), [_fx(:a), _fy(:b)]), Term(Coefficient(0.4), [Factor(:c, n2port())])], (;))
+    BARE_CASES = [("two transmons", (3, 3), eg_solve(eg_root(9)), [EG_KEYS[1] => (p, t) -> 0.3cos(t), EG_KEYS => (p, t) -> 0.1 - 0.2im * t]),
+        ("three transmons", (5, 4, 3), gk_three((5, 4, 3)), [(:phi_2, nport()) => (p, t) -> cis(t), [(:phi_1, nport()), (:phi_3, nport())] => (p, t) -> 0.2]),
+        (given(ns, ladder(ns)[1:2]...) for ns in ([5, 18], [4, 5, 3], [12, 11, 3]))...,
+        ("a child apart", (4, 5, 3), apart, [_gx(:a) => F0, _gy(:b) => _F2, [_gx(:a), _gy(:b)] => _FC]),
+        ("a driven charge", (4, 5, 3), apart, [_gx(:a) => F0, (:c, nport()) => _FC]),
+        ("ports that are not Hermitian", (3, 2), _BH_GIVEN[1], [_BH_GIVEN[3][:low][1] => _FC, _BH_GIVEN[3][:xlow][1] => _F2])]
+    update(L, t) = (QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, nothing, t); L)
+
+    # The driven Hamiltonian on the device is a chain of sites. The host applies H0 and the ports one after another, between the phases of the frame.
+    @testset "the driven Hamiltonian on bare kets on the GPU ($name)" for (name, dims, sys, drives) in BARE_CASES
         N = prod(dims)
-        for frame in (:lab, :interaction), m in (1, 2, 8)
-            H, h = (drive_hamiltonian(sys, drives; basis=:bare, frame, batch=true, on)[1] for on in (CuArray, Array))
-            @test all(A -> A.fibers === nothing, (H.data.op.H0, H.data.op.ops..., h.data.op.H0, h.data.op.ops...))
-            X, W = randn(ComplexF64, N, m), randn(ComplexF64, N, m)
-            for (A, a) in ((H.data, h.data), (H.data', h.data'))
-                foreach(L -> QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, nothing, 0.7), (A, a))
-                @test Array(mul!(CuArray(W), A, CuArray(X))) ≈ mul!(copy(W), a, X) rtol = 1e-12
-                @test Array(mul!(CuArray(W), A, CuArray(X), 0.5 - 0.2im, 0.3)) ≈ mul!(copy(W), a, X, 0.5 - 0.2im, 0.3) rtol = 1e-12
+        for frame in (:lab, :interaction)
+            H, h = (drive_hamiltonian(sys, drives; basis=:bare, frame, batch=true, on)[1].data for on in (CuArray, Array))
+            @test H.op.sites isa KronFreeCircuits._SiteProduct && h.op.sites === nothing
+            @test any(s -> s.gap == 5, H.op.sites.sites) == (name == "a child apart")
+            for (A, a) in ((H, h), (H', h')), m in (1, 4, 1), (t, rtol) in ((0.7, 1e-12), (1000.0, 1e-10), (0.7, 1e-12))      # a phase of 1e5 rad is right to 1e-11
+                foreach(L -> update(L, t), (A, a)); X, W = randn(ComplexF64, N, m), randn(ComplexF64, N, m)
+                @test Array(mul!(CuArray(W), A, CuArray(X))) ≈ mul!(copy(W), a, X) rtol = rtol
+                @test Array(mul!(CuArray(W), A, CuArray(X), 0.5 - 0.2im, 0.3)) ≈ mul!(copy(W), a, X, 0.5 - 0.2im, 0.3) rtol = rtol
             end
-            # a real operator multiplies the real and the imaginary part of the kets as one real block, and a complex one the kets
-            @test all(A -> size(A.xr) == (eltype(A.H) <: Real ? (N, 2m) : (0, 0)), (H.data.op.H0, H.data.op.ops...))
+            # The host makes its adjoint with the same lines, so H and H' are compared with each other as well.
+            X, W = CuArray(randn(ComplexF64, N, 2)), CuArray(randn(ComplexF64, N, 2))
+            @test dot(W, update(H, 0.7) * X) ≈ dot(update(H', 0.7) * W, X) rtol = 1e-10
+            # Neither the wrappers of H0 and the ports nor the frame have a block of their own.
+            @test all(O -> all(isempty, (O.xr, O.yr, O.yc)), (H.op.H0, H.op.ops...)) && all(isempty, (H.op.ph, H.op.X, H.op.acc))
+            # An update that makes another operator leaves the first at its time, though both have the same tables. A copy has its own.
+            X = randn(ComplexF64, N, 2); ref(t) = update(h, t) * X; on(L) = Array(L * CuArray(X)); update(H, 0.7)
+            later = QuantumToolbox.SciMLOperators.update_coefficients(H, nothing, nothing, 1.9); copied = update(copy(H), 2.6)
+            for (L, t) in ((H, 0.7), (later, 1.9), (copied, 2.6), (H, 0.7), (copied, 2.6)); @test on(L) ≈ ref(t) rtol = 1e-12; end
         end
+    end
+
+    # H0 alone and a port go through the core operator. A real one multiplies the real and the imaginary part of the kets as one real block.
+    @testset "static operators on bare kets on the GPU ($name)" for (name, dims, sys, drives) in BARE_CASES
+        for O in (on -> qt_hamiltonian(sys; basis=:bare, batch=true, on), (on -> qt_operator(sys, k; basis=:bare, batch=true, on) for (k, _) in drives)...), m in (1, 4)
+            A, a = O(CuArray).data, O(Array).data; X = randn(ComplexF64, prod(dims), m)
+            @test Array(A * CuArray(X)) ≈ a * X rtol = 1e-12
+            @test A.op.fibers === nothing && size(A.op.xr) == (eltype(A.op.H) <: Real ? (prod(dims), 2m) : (0, 0))
+        end
+    end
+
+    # Without a dense factor the whole operator is a few bands, and these stay as they are.
+    @testset "a driven leaf in its own basis on the GPU" begin
+        sys = eg_solve(Node([Symbol("phi_$i") => ChargeBasis(4) for i in 1:2]; solver=Dense(), keep=lowest(4), ports=EG_KEYS)); X = randn(ComplexF64, 81, 2)
+        for frame in (:lab, :interaction)
+            H, h = (update(drive_hamiltonian(sys, [k => (p, t) -> cis(t) for k in EG_KEYS]; basis=:bare, frame, batch=true, on)[1].data, 0.7) for on in (CuArray, Array))
+            @test H.op.sites === nothing
+            @test Array(H * CuArray(X)) ≈ h * X rtol = 1e-12
+        end
+    end
+
+    # Whole solves. The steps are those of the host, since both see the same numbers to rounding.
+    @testset "solves with bare kets on the GPU ($name)" for (name, dims, sys, drives) in BARE_CASES[[1, 4, 6]]
+        N = prod(dims); T = 0.5; ψs = [Qobj(normalize!(randn(MersenneTwister(k), ComplexF64, N)); dims=N) for k in 1:4]
+        for frame in (:lab, :interaction)
+            H, h = (drive_hamiltonian(sys, drives; basis=:bare, frame, batch=true, on)[1] for on in (CuArray, Array))
+            ref = evolve_states(h, ψs, T; reltol=1e-9, abstol=1e-11)
+            for kw in ((; threads=2), (; threads=1), (; stack=true))
+                @test all(isapprox(Array(a.data), b.data; rtol=1e-9) for (a, b) in zip(evolve_states(H, ψs, T; reltol=1e-9, abstol=1e-11, kw...), ref))
+            end
+        end
+        real_drives = [first(d) => (p, t) -> 0.2sin(3t + k) for (k, d) in enumerate(drives)]
+        a, b = (evolution_gradient(eg_loss, sys, real_drives, Qobj(reduce(hcat, [ψ.data for ψ in ψs[1:2]]); dims=((N,), (2,))), T; basis=:bare, EG_TIGHT..., on) for on in (Array, CuArray))
+        @test b.value ≈ a.value rtol = 1e-9
+        @test b.T ≈ a.T rtol = 1e-7
+        @test sum(b.drives; dims=1) ≈ sum(a.drives; dims=1) rtol = 1e-7
     end
 end

@@ -1,7 +1,8 @@
 # ---- the bare interaction frame: that of the individual subsystems. The frequency of a product state is the sum over
 # the axes of a per-axis frequency, Ω[i₁, i₂, …] = Σ_a ω_a[i_a], so the frame separates over the children. Whatever
 # of H0 it does not hold (the couplings, their diagonal included, and the off-diagonal part of a raw axis's own terms)
-# stays in the interaction Hamiltonian as a static term (`InteractionApply` applies 2π(H0 − E₀) − diag Ω).
+# stays in the interaction Hamiltonian as a static term (`InteractionApply` applies 2π(H0 − E₀) − diag Ω). A sum over the
+# axes is also what lets a device apply the frame as a phase on each axis (`_driven_sites`).
 
 # The per-axis frequencies (rad/ns) of `node`'s product basis, one vector per child in axis order, each shifted so
 # that its minimum is zero. A node or given child contributes its kept energies. A raw basis axis contributes the
