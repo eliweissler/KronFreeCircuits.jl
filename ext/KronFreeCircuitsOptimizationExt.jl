@@ -10,8 +10,8 @@ module KronFreeCircuitsOptimizationExt
 using ForwardDiff: ForwardDiff
 using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
-using KronFreeCircuits: System, Node, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap
-using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered,
+using KronFreeCircuits: System, Node, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap, arithmetic
+using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered, _sees_phases,
                                       _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
 import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _edges, _knots, _made_for
 
@@ -63,6 +63,9 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, circuit=nothing,
     run = Run(problem); given = problem.latest[]
     u = zeros(length(parameters))
     first_point = _visit!(run, u, gradient)                                # an error here is thrown
+    circuit !== nothing && loss isa GateLoss && arithmetic(sys, node) === :complex && _sees_phases(loss) && @warn "optimize_pulse: each " *
+        "circuit sets the phases of its states anew, and this gate_loss sees them. So the loss can jump by a little from one circuit to " *
+        "the next. If the gate allows it, give the gate_loss a correction that takes out the relative phases"
 
     f = (u, _) -> _visit!(run, u, false).objective
     grad = (G, u, _=nothing) -> copyto!(G, _visit!(run, u, true).gradient)

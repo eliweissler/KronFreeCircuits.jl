@@ -68,6 +68,17 @@ function _value(loss::GateLoss, R::AbstractArray{<:Number,3})
     return J
 end
 
+# Whether the loss sees the phases that the logical states have among each other. Those mean nothing in a complex node. With other ones
+# D the gate U is D'UD. One gate without any symmetry tells. A correction that fails there counts as one that sees nothing.
+function _sees_phases(loss)
+    d = size(loss.target, 1); D = Diagonal(cis.((1:d) .^ 2)); U = Matrix(qr([cis(i * j^2) / (i + j) for i in 1:d, j in 1:d]).Q)
+    try
+        return abs(_value(loss, D' * U * D) - _value(loss, U)) > 1e-6
+    catch
+        return false
+    end
+end
+
 function _correction(loss, gate)
     loss.correction isa Function || return loss.correction
     correction = loss.correction(gate)

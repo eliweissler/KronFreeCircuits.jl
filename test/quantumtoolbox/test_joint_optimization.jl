@@ -9,6 +9,7 @@ jo_leaf(keep=lowest(8); kw...) = Node([:phi_1 => PhaseGrid(-8π, 6π, 211)]; sol
 jo_solve(node=jo_leaf(), θ=JO_θ; kw...) = materialize(node, EG_FLUXONIUM, θ; kw...)
 const JO_SYS, JO_X = jo_solve(), gate_loss(GL_X, [1, 2]; correction=gl_x_phases)
 jo_flux(x, θ) = θ.E_L * x
+jo_down1(ψ) = (y = zero(ψ); y[1] = -2ψ[1]; (1 - abs2(ψ[1]), y))            # to the lowest state
 const JO_PULSE = TonePulse(2.5; frequencies=[0.4], cosine=[0.2], sine=[0.1])
 const JO_DRIVES = [JO_FLUX => (JO_PULSE, jo_flux)]
 jo_run(drives=JO_DRIVES; sys=JO_SYS, max_amplitude=0.5, circuit=JO_CIRCUIT, kw...) = optimize_pulse(JO_X, sys, drives; max_amplitude, circuit, kw...)
@@ -100,6 +101,25 @@ end
             (sys, drives) -> drive_liouvillian(sys, drives; basis))
         @test_throws says run(given, r.drives)
         @test all(((sys, drives),) -> ps_quietly(() -> run(sys, drives)) !== nothing, ((r.sys, r.drives), (given, byhand)))
+    end
+end
+
+# Each solve of a complex node sets the phases of its states anew. In a real node only a sign can flip
+@testset "a run whose loss sees the phases of the states warns once at its start" begin
+    phases, stays = [1 1; 1 -1] / √2, U -> norm(U * U' - I) < 1e-13 ? error("no gate is so perfect") : I(2)
+    for (basis, kind) in ((PeriodicGrid(32), :complex), (ChargeBasis(10), :real))
+        node = Node([:phi_1 => basis]; solver=Dense(), keep=lowest(4), ports=EG_KEYS[1:1])
+        sys = materialize(node, load_spec(fixture("transmon.json")), (E_J=20.0, E_C=1.0, n_g=0.3)); @test KronFreeCircuits.arithmetic(sys) === kind
+        drives = [EG_KEYS[1] => (TonePulse(4.0; frequencies=[energies(sys)[2] - energies(sys)[1]], cosine=[0.1]), (x, θ) -> x)]
+        function warnings(loss, start...; circuit=(E_J=(15.0, 25.0),))
+            logs, r = Test.collect_test_logs(() -> optimize_pulse(loss, sys, drives, start...; max_amplitude=0.5, circuit, maxiters=2))
+            return length(r.history) > 1 ? [l.message for l in logs if occursin("sets the phases of its states anew", l.message)] : error("no run")
+        end
+        seen = warnings(gate_loss(phases, [1, 2])); @test length(seen) == (kind === :complex)
+        @test all(m -> occursin("can jump by a little from one circuit to the next", m) && occursin("a correction that takes out the relative phases", m), seen)
+        @test isempty(warnings(gate_loss(GL_X, [1, 2]; correction=gl_x_phases))) && isempty(warnings(gate_loss(phases, [1, 2]); circuit=nothing))
+        # a loss of the user may see them too, and nothing is known about it. A correction may fail at the gate of the test alone
+        @test isempty(warnings(jo_down1, qt_ket(sys, 2))) && isempty(warnings(gate_loss(phases, [1, 2]; correction=stays)))
     end
 end
 

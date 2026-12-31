@@ -140,6 +140,18 @@ end
     @test TE._value(gate_loss(GL_CZ, 1:4; correction=gl_cz_phases), R) ≈ 0 atol = 1e-13
 end
 
+# The states of a complex node have arbitrary phases D, and another choice of them makes D'UD of the gate U
+@testset "whether a loss sees the relative phases of its states" begin
+    sees(V, correction=I) = KronFreeCircuits.TimeEvolution._sees_phases(gate_loss(V, axes(V, 1); correction))
+    hadamard, root_x = [1 1; 1 -1] / √2, [1 -im; -im 1] / √2; iswap = [1 0 0 0; 0 0 im 0; 0 im 0 0; 0 0 0 1]
+    @test all(V -> sees(V) && sees(V, gl_unitary(size(V, 1), 0.7)), (GL_X, hadamard, root_x, iswap, gl_unitary(3, 1.7), gl_unitary(8, 1.7)))
+    @test all(V -> !sees(V), (GL_CZ, Diagonal([1, im]), Matrix(1.0I, 8, 8), [cis(0.4);;]))
+    @test !sees(GL_X, gl_x_phases) && !sees(GL_CZ, gl_cz_phases)
+    @test sees(hadamard, U -> Diagonal(cis.(-angle.(diag(U)))))            # the phases that the start states bring stay
+    # corrections that fail at the gate of this test, or only take the gates that they were made for
+    @test all(f -> !sees(GL_X, f), (U -> error("not this one"), U -> 2I(2), U -> fill(NaN, 2, 2), U -> I(3)))
+end
+
 @testset "a noisy gate with two main parts has nothing for a correction function to read" begin
     TE = KronFreeCircuits.TimeEvolution; Ks = [GL_X, Diagonal([1, -1]) * GL_X] / √2; R = gl_blocks(Ks)
     for f in (TE._value, TE._gate_cotangent)

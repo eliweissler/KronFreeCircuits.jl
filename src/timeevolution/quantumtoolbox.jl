@@ -583,7 +583,7 @@ add the sum of `r.jumps` times the derivative of the rates, and the same for `r.
 
 The start state and the loss count as fixed amplitudes on the dressed states, which move with the circuit. A state or a
 target fixed in the product basis adds a dependence on the circuit that the gradient leaves out. A loss that depends on
-the sign of a dressed state is not smooth in the circuit parameters.
+the sign or phase of a dressed state is not smooth in the circuit parameters.
 
 !!! warning "A converged fidelity does not mean a converged gradient"
     The gradient is that of the circuit with the states `node` keeps. States that hardly change `J` can still change its
