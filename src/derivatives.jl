@@ -328,7 +328,7 @@ function _selection_boundary!(records::Vector, mn::MaterializedNode, res::Resolv
     pass = x isa Symbol ? "parameter :$x" : "second order in (:$(x[1]), :$(x[2]))"
     @warn "selection boundary: node on modes $(modes(mn.node)), $pass: kept states close to unkept computed " *
           "states, (kept, unkept) = $(join(("($(f.kept), $(f.unkept))" for f in found), ", ")); smallest detuning " *
-          "$(minimum(f.detuning for f in found)) GHz, largest coupling $(isempty(finite) ? NaN : maximum(finite)); " *
+          "$(minimum(f.detuning for f in found)) GHz$(isempty(finite) ? "" : ", largest coupling $(maximum(finite))"); " *
           "the fixed-selection derivative is fragile there"
     append!(records, found)
     return records

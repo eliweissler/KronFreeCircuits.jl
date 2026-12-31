@@ -123,7 +123,7 @@ end
 @testset "selection-boundary warning" begin
     # the doublet of the cos 2φ element with only its lower state kept: detuning 0.0593, coupling 0.7456 to E_1
     c = dc_cos2phi(keep=lowest(1)); sys = dc_solve(c)
-    d = @test_logs (:warn, r"^selection boundary:") match_mode=:any derivatives(sys; wrt=:E_1, scale=(E_1=0.05,))
+    d = @test_logs (:warn, r"^selection boundary:.* GHz, largest coupling 0\.7\d+; the fixed") match_mode=:any derivatives(sys; wrt=:E_1, scale=(E_1=0.05,))
     b = only(d.boundary)
     @test b.node === c.root && b.parameter === :E_1 && b.kept == 1 && b.unkept == 2
     @test b.detuning ≈ 0.0593 atol=1e-3
@@ -132,7 +132,7 @@ end
     @test isempty(derivatives(sys; wrt=:E_1).boundary)                               # no scale: the plain relative-gap test
     # without a scale, an exactly degenerate kept/unkept pair is reported whatever its coupling
     c0 = dc_cos2phi(n_g=0.0, basis=ChargeBasis(1), keep=lowest(2), E_2=0.0); s0 = dc_solve(c0)   # energies 0, 4 | 4
-    d0 = @test_logs (:warn, r"^selection boundary:") match_mode=:any derivatives(s0; wrt=:n_g)
+    d0 = @test_logs (:warn, r"^selection boundary:.*smallest detuning \S+ GHz; the fixed") match_mode=:any derivatives(s0; wrt=:n_g)     # no coupling was computed
     @test only(d0.boundary).kept == 2 && only(d0.boundary).unkept == 3 && isnan(only(d0.boundary).coupling)
     @test all(isfinite, energies(d0, :n_g))                                          # -8 E_C n does not couple the pair
     # a kept state degenerate with an unkept one and coupled to it: NaN, and the boundary record is its report
