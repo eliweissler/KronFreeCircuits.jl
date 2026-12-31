@@ -133,6 +133,13 @@ end
     end
 end
 
+# This start has no trace, and its two populations cancel in a sum
+@testset "top_population sees a start matrix without a trace" begin
+    sys = eg_solve(eg_root()); a, b = partialsortperm(energies(sys), 1:2; rev=true); still(ρ) = (0.0, zero(ρ))
+    r = @test_logs (:warn, r"highest quarter of the 9 kept states") mg_gradient(still, sys, [], [Qobj(ComplexF64.(mg_unit(9, a, a) - mg_unit(9, b, b)); dims=9)], EG_T)
+    @test r.top_population ≈ 2 rtol = 1e-12
+end
+
 # ---- the generator of the cotangents
 
 @testset "_reversed gives the adjoint" begin

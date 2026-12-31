@@ -37,6 +37,7 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     _check_node(sys, node)
     _check_basis(basis); _check_on(on); _check_noise(noise, basis)
     _check_drives(sys, drives); _warn_cut(run, drives, T)
+    all(x -> 0 < x < 1, reltol) || throw(ArgumentError("reltol must be between 0 and 1, got $reltol. An error of 1e-6 is reltol=1e-6"))
     options = (; on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
     basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; wrt, options...)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
@@ -229,10 +230,17 @@ end
 # The error of a step over a knot falls with the fourth power of the distance to the next stop. At a thousandth of a piece it is 1e-12 of the
 # usual one. The error of a step over an edge can be as large as the distance itself, so there only rounding counts. The edges of all pulses go
 # first, so a knot gives way to an edge and not the other way around. Then the pulse with the shortest pieces goes first.
+#
+# Where the value of a pulse jumps, a step that begins at the edge would begin with the last value of the pulse. So the next number is a stop
+# as well, and the step between the two sees the jump alone.
 function _solver_stops(drives, tstops, T)
     edges, knots = (filter(!isempty, trait.(last.(drives))) for trait in (TimeEvolution._edges, TimeEvolution._knots)); kept = Float64[]
     for (times, near) in [[(e, 1e-9 * min(last(e), T)) for e in edges]; [(k, 1e-3 * first(k)) for k in sort!(knots; by=first)]], t in times
         near < t < T - near && !any(s -> abs(s - t) <= near, kept) && !any(s -> abs(s - t) <= near, tstops) && push!(kept, t)
+    end
+    for (_, f) in drives
+        t = TimeEvolution._jumps(f) ? nextfloat(Float64(last(TimeEvolution._edges(f)))) : continue
+        t < T - 1e-9 * min(t, T) && !(t in kept) && !(t in tstops) && push!(kept, t)
     end
     return isempty(kept) ? tstops : sort!(append!(kept, tstops))
 end

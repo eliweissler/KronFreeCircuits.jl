@@ -558,9 +558,11 @@ Keywords
   that gate the gradient is small, and the defaults left 6% of it. `Vern7` left 0.06% at `reltol=1e-6` and 0.006% at 1e-7.
   With a function around the same pulse the solvers do not know its knots, and `Vern7` left 25% at 1e-7, 6% at 1e-8 and
   1.2% at 1e-9.
-- `tstops` are times the solvers must step on. Give the edges of a pulse that jumps or has kinks. A `WaveformPulse` or a
+- `tstops` are times the solvers must step on. Give the times at which a function of yours has a kink. Where it jumps after
+  the time `t`, give `t` and the next number after it, `nextfloat(t)`. A `WaveformPulse` or a
   [`TonePulse`](@ref) given as a drive adds its own stops, in either basis and with every kind of noise. Those of a
-  waveform are the knots of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps. At a
+  waveform are the knots of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps, and the
+  next number after its end where its value can jump. At a
   fixed tolerance a waveform then takes 10% to 50% more time. The drives that [`optimize_pulse`](@ref) returns keep the
   stops of their pulses, also under a map. Any other function around a pulse adds none, so compare two tolerances there.
 - `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add

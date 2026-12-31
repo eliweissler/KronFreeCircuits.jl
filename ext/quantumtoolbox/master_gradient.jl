@@ -51,8 +51,7 @@ function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, al
         _add_block!(integral, on, block, fs, params, 2 .* columns)
     end
     fastest = _fastest_term(on, ports, drives, Ω, alg, reltol); S = similar(uT, n, n); M² = similar(Ω, n, n)
-    least = (minimum(abstol) * sum(factors))^2                             # a matrix of zeros stays one and has no noise
-    speed(A, ρ) = fastest(_term_squares!(M², S, A, ρ, columns, least))
+    speed(A, ρ) = fastest(_term_squares!(M², S, A, ρ, columns))
     _integrate_back!(add_block, block, backward, forward, times, states, speed, alg)
     _check_again(forward)
 
@@ -125,7 +124,7 @@ _lab_densities(u, ω, T, sizes) = (n = length(ω); reshape(u, n, n, :) .* cis.((
 function _master_forward(problem, alg, E, sizes, on; keep)
     forward = SciMLBase.init(problem, alg); n = length(E); T = problem.tspan[2]
     top = adapt(on, [(a - 1) * n + a for a in _top_states(E)])            # of the diagonal
-    populations(u) = abs.(sum(real, @inbounds(view(u, top, :)); dims=1))   # a check of the indices would wait for a device
+    populations(u) = sum(abs ∘ real, @inbounds(view(u, top, :)); dims=1)   # a check of the indices would wait for a device
     reached = populations(forward.u); states = [copy(forward.u)]; times = [0.0]; lengths = Float64[]
     for step in forward
         reached .= max.(reached, populations(step.u))
@@ -188,11 +187,10 @@ _check_again(s::StepsAgain) = only(Array(s.off)) <= 1e-24 || throw(ArgumentError
 
 # The squares of the sizes of the terms of 2 Im Σ_s tr(A_s P ρ_s) = 2 tr(P S), where S = Σ_s (ρ_s A_s − A_s ρ_s)/2i is Hermitian. The
 # entries of A_s ρ_s itself can be large and cancel in S, as for a loss that counts leakage from a state that hardly leaks. Next to
-# them a weak fast term would seem too small to count and be missed. Entries of S below the tolerance of the solver are its noise
-# and count as zero.
-function _term_squares!(M², S, A, ρ, columns, least)
+# them a weak fast term would seem too small to count and be missed.
+function _term_squares!(M², S, A, ρ, columns)
     n = size(S, 1); mul!(S, reshape(A, n, :), (columns .* reshape(ρ, n, :))')
-    M² .= (x -> x > least ? x : zero(x)).(abs2.(S .- S') ./ 4)
+    M² .= abs2.(S .- S') ./ 4
     return M²
 end
 

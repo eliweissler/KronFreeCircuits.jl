@@ -290,6 +290,9 @@ function _edges(f::TonePulse)
     return iszero(ramp) ? [f.T] : [ramp, f.T - ramp, f.T]
 end
 _edges(f) = Float64[]                                                      # not known for other functions
+# Whether the value of a pulse can jump at its last edge. It still has its last value there and is zero from the next number on.
+_jumps(f::TonePulse) = !(f.envelope isa Symbol) || f.envelope === :flat && iszero(f.shape.ramp)
+_jumps(f) = false
 _knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end-1]
 _knots(f) = Float64[]
 

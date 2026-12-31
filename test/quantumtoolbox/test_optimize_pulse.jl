@@ -200,6 +200,8 @@ end
     w = ps_wave(EG_T); g = (x, θ) -> x + θ.g * x^2; drives = [EG_KEYS[1] => (w, g)]; TE = KronFreeCircuits.TimeEvolution
     mapped = OP_X.MappedPulse(w, g, SP_SYS.θ)
     @test [TE._knots(mapped); TE._edges(mapped)] == [TE._knots(w); TE._edges(w)] ≈ ps_knots(w)
+    flat = TonePulse(4.0; frequencies=[1.0], cosine=[0.1], envelope=:flat)            # and the stop after the jump of a flat pulse
+    @test EG_X._solver_stops([EG_KEYS[1] => OP_X.MappedPulse(flat, g, SP_SYS.θ)], Float64[], EG_T) == [4, nextfloat(4.0)]
     moving, parts = OP_X._moving(drives, 1.0, (:cosine,), (;), false); u = zeros(length(w.coefficients)); d = normalize(cos.(eachindex(u) .^ 2))
     at(u, gradient; kw...) = ps_quietly(() -> OP_X._evaluate(OP_X.PulseProblem(PS_LOSS, SP_SYS, (), EG_T, SP_SYS.root.node, first.(drives), parts,
                                                                                moving, true, false, (; alg=PS_V7, kw...), :run, (;), nothing), u, gradient))

@@ -84,19 +84,24 @@ end
     flat(ramp, T=4.0) = TonePulse(T; frequencies=[PS_CARRIER], cosine=[0.1], envelope=:flat, shape=(; ramp))
     tones(envelope, T) = TonePulse(T; frequencies=[1.0], cosine=[0.1], envelope)
     @test stops(Float64[], EG_T, flat(1.0)) == [1, 3, 4] && stops(Float64[], EG_T, flat(2.0)) == [2, 4] && stops(Float64[], 3.5, flat(1.0)) == [1, 3]
-    @test all(f -> stops([5.0], EG_T, f) == [4, 5], (flat(0.0), tones(:gaussian, 4.0), tones((t, T, s) -> sinpi(t / T), 4.0)))
+    # The value of a flat pulse without a ramp jumps after its end, and that of an envelope of the user may. The next number is a stop too then
+    after = nextfloat(4.0); @test stops([5.0], EG_T, tones(:gaussian, 4.0)) == [4, 5]
+    @test all(f -> stops([5.0], EG_T, f) == [4, after, 5], (flat(0.0), tones((t, T, s) -> sinpi(t / T), 4.0)))
+    @test stops([4.0, after], EG_T, flat(0.0)) == [4, after] && stops([4.0], EG_T, flat(0.0)) == stops(Float64[], EG_T, flat(0.0), flat(0.0)) == [4, after]
     @test stops(Float64[], EG_T, flat(1.0, EG_T)) == [1, 5]
     # An edge gives way to nothing but the same time up to rounding, and the end of a waveform is an edge
     late = 4 + 0.9e-3 * 4 / 8
-    for f in (flat(0.0), WaveformPulse(t -> 0.0, 4.0; band=(0, 0.3)))
-        @test last(stops(Float64[], late, f)) == 4 && last(stops([late], EG_T, f), 2) == last(stops(Float64[], EG_T, f, flat(0.0, late)), 2) == [4, late]
-        @test count(>(3.9), stops(Float64[], EG_T, f, flat(0.0, nextfloat(4.0)))) == count(>(3.9), stops([nextfloat(4.0)], EG_T, f)) == 1
+    for (f, ends) in ((flat(0.0), [4, after]), (WaveformPulse(t -> 0.0, 4.0; band=(0, 0.3)), [4]))
+        k = length(ends)
+        @test last(stops(Float64[], late, f), k) == ends && last(stops([late], EG_T, f), k + 1) == [ends; late]
+        @test last(stops(Float64[], EG_T, f, flat(0.0, late)), k + 2) == [ends; late; nextfloat(late)]
+        @test filter(>(3.9), stops(Float64[], EG_T, f, flat(0.0, after))) == [ends; nextfloat(after)] && filter(>(3.9), stops([after], EG_T, f)) == [after]
         @test all(<(3.9), stops(Float64[], nextfloat(4.0), f))
     end
     # A knot of a waveform next to an edge gives way
     for d in (-1e-4piece, 1e-4piece), order in ([1, 2], [2, 1])
         edge = knots[100] + d; both = stops(Float64[], EG_T, (w, flat(0.0, edge))[order]...)
-        @test edge in both && !(knots[100] in both) && length(both) == length(knots) - 1
+        @test edge in both && nextfloat(edge) in both && !(knots[100] in both) && length(both) == length(knots)
     end
     # What counts as rounding follows the gate and not a pulse that is much longer
     @test stops(Float64[], 1e-3, flat(1e-3 - 1e-9, 4.0)) == [1e-3 - 1e-9] && stops([2.0], EG_T, flat(2 + 1e-7, 1e6)) == [2, 2 + 1e-7]
@@ -162,6 +167,26 @@ end
         ("the end of the gate", [2.9], (; T=2.9028, PS_PATHS[1][2]...)), ("a stop of the user", [2.9], (; tstops=[2.9028], basis=:bare)),
         ("the end of another one", [2.9, 2.9028], (;)))
     @test ps_flat_error(ends; kw...) < 1e-6
+end
+
+# A step that begins at the end of such a pulse still has its last value there. Without the stop at the next number the values for kets are
+# off by 1e-5 at the default tolerance, and dJ/dT and the slopes by 3e-5 and 5e-5 of themselves.
+@testset "a pulse whose value jumps at its end inside the gate ($name, $shape)" for (name, noise) in (("kets", (;)),
+        ("noise=:master", (; noise=:master, jumps=fn_jumps(6, 5e-3), dephasing=fn_dephasing(6, 1e-2)))),
+        (shape, envelope) in (("flat", :flat), ("an envelope of the user", (t, T, s) -> 1 - (t / T)^2 / 2))
+    key = (:phi_1, phiport()); T = 6.0; pulse = TonePulse(4.5; frequencies=[2.64], cosine=[0.05], sine=[0.02], envelope)
+    sys = materialize(Node([:phi_1 => PhaseGrid(-6π, 6π, 301)]; solver=Dense(), keep=lowest(6), ports=[key]), EG_FLUXONIUM, (E_C=1.0, E_J=4.0, E_L=1.0, varphi_ext=0.8π))
+    function numbers(f; kw...)
+        r = ps_quietly(() -> evolution_gradient(gate_loss(gl_unitary(2, 1.7), [1, 2]), sys, [key => f], T; noise..., kw...))
+        return r.value, r.T, MG_TE._pull(pulse, (:cosine, :sine, :frequencies), r.times, r.drives[:, 1])
+    end
+    exact = numbers(PSNoKnots(pulse); alg=PS_V7, reltol=1e-11, tstops=[4.5, nextfloat(4.5)])
+    for (kw, limit) in (((;), 1e-6), ((; alg=PS_V7, reltol=1e-8), 3e-9))
+        value, dT, slopes = numbers(pulse; kw...)
+        @test value ≈ exact[1] atol = limit / 3
+        @test dT ≈ exact[2] rtol = limit
+        @test slopes ≈ exact[3] rtol = limit
+    end
 end
 
 # The ramps are short and the pulse is on at the start, so without the stops the derivative along the ramp is off by 8e-6 to 5e-5 of itself
