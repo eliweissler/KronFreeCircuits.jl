@@ -1,0 +1,71 @@
+# cuTENSOR plans kept between the contractions of `_contract!`.
+#
+# The `mul!` of cuTENSOR.jl 6 makes a plan and destroys it in every call. That takes 17 to 80 us on top of the launch
+# (A4500), also when the library finds the contraction in a cache of its own. A solver repeats a few contractions
+# thousands of times, so their plans are kept here. This file can go once cuTENSOR.jl keeps plans itself. Its release
+# notes will say so, and the ITensors method of `_contract!` then takes as long as the one below.
+
+const _MAX_KEPT_PLANS = 64      # for each task, as many as the library has in its cache
+
+struct _KeptPlan
+    key::Any
+    plan::cuTENSOR.CuTensorPlan
+end
+
+# The plans that this task made with its cuTENSOR handle `h`, the least recently used first. No two tasks share a
+# handle. A task gets another one in another context and after `CUDA.reclaim()`, and the plans of the one before are
+# then left to the garbage collector. The entry has the handle too, since that is how a new one is noticed.
+function _kept_plans(h)
+    entry = get(task_local_storage(), :KronFreeCircuits_kept_plans, nothing)
+    if entry === nothing || entry[1] !== h
+        entry = task_local_storage(:KronFreeCircuits_kept_plans, (h, _KeptPlan[]))
+    end
+    return entry[2]::Vector{_KeptPlan}
+end
+
+# C = A * B with a kept plan and tuples of labels. The key has everything that `plan_contraction` reads from its
+# arguments. It also has the stream, because cuTENSOR does not say that one plan may run on two streams at once.
+function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alabels, B::AbstractArray{T}, Blabels;
+                         jit=cuTENSOR.JIT_MODE_DEFAULT, workspace=cuTENSOR.WORKSPACE_DEFAULT) where {T}
+    h = cuTENSOR.handle()
+    plans = _kept_plans(h)
+    key = (stream(), T, jit, workspace,
+           size(C), strides(C), Clabels, size(A), strides(A), Alabels, size(B), strides(B), Blabels)
+    i = findfirst(p -> p.key === key, plans)
+    if i === nothing
+        id = cuTENSOR.OP_IDENTITY
+        plan = cuTENSOR.plan_contraction(A, collect(Alabels), id, B, collect(Blabels), id, C, collect(Clabels), id, id;
+                                         jit, workspace)
+        CUDA.unsafe_free!(plan.workspace)
+        length(plans) < _MAX_KEPT_PLANS || CUDA.unsafe_free!(popfirst!(plans).plan)
+        push!(plans, _KeptPlan(key, plan))
+    else
+        push!(plans, popat!(plans, i))
+        plan = plans[end].plan
+    end
+    # The workspace is there for this call only. Its allocation may reclaim memory, after which `cuTENSOR.handle()` is
+    # another handle than the one of the plan.
+    buffer = similar(plan.workspace)
+    cuTENSOR.cutensorContract(h, plan, Ref(one(T)), A, B, Ref(zero(T)), C, C, buffer, sizeof(buffer), stream())
+    CUDA.unsafe_free!(buffer)
+    return nothing
+end
+
+# cuTENSOR.jl makes its plans for arrays that start at a multiple of this many bytes.
+_aligned(A::CuArray) = iszero(UInt(pointer(A)) % cuTENSOR.CUTENSOR_ALIGNMENT)
+
+# The same arrays, shapes and labels as the ITensors `mul!` hands to cuTENSOR. The ITensors method still does the
+# contractions for which arrays are copied or converted first, and those that cuTENSOR refuses.
+function _contract!(C::CuArray{T}, Cinds, A::CuArray{T}, Ainds, B::CuArray{T}, Binds) where {T<:CUDA.CUBLAS.CublasFloat}
+    if _aligned(C) && _aligned(A) && _aligned(B)
+        Clabels, Alabels, Blabels = ITensors.compute_contraction_labels(Cinds, Ainds, Binds)
+        shaped(X, inds) = reshape(X, ITensors.dim.(inds))
+        try
+            _contract_kept!(shaped(C, Cinds), Clabels, shaped(A, Ainds), Alabels, shaped(B, Binds), Blabels)
+            return C
+        catch e
+            e isa cuTENSOR.CUTENSORError || rethrow()
+        end
+    end
+    return @invoke _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds)
+end

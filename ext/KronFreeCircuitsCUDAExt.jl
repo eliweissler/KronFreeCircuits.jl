@@ -1,7 +1,10 @@
 module KronFreeCircuitsCUDAExt
 
 using KronFreeCircuits, CUDA, cuTENSOR
-import KronFreeCircuits: _diagonal_expectation!, _contraction_operand, _contracts_middle_axis, _gram, _release!
+using ITensors: ITensors
+import KronFreeCircuits: _diagonal_expectation!, _contract!, _contraction_operand, _contracts_middle_axis, _gram, _release!
+
+include("cuda/kept_plans.jl")
 
 # Z'Z by `gemm`. `Z' * Z` calls cuBLAS `syrk` or `herk`, which are much slower (see `_gram` in the package).
 _gram(Z::CUDA.StridedCuMatrix{T}) where {T<:CUDA.CUBLAS.CublasFloat} = CUDA.CUBLAS.gemm('C', 'N', Z, Z)
