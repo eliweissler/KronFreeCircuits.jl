@@ -14,7 +14,7 @@ end
 
 # The plans that this task made with its cuTENSOR handle `h`, the least recently used first. No two tasks share a
 # handle. A task gets another one in another context and after `CUDA.reclaim()`, and the plans of the one before are
-# then left to the garbage collector. The entry also holds the handle, so that it is not destroyed before its plans.
+# then left to the garbage collector. The entry has the handle too, since that is how a new one is noticed.
 function _kept_plans(h)
     entry = get(task_local_storage(), :KronFreeCircuits_kept_plans, nothing)
     if entry === nothing || entry[1] !== h
@@ -51,8 +51,8 @@ function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alab
     return nothing
 end
 
-# cuTENSOR.jl makes its plans for arrays that start at a multiple of 128 bytes.
-_aligned(A::CuArray) = iszero(UInt(pointer(A)) % 128)
+# cuTENSOR.jl makes its plans for arrays that start at a multiple of this many bytes.
+_aligned(A::CuArray) = iszero(UInt(pointer(A)) % cuTENSOR.CUTENSOR_ALIGNMENT)
 
 # The same arrays, shapes and labels as the ITensors `mul!` hands to cuTENSOR. The ITensors method still does the
 # contractions for which arrays are copied or converted first, and those that cuTENSOR refuses.

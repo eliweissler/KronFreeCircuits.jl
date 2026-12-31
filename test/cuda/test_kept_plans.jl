@@ -131,9 +131,13 @@ end
     started = [Base.Event() for _ in 1:2]
     results = map(1:2) do t
         Threads.@spawn begin
-            Ht = KronFreeCircuits.with_block_capacity(H, 2)
-            right = isequal(Array(Ht * x), reference)
-            notify(started[t]); foreach(wait, started)          # both have plans, and now run at the same time
+            Ht, right = try
+                own = KronFreeCircuits.with_block_capacity(H, 2)
+                own, isequal(Array(own * x), reference)
+            finally
+                notify(started[t])      # also after an error, so that the other task does not wait for ever
+            end
+            foreach(wait, started)      # both have plans, and now run at the same time
             for _ in 1:50
                 right &= isequal(Array(Ht * x), reference)
                 yield()
@@ -178,7 +182,7 @@ end
     empty!(kept()); GC.gc(); CUDA.reclaim()
     used = CUDA.used_memory()
     contract()
-    @test (CUDA.@allocated contract()) > 2^20                   # this contraction needs a workspace
+    @test (CUDA.@allocated contract()) == sizeof(only(plans()).workspace)   # in each call, 32 MiB on an A4500
     CUDA.synchronize()
     @test length(kept()) == 1 && CUDA.used_memory() <= used
 end
