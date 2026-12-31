@@ -35,9 +35,12 @@ cuTENSOR.CuTensorDescriptor(A::_AnyStart{T}) where {T} =
 # C = α A B + β C with a kept plan and tuples of labels. The key has everything that `plan_contraction` reads from its
 # arguments. It also has the stream, because cuTENSOR does not say that one plan may run on two streams at once. α and β are
 # arguments of the contraction and not of the plan, and the library documents that β = 0 ignores NaN in C.
+# The workspace is the smallest one that the library works with. On an RTX A4500 a product of a block of 56 columns then peaks
+# at 1.1 to 1.2 blocks above its input and output, and at 3 with the default of the library. A solve takes 1 to 2 percent
+# more time than with the default.
 function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alabels, B::AbstractArray{T}, Blabels,
                          α::Number=true, β::Number=false;
-                         jit=cuTENSOR.JIT_MODE_DEFAULT, workspace=cuTENSOR.WORKSPACE_DEFAULT) where {T}
+                         jit=cuTENSOR.JIT_MODE_DEFAULT, workspace=cuTENSOR.WORKSPACE_MIN) where {T}
     h = cuTENSOR.handle()
     plans = _kept_plans(h)
     key = (stream(), T, jit, workspace,

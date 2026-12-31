@@ -93,7 +93,7 @@ cuTENSOR.CuTensorDescriptor(A::Padded{T}) where {T} =
         return isequal(result, bits(C))
     end
     cases = ((;), (; c=(3, 1)), (; a=(2, 1)), (; b=(3, 2)), (; C=padded()), (; A=padded()), (; B=padded()),
-             (; jit=cuTENSOR.JIT_MODE_NONE), (; workspace=cuTENSOR.WORKSPACE_MIN))
+             (; jit=cuTENSOR.JIT_MODE_NONE), (; workspace=cuTENSOR.WORKSPACE_DEFAULT))
     empty!(kept())
     for _ in 1:2                        # the plans are made the first time and found the second time
         @test all(case -> same(; case...), cases)
@@ -165,6 +165,21 @@ end
     @test_throws cuTENSOR.CUTENSORError _contract_axis!(Y, A, X, 1, 1, 1)
 end
 
+# The planner refuses a tensor of seven axes here, with the status of a contraction that the library does not support. No
+# other test plans one.
+cuTENSOR.CuTensorDescriptor(::CUDAExt._AnyStart{T,7}) where {T} = throw(cuTENSOR.CUTENSORError(cuTENSOR.CUTENSOR_STATUS_NOT_SUPPORTED))
+
+@testset "a refused contraction keeps its α and β on the way through ITensors ($T)" for T in (Float64, ComplexF64)
+    i, i′, rest... = ITensors.Index.((5, 4, 2, 3, 2, 1, 2, 3))
+    A, B, C0 = rand(T, 4, 5), rand(T, 5, 2, 3, 2, 1, 2, 3), rand(T, 4, 2, 3, 2, 1, 2, 3)
+    AB = reshape(A * reshape(B, 5, :), size(C0))
+    empty!(kept())
+    for (α, β) in ((1, 0), (0.7, 1), (-2, 0.3))
+        @test Array(_contract!(CuArray(C0), (i′, rest...), CuArray(A), (i′, i), CuArray(B), (i, rest...), α, β)) ≈ α * AB + β * C0
+    end
+    @test isempty(kept())               # all of them were refused
+end
+
 @testset "tasks at the same time" begin
     H, x = dense_operator(ComplexF64, [6, 7, 5], 1:3...; w=2)
     reference = Array(unplanned(H) * x)
@@ -225,6 +240,15 @@ end
     @test (CUDA.@allocated contract()) == sizeof(only(plans()).workspace)   # in each call, 32 MiB on an A4500
     CUDA.synchronize()
     @test length(kept()) == 1 && CUDA.used_memory() <= used
+end
+
+# The library permutes a large block inside. In its default setting it takes room for the whole of both blocks, 137 MiB here.
+@testset "the workspace of a large contraction is bounded" begin
+    A, X = CuArray(rand(ComplexF64, 23, 23)), CuArray(rand(ComplexF64, 23, 23, 8464)); Y = similar(X)     # 68 MiB each
+    contract() = _contract_axis!(Y, A, X, 23)
+    contract(); CUDA.synchronize()
+    @test (CUDA.@allocated contract()) <= 64 * 2^20
+    foreach(CUDA.unsafe_free!, (X, Y))
 end
 
 @testset "a solver on the device takes the same steps" begin
