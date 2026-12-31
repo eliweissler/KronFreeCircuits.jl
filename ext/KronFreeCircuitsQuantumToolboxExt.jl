@@ -554,7 +554,7 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
         lab && isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
         ω = lab ? nothing : _axis_frequencies(sys, node, operator(sys, node))
         F = _bare_driven(sys, drives, node, on, batch, ω)
-        return _bare_qobjevo(F, F.N), Frame(lab ? nothing : _bare_frequencies(ω), false, :bare)
+        return _bare_qobjevo(F, F.N), Frame(lab ? nothing : adapt(Array, F.op.Ω), false, :bare)
     end
     ports = [2π * _dressed_port(sys, k, node, n) for (k, _) in drives]
     if lab
@@ -577,14 +577,13 @@ include("quantumtoolbox/bare_frame.jl")
 # Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: an `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
 # are tuples (operators of different element types), applied by recursion so the loop is unrolled and every product is
 # concretely typed.
-# The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`interaction = false`), which
+# The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`ω === nothing`), which
 # applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
 # On a device the whole of it, in either frame, is one chain of sites (`_driven_sites`). H0 and the ports then serve what reads them
 # one by one, the gradient and the check for skipped pulses, and the buffers here stay empty.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple,S}
     ω::Union{Nothing,Vector{Vector{Float64}}}    # rad/ns for each child, nothing in the lab frame
     Ω::V                 # their sum for each product state, where the states live (empty in the lab frame)
-    interaction::Bool    # false for the lab frame
     ph::C                # e^{−iΩt}
     H0::A                # 2π(H0 − E₀)
     ops::O               # 2π O_k
@@ -598,7 +597,7 @@ end
 function InteractionApply(ω, Ω, H0::KronFreeApply, ops::Tuple, fs::Tuple, c, t)
     sites = _driven_sites(H0, ops, ω)
     X = similar(Ω, ComplexF64, sites === nothing ? length(Ω) : 0, 0)         # sized on the first apply in a frame
-    return InteractionApply(ω, Ω, ω !== nothing, similar(X, size(X, 1)), H0, ops, fs, X, similar(X), sites, c, t)
+    return InteractionApply(ω, Ω, similar(X, size(X, 1)), H0, ops, fs, X, similar(X), sites, c, t)
 end
 
 # The driven Hamiltonian as a chain of sites (src/site_product.jl), for storage whose library contracts an axis in the middle, so on
@@ -637,7 +636,7 @@ end
 
 function _apply!(A::InteractionApply, w, v, α, β)
     A.sites === nothing || return KronFreeCircuits._apply_sites!(w, A.sites, v, A.t, A.c, α, β)
-    if !A.interaction
+    if A.ω === nothing
         _apply!(A.H0, w, v, α, β)
         return _add_drives!(w, v, A.ops, A.c, α)
     end

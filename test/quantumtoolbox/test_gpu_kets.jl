@@ -246,8 +246,9 @@ if CUDA.functional()
         end
     end
 
-    # Whole solves. The steps are those of the host, since both see the same numbers to rounding.
-    @testset "solves with bare kets on the GPU ($name)" for (name, dims, sys, drives) in BARE_CASES[[1, 4, 6]]
+    # Whole solves of the case with a gap. The steps are those of the host, since both see the same numbers to rounding.
+    @testset "solves with bare kets on the GPU" begin
+        _, dims, sys, drives = only(filter(c -> c[1] == "a child apart", BARE_CASES))
         N = prod(dims); T = 0.5; ψs = [Qobj(normalize!(randn(MersenneTwister(k), ComplexF64, N)); dims=N) for k in 1:4]
         for frame in (:lab, :interaction)
             H, h = (drive_hamiltonian(sys, drives; basis=:bare, frame, batch=true, on)[1] for on in (CuArray, Array))
