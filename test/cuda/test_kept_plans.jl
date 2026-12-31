@@ -33,7 +33,7 @@ end
 @testset "kept plans" begin
 
 @testset "same bits as the ITensors mul! ($T)" for T in (Float32, Float64, ComplexF32, ComplexF64)
-    dims = [6, 7, 18, 5]                # the first axis, a middle one in place, a middle one with permutes, and the last
+    dims = [6, 7, 18, 5]                # the first axis, a short and a long one in the middle, and the last
     for axes in (1, 2, 3, 4, 1:4), w in (1, 4)
         H, X = dense_operator(T, dims, axes...; w=w + 2)
         x = view(X, :, 2:w+1); y = view(similar(X), :, 3:w+2)   # both start inside a larger block

@@ -381,7 +381,7 @@ _block_index(H::KronFreeOperator, w::Int) = get!(() -> ITensors.Index(w, "block"
 # NDTensors runs one gemm without hidden permutations or temporaries:
 #   left == 1 (axis k leads in memory):   dst(k', rest) = A(k', k) src(k, rest)
 #   right == 1 (axis k trails in memory): dst(rest, k') = src(rest, k) A(k', k)  (gemm, A transposed)
-#   otherwise, where the backend contracts a middle axis in place (`_contracts_middle_axis`):
+#   otherwise, where the backend contracts a middle axis in place (`_contracts_in_place`):
 #     dst(left, k', right) = A(k', k) src(left, k, right)
 #   and elsewhere axis k is moved to the front through scratch:
 #     dst <- permutedims(src), work(k', rest) = A(k', k) dst(k, rest), dst <- permutedims(work).
@@ -405,7 +405,7 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
         _contract!(dst, (ik′, rest...), data, (ik′, ik), src, (ik, rest...))
     elseif right == 1
         _contract!(dst, (rest..., ik′), src, (rest..., ik), data, (ik′, ik))
-    elseif _contracts_middle_axis(dst, d)
+    elseif _contracts_in_place(dst)
         at(i) = (rest[1:k-1]..., i, rest[k:end]...)
         _contract!(dst, at(ik′), data, (ik′, ik), src, at(ik))
     else
@@ -458,9 +458,9 @@ function _host_alias(A::AbstractArray)
     return unsafe_wrap(Array, p, size(A))
 end
 
-# Whether the contraction backend of this storage contracts an axis of length d in the middle of the state in place,
-# without a permute or a temporary. Extensions add methods for such storage.
-_contracts_middle_axis(::AbstractArray, d::Int) = false
+# Whether the contraction backend of this storage takes an axis in the middle of the state where it is, without a permute
+# or a temporary. Extensions add methods for such storage.
+_contracts_in_place(::AbstractArray) = false
 
 # Y .+= coeff * (⊗ factors) X, chaining factor applications through the two buffers.
 # `other` is free scratch for a dense factor: b2 for the first factor, then the consumed src.

@@ -16,7 +16,19 @@ check_eigenpairs(H::KronFreeOperator{<:CuArray}, E, V; tol) = check_eigenpairs(H
 # The operator `H` with its data and scratch on the device.
 to_device(H::KronFreeOperator) = KronFreeCircuits._on_storage(H, CuArray)
 
-@testset "operator on the device equals host; no device allocation after warm-up" begin
+# The bytes of workspace that cuTENSOR asks for in one application of `H` to `m` columns, contraction by contraction. Each
+# takes its workspace from the pool and gives it back. The plan of the last contraction is the last one of the kept plans.
+function workspaces(H::KronFreeOperator, m::Int)
+    T = eltype(H); x = CUDA.ones(T, prod(H.dims), m); ext = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt)
+    return sum(t.factors for t in H.terms; init=0) do factors
+        sum((f for f in factors if f[2] isa DenseOp); init=0) do (a, op, _)
+            KronFreeOperator(H.dims, [AxisTerm(one(T), [(a, op)])]; hermitian=false, on=CuArray) * x
+            sizeof(ext._kept_plans(cuTENSOR.handle())[end].plan.workspace)
+        end
+    end
+end
+
+@testset "operator on the device equals host; no device allocation after warm-up but workspaces" begin
     rng = MersenneTwister(61)
     dims = [40, 30, 3]
     terms = [AxisTerm(1.0, [(1, DiagonalOp(ComplexF64.(1:40)))]),
@@ -29,15 +41,15 @@ to_device(H::KronFreeOperator) = KronFreeCircuits._on_storage(H, CuArray)
     @test Array(mul!(Yd, Hd, Xd)) ≈ mul!(similar(Xh), Hh, Xh)
     mul!(Yv, Hd, Xv); mul!(Yv, Hd, Xv)
     CUDA.synchronize()
-    @test (CUDA.@allocated mul!(Yv, Hd, Xv)) == 0
+    @test (CUDA.@allocated mul!(Yv, Hd, Xv)) == workspaces(Hd, 4)
     @test diagonal(Hd) ≈ diagonal(Hh)
     # Matrix is host-only by contract: a device operator is rejected with an informative error.
     @test_throws ArgumentError Matrix(Hd)
 end
 
-# A state with many axes. The device contracts a middle axis of up to 16 levels in place, permutes a longer one, and
-# broadcasts on fewer axes. Each axis takes a dense and a diagonal factor, first in its term, where the input may be a
-# view at an offset, and later. No case allocates device memory.
+# A state with many axes. The device contracts every axis in place and broadcasts on fewer axes. Each axis takes a dense
+# and a diagonal factor, first in its term, where the input may be a view at an offset, and later. No case allocates more
+# device memory than the workspaces.
 @testset "every axis of a six-mode state on the device equals host ($T)" for T in (Float64, ComplexF64)
     rng = MersenneTwister(64)
     dims = [3, 2, 16, 1, 17, 2]; N = prod(dims)
@@ -55,8 +67,19 @@ end
             mul!(y, Hd, x)
             @test Array(y) ≈ mul!(zeros(T, N, length(cols)), Hh, X[:, cols])
             CUDA.synchronize()
-            @test (CUDA.@allocated mul!(y, Hd, x)) == 0
+            @test (CUDA.@allocated mul!(y, Hd, x)) == workspaces(Hd, length(cols))
         end
+    end
+end
+
+# A factor is contracted on the axis where it is, whatever its length, so no scratch block takes a permuted state.
+@testset "no permutation of a middle axis on the device" begin
+    for d in (2, 16, 17, 46), T in (Float64, ComplexF64)
+        F = randn(T, d, d); X = randn(T, 6d, 3); terms = [AxisTerm(1.0, [(2, DenseOp(F))])]
+        H = KronFreeOperator([3, d, 2], terms; block_capacity=3, on=CuArray)
+        fill!(H.buf2, NaN)
+        @test Array(H * CuArray(X)) ≈ KronFreeOperator([3, d, 2], terms) * X
+        @test all(isnan, Array(H.buf2))
     end
 end
 
@@ -509,7 +532,7 @@ end
 
 # ---- Real arithmetic on the device (plan 3, Task 8) ----
 
-@testset "real operator on the device equals host; no device allocation after warm-up (real)" begin
+@testset "real operator on the device equals host; no device allocation after warm-up but workspaces (real)" begin
     rng = MersenneTwister(81)
     dims = [40, 30, 3]
     terms = [AxisTerm(1.0, [(1, DiagonalOp(collect(1.0:40)))]),
@@ -528,8 +551,8 @@ end
     mul!(Yv, Hd, Xv); mul!(Yv, Hd, Xv)
     @test Array(Yv) ≈ (Hh * Xh[:, 2:5])
     CUDA.synchronize()
-    @test (CUDA.@allocated mul!(Yd, Hd, Xd)) == 0                        # a block
-    @test (CUDA.@allocated mul!(Yv, Hd, Xv)) == 0                        # an offset column view
+    @test (CUDA.@allocated mul!(Yd, Hd, Xd)) == workspaces(Hd, 6)       # a block
+    @test (CUDA.@allocated mul!(Yv, Hd, Xv)) == workspaces(Hd, 4)       # an offset column view
     @test diagonal(Hd) ≈ diagonal(Hh)
     @test eltype(diagonal(Hd)) === Float64
     @test_throws ArgumentError Matrix(Hd)
