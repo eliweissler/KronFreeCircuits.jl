@@ -577,12 +577,12 @@ include("quantumtoolbox/bare_frame.jl")
 # Dressed: H0 is diagonal and drops out, and the rest is a `DressedInteraction`. Bare: an `InteractionApply`, which forms the phase vector once per call and lets its buffers follow the block width. The drives
 # are tuples (operators of different element types), applied by recursion so the loop is unrolled and every product is
 # concretely typed.
-# The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`ω === nothing`), which
+# The driven bare Hamiltonian of the lab frame is the same callable with the frame off (`isempty(ω)`), which
 # applies 2π(H0 − E₀) + Σ_k f_k(t) 2π O_k straight into the output, with no phases and no buffers of its own.
 # On a device the whole of it, in either frame, is one chain of sites (`_driven_sites`). H0 and the ports then serve what reads them
 # one by one, the gradient and the check for skipped pulses, and the buffers here stay empty.
 mutable struct InteractionApply{V,C,M,A<:KronFreeApply,O<:Tuple,F<:Tuple,S}
-    ω::Union{Nothing,Vector{Vector{Float64}}}    # rad/ns for each child, nothing in the lab frame
+    ω::Vector{Vector{Float64}}    # rad/ns for each child, empty in the lab frame
     Ω::V                 # their sum for each product state, where the states live (empty in the lab frame)
     ph::C                # e^{−iΩt}
     H0::A                # 2π(H0 − E₀)
@@ -608,7 +608,7 @@ function _driven_sites(H0::KronFreeApply, ops::Tuple, ω)
     KronFreeCircuits._contracts_in_place(H.diag) && any(O -> O.H.bands === nothing, (H0, ops...)) || return nothing
     term(t, k, scale) = (scale * t.coeff, k, [(a, KronFreeCircuits.dense(op)) for (a, op) in t.factors])
     terms = [[term(t, 0, H0.scale) for t in H.terms]; [term(t, k, O.scale) for (k, O) in enumerate(ops) for t in KronFreeCircuits._axis_terms(O.H)]]
-    ω = something(ω, zeros.(H.dims))
+    isempty(ω) && (ω = zeros.(H.dims))                       # the lab frame
     return KronFreeCircuits._SiteProduct(H.on, H.dims, terms, ω, H0.scale .* (Array(H.diag) .- H0.shift) .- _bare_frequencies(ω))
 end
 _op_storage(A::InteractionApply) = _op_storage(A.H0)
@@ -636,7 +636,7 @@ end
 
 function _apply!(A::InteractionApply, w, v, α, β)
     A.sites === nothing || return KronFreeCircuits._apply_sites!(w, A.sites, v, A.t, A.c, α, β)
-    if A.ω === nothing
+    if isempty(A.ω)
         _apply!(A.H0, w, v, α, β)
         return _add_drives!(w, v, A.ops, A.c, α)
     end
@@ -819,7 +819,8 @@ function _bare_driven(sys::System, drives, node::Node, on, batch::Bool, ω)
     H = _on_storage(operator(sys, node), on)
     N = size(H, 1)
     ops = Tuple(KronFreeApply(port_operator(sys, k, node; on), 2π, 0.0) for (k, _) in drives)
-    Ω = ω === nothing ? similar(H.diag, Float64, 0) : adapt(on, _bare_frequencies(ω))
+    ω = something(ω, Vector{Float64}[])                      # one type for both frames
+    Ω = isempty(ω) ? similar(H.diag, Float64, 0) : adapt(on, _bare_frequencies(ω))
     A = InteractionApply(ω, Ω, KronFreeApply(H, 2π, _ground_energy(sys, node)), ops, Tuple(AnyDrive(f) for (_, f) in drives),
                          zeros(ComplexF64, length(drives)), 0.0)
     return KronFreeSciMLOperator(A, N, batch; hermitian=isempty(drives), constant=false)
