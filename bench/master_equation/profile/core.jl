@@ -86,8 +86,10 @@ function run(io, m, dev; budget)
         src = X4; dst, other = b1, b2
         for (a, op, data) in t.factors
             s, d_, o_ = src, dst, other
-            row(io, "$tag    term $k factor on axis $a (_apply_dense!, ITensors)", tmx(() -> KF._apply_dense!(d_, data, s, a, H, o_)))
-            KF._apply_dense!(d_, data, s, a, H, o_)
+            contract() = KF._contracts_in_place(d_) ? KF._contract_axis!(d_, data, s, KF._axis_layout(s, a)[1]) :
+                         KF._apply_dense!(d_, data, s, a, H, o_)
+            row(io, "$tag    term $k factor on axis $a (ITensors)", tmx(contract))
+            contract()
             src = dst; dst, other = other, dst
         end
         s = src

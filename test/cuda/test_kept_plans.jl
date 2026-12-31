@@ -1,5 +1,5 @@
 using Test, LinearAlgebra, Random, CUDA, cuTENSOR, KronFreeCircuits
-using KronFreeCircuits: AxisTerm, DenseOp, DiagonalOp, KronFreeOperator, ITensors, _OperatorTerm, _contract!, _share, solve
+using KronFreeCircuits: AxisTerm, DenseOp, DiagonalOp, KronFreeOperator, ITensors, _OperatorTerm, _contract!, _contract_axis!, _share, solve
 
 const CUDAExt = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt)
 kept() = CUDAExt._kept_plans(cuTENSOR.handle())                 # the plans of this task
@@ -119,12 +119,50 @@ end
     @test length(kept()) == 1
 end
 
+# C = α A B + β C on labels in an order that no single matrix product has.
+@testset "one plan serves every α and β ($T)" for T in (Float32, Float64, ComplexF32, ComplexF64)
+    i, j, k, l = ITensors.Index.((8, 6, 4, 5))
+    A, B, C0 = rand(T, 8, 6), rand(T, 5, 6, 4), rand(T, 5, 8, 4)
+    AB = stack(B[:, :, c] * transpose(A) for c in 1:4)
+    dA, dB = CuArray(A), CuArray(B)
+    contract(C, αβ...) = Array(_contract!(CuArray(C), (l, i, k), dA, (i, j), dB, (l, j, k), αβ...))
+    numbers = T <: Complex ? (1, 0, -0.5, 0.3 - 2im) : (1, 0, -0.5, 3)
+    empty!(kept())
+    for α in numbers, β in numbers
+        @test contract(C0, α, β) ≈ T(α) * AB + T(β) * C0
+    end
+    @test contract(C0) ≈ AB                                     # overwrites when no numbers are given
+    # β = 0 overwrites whatever the output held.
+    for junk in (NaN, Inf), α in (1, -0.5)
+        @test contract(fill(T(junk), size(C0)), α, 0) ≈ T(α) * AB
+    end
+    @test length(kept()) == 1
+    T <: Real && @test_throws InexactError contract(C0, 1im, 0)
+end
+
+@testset "a product on one axis with a matrix that is not square ($T)" for T in (Float64, ComplexF32), (p, r, r′, q) in ((4, 6, 9, 5), (1, 6, 2, 5), (4, 6, 9, 1), (1, 6, 2, 1))
+    M, X, Y0 = rand(T, r′, r), rand(T, p, r, q), rand(T, p, r′, q)
+    MX = stack(X[:, :, c] * transpose(M) for c in 1:q)
+    @test Array(_contract_axis!(CuArray(Y0), CuArray(M), CuArray(X), p, 0.7, -2)) ≈ T(0.7) * MX - 2Y0
+    @test Array(_contract_axis!(CuArray(fill(T(NaN), p, r′, q)), CuArray(M), CuArray(X), p)) ≈ MX
+    @test _contract_axis!(copy(Y0), M, X, p, 0.7, -2) ≈ T(0.7) * MX - 2Y0          # the host takes the same form
+    for on in (Array, CuArray)
+        @test_throws DimensionMismatch _contract_axis!(on(Y0), on(M), on(X), 7)                     # X is no multiple of 7
+        @test_throws DimensionMismatch _contract_axis!(on(zeros(T, p, r′, q + 1)), on(M), on(X), p)
+    end
+    x = CuArray(X); @test_throws ArgumentError _contract_axis!(x, CuArray(M[1:min(r, r′), 1:min(r, r′)]), x, length(X) ÷ min(r, r′))
+end
+
 @testset "ITensors takes a contraction that cuTENSOR refuses" begin
     empty!(kept())
     H, x = dense_operator(ComplexF64, [6, 5], 1)
     @test apply(H, x) == (true, 1)
-    CUDA.unsafe_free!(only(plans()))    # a destroyed plan stands for every contraction that the library refuses
-    @test apply(H, x) == (true, 0)
+    CUDA.unsafe_free!(only(plans()))    # a destroyed plan stands for a contraction that the library does not do
+    A, X, Y = CuArray(rand(ComplexF64, 6, 6)), reshape(x, 1, 6, 5), CuArray(rand(ComplexF64, 1, 6, 5)); Y0 = Array(Y)
+    @test Array(_contract_axis!(Y, A, X, 1)) ≈ reshape(Array(A) * reshape(Array(X), 6, 5), 1, 6, 5)
+    # The library does not say what it left in the output, so a sum is not started again.
+    copyto!(Y, Y0)
+    @test_throws cuTENSOR.CUTENSORError _contract_axis!(Y, A, X, 1, 1, 1)
 end
 
 @testset "tasks at the same time" begin

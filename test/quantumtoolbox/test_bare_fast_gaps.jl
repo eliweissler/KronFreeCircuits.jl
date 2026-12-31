@@ -1339,14 +1339,15 @@ end
 end
 
 # ---- the scratch an object holds. An operator with a program is never applied through the core, so it keeps the
-# scratch of one column. S1 and S2 are N × N only when a step reads or writes them, so on the device, where a term of
-# two factors takes no adjoint pass, S2 is empty for a node of two children.
+# scratch of one column, and on the device its second array is empty. S1 and S2 are N × N only when a step reads or
+# writes them, so on the device, where a term of two factors takes no adjoint pass, S2 is empty for a node of two children.
 @testset "bare kernels=:fast, the scratch an object holds" begin
     sys, ch, terms, hd, kw = mt_model(); dr = mt_drives(ch, hd); N = 12
     for on in MT_DEVICES, noise in (true, false)
         F = mt_fast(first(drive_liouvillian(sys, dr; basis=:bare, on, kernels=:fast, (noise ? kw : (;))...)))
-        @test F.H0 !== nothing && size(F.ref.H0.buf1, 3) == 1 && size(F.ref.H0.buf2, 3) == 1
-        @test all(k -> F.drives[k] === nothing || (size(F.ref.ops[k].buf1, 3) == 1 && size(F.ref.ops[k].buf2, 3) == 1), eachindex(F.drives))
+        one_column(O) = size(O.buf1, 3) == 1 && size(O.buf2, 3) == (on === Array ? 1 : 0)
+        @test F.H0 !== nothing && one_column(F.ref.H0)
+        @test all(k -> F.drives[k] === nothing || one_column(F.ref.ops[k]), eachindex(F.drives))
         @test any(!isnothing, F.drives)
         steps = [F.H0; reduce(vcat, filter(!isnothing, F.drives)); F.noise]
         named(k) = any(s -> s.src == k || s.dst == k, steps)

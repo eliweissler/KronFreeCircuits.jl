@@ -72,15 +72,40 @@ end
     end
 end
 
-# A factor is contracted on the axis where it is, whatever its length, so no scratch block takes a permuted state.
-@testset "no permutation of a middle axis on the device" begin
-    for d in (2, 16, 17, 46), T in (Float64, ComplexF64)
-        F = randn(T, d, d); X = randn(T, 6d, 3); terms = [AxisTerm(1.0, [(2, DenseOp(F))])]
-        H = KronFreeOperator([3, d, 2], terms; block_capacity=3, on=CuArray)
-        fill!(H.buf2, NaN)
-        @test Array(H * CuArray(X)) ≈ KronFreeOperator([3, d, 2], terms) * X
-        @test all(isnan, Array(H.buf2))
+# The last dense factor of a term adds to the output, which may have held anything, and the other factors take turns in the
+# scratch arrays. So one array serves terms of two factors and the second one is made for longer terms only.
+@testset "terms contract into the output ($T, state $S)" for T in (Float64, ComplexF64), S in (Float64, ComplexF64)
+    rng = MersenneTwister(83); dims = [3, 18, 4, 2]; N = prod(dims)
+    dense_(k) = (k, DenseOp(randn(rng, T, dims[k], dims[k])))
+    banded(k) = (k, BandedOp(dims[k], [-1, 0, 1], [randn(rng, dims[k]) for _ in 1:3]))
+    diagonal_(k) = (k, DiagonalOp(randn(rng, dims[k])))
+    c() = randn(rng, T); term(fs...) = AxisTerm(c(), [fs...])
+    cases = [("first axis", 0, [term(dense_(1))]), ("middle axis", 0, [term(dense_(2))]), ("last axis", 0, [term(dense_(4))]),
+             ("two factors", 1, [term(dense_(1), dense_(2))]), ("dense before banded", 1, [term(dense_(2), banded(3))]),
+             ("banded before dense", 1, [term(banded(2), dense_(3))]), ("dense before diagonal", 1, [term(dense_(2), diagonal_(4))]),
+             ("no dense factor beside a dense one", 1, [term(banded(2)), term(dense_(1))]),
+             ("three factors", 2, [term(dense_(1), banded(2), dense_(4))]), ("four factors", 2, [term(dense_.(1:4)...)]),
+             ("many terms", 2, [term(dense_(2)), term(dense_(1), dense_(4)), term(diagonal_(3)), term(dense_.(1:3)...), term(dense_(2))])]
+    @testset "$name" for (name, scratch, terms) in cases
+        Hh = KronFreeOperator(dims, terms; constant=0.3, block_capacity=5, hermitian=false)
+        Hd = KronFreeOperator(dims, terms; constant=0.3, block_capacity=5, hermitian=false, on=CuArray)
+        for m in (1, 5, 3)
+            x = randn(rng, S, N, m + 2); y = CuArray(fill(promote_type(T, S)(NaN), N, m + 2))
+            for _ in 1:2
+                @test Array(mul!(view(y, :, 2:m+1), Hd, view(CuArray(x), :, 3:m+2))) ≈ Hh * x[:, 3:m+2]
+            end
+            @test all(isnan, Array(y)[:, [1, m + 2]])                               # nothing beside the view
+        end
+        @test size(Hd.buf1, 5) == 5 && isempty(Hd.buf2) == (scratch < 2)
+        @test Array(Hd * CuArray(ones(S, N))) ≈ Hh * ones(S, N)                      # a vector
     end
+end
+
+# An output in another precision than the operator cannot take a contraction. It takes the sum of a finished term.
+@testset "an output of another element type" begin
+    rng = MersenneTwister(84); terms = [AxisTerm(0.7, [(1, DenseOp(randn(rng, 4, 4))), (2, DenseOp(randn(rng, 5, 5)))])]
+    Hh, Hd = (KronFreeOperator([4, 5, 2], terms; constant=0.1, on) for on in (Array, CuArray)); x = randn(rng, 40)
+    @test Array(mul!(CUDA.fill(NaN32, 40), Hd, CuArray(x))) ≈ Float32.(Hh * x)
 end
 
 @testset "cosphi and sinphi on the device equal host" begin
@@ -252,10 +277,8 @@ end
         @test Array(Y) ≈ ref * Array(X)
         @test Array(Xp) == saved
         @test all(==(-5), Array(Yp)[:, [1, 2, w + 3]])
-        @test haskey(H.blockinds, w)
-        @test KronFreeCircuits.ITensors.dim(H.blockinds[w]) == w
     end
-    @test size(H.buf1, 4) == 12                                         # grown once, retained
+    @test size(H.buf1, 4) == 12 && size(H.buf2, 4) == 12                # grown once, retained
     # Vector versus one-column-matrix calls give the same result.
     x = CuArray(randn(rng, ComplexF64, N))
     @test Array(H * x) ≈ ref * Array(x)
@@ -263,9 +286,8 @@ end
     # Overlapping input/output views are rejected.
     Z = CuArray(randn(rng, ComplexF64, N, 4))
     @test_throws ArgumentError mul!(view(Z, :, 1:2), H, view(Z, :, 2:3))
-    # After warm-up within capacity: buffers and block indices are reused, and no device memory
-    # is allocated, whatever the block width.
-    b1, b2, i3, i8 = H.buf1, H.buf2, H.blockinds[3], H.blockinds[8]
+    # After warm-up within capacity: buffers are reused, and no device memory is allocated, whatever the block width.
+    b1, b2 = H.buf1, H.buf2
     allocs = Dict{Int,Int}()
     for w in (3, 8)
         X = view(CuArray(randn(rng, ComplexF64, N, w + 2)), :, 2:w+1); Y = similar(X, N, w)
@@ -275,7 +297,7 @@ end
         @test Array(Y) ≈ ref * Array(X)
     end
     @test allocs[3] == 0 && allocs[8] == 0     # CUDA.@allocated counts device memory only, no host metadata
-    @test H.buf1 === b1 && H.buf2 === b2 && H.blockinds[3] === i3 && H.blockinds[8] === i8
+    @test H.buf1 === b1 && H.buf2 === b2
 end
 
 @testset "O4: fused diagonal and cancellation" begin

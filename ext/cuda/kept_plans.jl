@@ -32,9 +32,11 @@ Base.size(A::_AnyStart) = size(A.parent)
 cuTENSOR.CuTensorDescriptor(A::_AnyStart{T}) where {T} =
     cuTENSOR.CuTensorDescriptor(collect(Int64, size(A)), collect(Int64, strides(A.parent)), T, UInt32(sizeof(T)))
 
-# C = A * B with a kept plan and tuples of labels. The key has everything that `plan_contraction` reads from its
-# arguments. It also has the stream, because cuTENSOR does not say that one plan may run on two streams at once.
-function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alabels, B::AbstractArray{T}, Blabels;
+# C = α A B + β C with a kept plan and tuples of labels. The key has everything that `plan_contraction` reads from its
+# arguments. It also has the stream, because cuTENSOR does not say that one plan may run on two streams at once. α and β are
+# arguments of the contraction and not of the plan, and the library documents that β = 0 ignores NaN in C.
+function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alabels, B::AbstractArray{T}, Blabels,
+                         α::Number=true, β::Number=false;
                          jit=cuTENSOR.JIT_MODE_DEFAULT, workspace=cuTENSOR.WORKSPACE_DEFAULT) where {T}
     h = cuTENSOR.handle()
     plans = _kept_plans(h)
@@ -55,21 +57,23 @@ function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alab
     # The workspace is there for this call only. Its allocation may reclaim memory, after which `cuTENSOR.handle()` is
     # another handle than the one of the plan.
     buffer = similar(plan.workspace)
-    cuTENSOR.cutensorContract(h, plan, Ref(one(T)), A, B, Ref(zero(T)), C, C, buffer, sizeof(buffer), stream())
+    cuTENSOR.cutensorContract(h, plan, Ref(T(α)), A, B, Ref(T(β)), C, C, buffer, sizeof(buffer), stream())
     CUDA.unsafe_free!(buffer)
     return nothing
 end
 
 # The same arrays, shapes and labels as the ITensors `mul!` hands to cuTENSOR. The ITensors method still does the
-# contractions of arrays with different element types, which are converted first, and those that cuTENSOR refuses.
-function _contract!(C::CuArray{T}, Cinds, A::CuArray{T}, Ainds, B::CuArray{T}, Binds) where {T<:CUDA.CUBLAS.CublasFloat}
+# contractions of arrays with different element types, which are converted first, and those that cuTENSOR refuses. After an
+# error with β ≠ 0 the output may hold a part of the sum, so only the status "not supported" goes on to ITensors then.
+function _contract!(C::CuArray{T}, Cinds, A::CuArray{T}, Ainds, B::CuArray{T}, Binds,
+                    α::Number=true, β::Number=false) where {T<:CUDA.CUBLAS.CublasFloat}
     Clabels, Alabels, Blabels = ITensors.compute_contraction_labels(Cinds, Ainds, Binds)
     shaped(X, inds) = reshape(X, ITensors.dim.(inds))
     try
-        _contract_kept!(shaped(C, Cinds), Clabels, shaped(A, Ainds), Alabels, shaped(B, Binds), Blabels)
+        _contract_kept!(shaped(C, Cinds), Clabels, shaped(A, Ainds), Alabels, shaped(B, Binds), Blabels, α, β)
         return C
     catch e
-        e isa cuTENSOR.CUTENSORError || rethrow()
+        e isa cuTENSOR.CUTENSORError && (iszero(β) || e.code == cuTENSOR.CUTENSOR_STATUS_NOT_SUPPORTED) || rethrow()
     end
-    return @invoke _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds)
+    return @invoke _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds, α::Number, β::Number)
 end
