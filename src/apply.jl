@@ -361,8 +361,9 @@ Base.size(H::KronFreeOperator, i::Integer) = size(H)[i]
 Base.eltype(H::KronFreeOperator) = eltype(H.diag)
 LinearAlgebra.ishermitian(H::KronFreeOperator) = H.hermitian
 
-# The two scratch arrays of an operator with the diagonal `diag`. Where contractions go into the output (`_add_term!`), only
-# a term of three or more factors needs the second one, so it starts with no columns.
+# The two scratch arrays of an operator with the diagonal `diag`. Where contractions go into the output (`_add_term!`), a
+# term needs the second one only for two or more factors besides its last dense one, so it starts with no columns.
+# `_accumulate_term!` always takes both.
 _scratch(diag::AbstractVector, shape::Tuple) =
     (similar(diag, shape), similar(diag, _contracts_in_place(diag) ? (shape[1:end-1]..., 0) : shape))
 
@@ -384,8 +385,9 @@ _active_buffer(buf::AbstractArray, shape::Tuple) =
 _block_index(H::KronFreeOperator, w::Int) = get!(() -> ITensors.Index(w, "block"), H.blockinds, w)
 
 # dst = M applied along axis k of src, M = data (the factor matrix, stored like dst), as an
-# ITensor contraction into wrappers of the arrays themselves (no copies, no result ITensor), for
-# storage whose backend does not take a middle axis where it is (`_contracts_in_place`).
+# ITensor contraction into wrappers of the arrays themselves (no copies, no result ITensor). It is
+# for `_accumulate_term!`, where the backend of the output does not take a middle axis where it is
+# (`_contracts_in_place`) or the output has another element type than the operator.
 # Every wrapper lists its indices in storage order, and the operator is A = M[k', k], so
 # NDTensors runs one gemm without hidden permutations or temporaries:
 #   left == 1 (axis k leads in memory):   dst(k', rest) = A(k', k) src(k, rest)
