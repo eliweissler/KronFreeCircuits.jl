@@ -50,9 +50,9 @@ end
 # `terms` are (a, j, [(child, F), …]) with j = 0 for a term without a drive. `ω` has the frequencies of each child and D the
 # diagonal, whose precision is that of the whole. All of it is stored as `on`.
 function _SiteProduct(on, dims, terms, ω, D::AbstractVector; limit::Int=_FUSED_SIZE)
-    all(((_, _, Fs),) -> !isempty(Fs), terms) || throw(ArgumentError("a term without a factor belongs to the diagonal"))
-    all(size(F) == (dims[a], dims[a]) for (_, _, Fs) in terms for (a, F) in Fs) && prod(dims) == length(D) ||
-        throw(DimensionMismatch("the factors or the diagonal do not fit children of $dims states"))
+    all(((_, _, Fs),) -> !isempty(Fs) && allunique(first.(Fs)), terms) || throw(ArgumentError("a term needs a factor, and one for each child at most"))
+    all(size(F) == (dims[a], dims[a]) for (_, _, Fs) in terms for (a, F) in Fs) && length.(ω) == dims && prod(dims) == length(D) ||
+        throw(DimensionMismatch("the factors, the frequencies or the diagonal do not fit children of $dims states"))
     T = complex(eltype(D)); K = 1 + maximum(t -> t[2], terms; init=0)
     groups = _neighbor_groups(dims, sort!(unique!([a for (_, _, Fs) in terms for (a, _) in Fs])), limit); n = length(groups)
     # the factors of each term on the groups that it touches, the first child of a group fastest
@@ -90,7 +90,8 @@ function _set_tables!(S::_SiteProduct, parts::AbstractVector{NTuple{K,T}}, t, c)
     S.tables .= _table_entry.(parts, S.turns, Ref(values), real(T)(t))
     return S.tables
 end
-@inline _table_entry(parts, turn, values, t) = cis(turn * t) * sum(map(*, parts, values))
+# `ntuple` and not `map`, which makes an array of tuples from 32 entries on. A device cannot do that.
+@inline _table_entry(parts::NTuple{K}, turn, values, t) where {K} = cis(turn * t) * sum(ntuple(j -> parts[j] * values[j], Val(K)))
 
 # Y = α H(t) X + β Y for a state with the children as its first axes and anything behind them. The diagonal part goes into Y
 # first. Each site but the last writes to scratch, and the last one adds to Y. An application writes to the tables and the scratch,
@@ -110,10 +111,12 @@ function _apply_sites!(Y::AbstractArray, S::_SiteProduct, X::AbstractArray, t::R
     else
         y .= α .* S.D .* x .+ β .* y
     end
+    from = vec(X)                                       # vectors throughout, so that the types in the loop are known
     for (i, s) in enumerate(S.sites)
-        W = reshape(view(S.tables, s.entries), s.size * s.bond, :)
-        to, numbers = i == length(S.sites) ? (Y, (α, true)) : (_scratch!(S, i, length(Y)), (true, false))
-        X = _contract_axis!(to, W, X, s.p, numbers...; lead=size(W, 2) ÷ s.size, s.gap)
+        W = reshape(view(S.tables, s.entries), s.size * s.bond, :); done = i == length(S.sites)
+        to = done ? vec(Y) : _scratch!(S, i, length(Y))
+        _contract_axis!(to, W, from, s.p, done ? T(α) : one(T), T(done); lead=size(W, 2) ÷ s.size, s.gap)
+        from = to
     end
     return Y
 end

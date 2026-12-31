@@ -21,7 +21,7 @@ end
 
 # The bond has one value for the terms that have not begun, one for each left part that is open, and one for those that are done.
 @testset "terms share what is open between two sites" begin
-    n = [rand(d, d) for d in (3, 4, 3, 4)]; ω, D, dims = zeros.((3, 4, 3, 4)), zeros(144), [3, 4, 3, 4]
+    n = [rand(d, d) for d in (3, 4, 3, 4)]; dims = [3, 4, 3, 4]; ω, D = zeros.(dims), zeros(144)
     pair(a, b) = (0.3, 0, [(a, n[a]), (b, n[b])]); one(a, k) = (1.0, k, [(a, n[a])])
     bonds(terms, limit) = [s.bond for s in _SiteProduct(Array, dims, terms, ω, D; limit).sites]
     star = [pair(1, 2), pair(1, 3), pair(1, 4), pair(2, 3), pair(2, 4), pair(3, 4), one(1, 1), one(4, 2)]

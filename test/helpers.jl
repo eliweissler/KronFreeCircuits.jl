@@ -822,10 +822,16 @@ end
 function check_site_product_states(on)
     rng = MersenneTwister(5); dims = [3, 4, 2, 3]; N = 72; terms = _site_terms(rng, dims, [(1, 2), (2, 4), (1, 3, 4)], [(1,), (4,)]); ω = [40 .* rand(rng, d) for d in dims]
     D = randn(rng, N); sites(D) = KronFreeCircuits._SiteProduct(on, dims, terms, ω, D; limit=1); S = sites(D); c = [0.7, -0.2im]
-    H(t) = _site_matrix(dims, terms, ω, D, t, c); X = randn(rng, ComplexF64, N, 6); dX = on(X)
+    H(t, c=c) = _site_matrix(dims, terms, ω, D, t, c); X = randn(rng, ComplexF64, N, 6); dX = on(X)
     apply(Y, S, X, t, numbers...) = KronFreeCircuits._apply_sites!(Y, S, X, t, numbers...)
     for m in (3, 6, 3, 6, 1)
         @test Array(apply(on(zeros(ComplexF64, N, m)), S, dX[:, 1:m], 0.4, c, true, false)) ≈ H(0.4) * X[:, 1:m] rtol = 1e-13
+    end
+    @test Array(apply(similar(dX), S, dX, 0.4, [-1.1, 0.3im], true, false)) ≈ H(0.4, [-1.1, 0.3im]) * X rtol = 1e-13      # other drives at the same time
+    # From 32 entries on Julia has another `map` for tuples, which a device cannot run. So many drives come with 31 of them.
+    many = [(1.0 / k, k, [(mod1(k, 4), rand(rng, ComplexF64, dims[mod1(k, 4)], dims[mod1(k, 4)]))]) for k in 1:40]; cs = randn(rng, ComplexF64, 40)
+    for n in (31, 40)
+        @test Array(apply(similar(dX), KronFreeCircuits._SiteProduct(on, dims, many[1:n], ω, D), dX, 0.4, cs[1:n], true, false)) ≈ _site_matrix(dims, many[1:n], ω, D, 0.4, cs) * X rtol = 1e-13
     end
     # Views, real states and an output in single precision are taken too.
     dY = on(zeros(ComplexF64, N, 6)); apply(view(dY, :, 1:2:5), S, view(dX, :, 2:2:6), 0.4, c, true, false)
@@ -851,4 +857,6 @@ function check_site_product_states(on)
     @test_throws DimensionMismatch apply(dY, S, dX, 0.4, c[1:1], true, false)
     @test_throws ArgumentError KronFreeCircuits._SiteProduct(on, dims, [(1.0, 1, Tuple{Int,Matrix{Float64}}[])], ω, D)
     @test_throws DimensionMismatch KronFreeCircuits._SiteProduct(on, dims, [(1.0, 0, [(1, rand(4, 4))])], ω, D)
+    @test_throws ArgumentError KronFreeCircuits._SiteProduct(on, dims, [(1.0, 0, [(1, rand(3, 3)), (1, rand(3, 3))])], ω, D)          # two factors on one child
+    for wrong in (ω[[2, 1, 3, 4]], ω[1:3], [ω; [zeros(1)]]); @test_throws DimensionMismatch KronFreeCircuits._SiteProduct(on, dims, terms, wrong, D); end
 end

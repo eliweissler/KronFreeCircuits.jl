@@ -444,16 +444,14 @@ end
 # Y[p, r′, q] = α Σ_r M[r′, r] X[p, r, q] + β Y[p, r′, q], the product on one axis where it is. `p` is the length of all axes
 # before it, and all axes after it make up q. M need not be square. The axis r may lie in two parts, the first of length `lead`,
 # with an axis of length `gap` between them that M leaves alone. That one comes before r′ in the output, so X[p, lead, gap, rest, q]
-# gives Y[p, gap, r′, q].
+# gives Y[p, gap, r′, q]. All indices are given, also those of length 1, so that their number is known when this is compiled.
 function _contract_axis!(Y::AbstractArray, M::AbstractMatrix, X::AbstractArray, p::Int, α::Number=true, β::Number=false;
                          lead::Int=1, gap::Int=1)
     r′, r = size(M)
     Base.mightalias(Y, X) && throw(ArgumentError("_contract_axis!: Y must not alias X"))
     isempty(Y) && return Y
-    gap == 1 && (lead = 1)                                              # nothing lies between the two parts
-    j′, j = ITensors.Index.((r′, r ÷ lead))                             # `_contract!` throws where the lengths do not fit
-    i, l, g, k = map(n -> n == 1 ? () : (ITensors.Index(n),), (p, lead, gap, length(X) ÷ (p * gap * r)))
-    return _contract!(Y, (i..., g..., j′, k...), M, (j′, l..., j), X, (i..., l..., g..., j, k...), α, β)
+    i, l, g, j, j′, k = ITensors.Index.((p, lead, gap, r ÷ lead, r′, length(X) ÷ (p * gap * r)))      # `_contract!` throws where the lengths do not fit
+    return _contract!(Y, (i, g, j′, k), M, (j′, l, j), X, (i, l, g, j, k), α, β)
 end
 
 # Below this many entries the permutes and the accumulation run as serial Base `permutedims!` and broadcasts (which
