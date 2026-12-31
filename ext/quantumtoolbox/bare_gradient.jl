@@ -90,8 +90,9 @@ function _warn_start(run, loss, ψ0, V)
     (loss isa OwnStart || size(V, 2) < size(V, 1)) && return nothing
     clear(ψ) = V * ψ ≈ ψ || count(!iszero, ψ) > 1 && any(==(ψ), eachcol(V))
     all(clear, eachcol(Array(ψ0.data))) || @warn "evolution_gradient: ψ0 is read as amplitudes on the $(size(V, 1)) product states. " *
-        "The node keeps as many dressed states, so a state of the dressed basis fits too and gives a wrong loss. A gate_loss, or " *
-        "columns of eigenvectors(sys, node) as ψ0, avoid the question" maxlog=_warnings(run) _id=(:start_state, run)
+        "The node keeps as many dressed states, so a state of the dressed basis fits too and gives a wrong loss. Ignore this if ψ0 comes " *
+        "from qt_ket with basis=:bare or from columns of eigenvectors(sys, node). A gate_loss never " *
+        "warns" maxlog=_warnings(run) _id=(:start_state, run)
     return nothing
 end
 
@@ -152,7 +153,7 @@ _on_child(P, v, c) = reshape(permutedims(reshape(P * _by_child(v, c), c.n, c.lef
 
 function _warn_children(run, reached, children)
     for (p, c) in zip(reached, children)
-        p > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(p; sigdigits=2)) in the highest " *
+        p > TOP_POPULATION && @warn "$(_evolution(run)) reaches population $(round(p; sigdigits=2)) in the highest " *
             "quarter of the $(c.n) states of the child on modes $(c.modes), which may be too few. $(c.cure) and " *
             "compare" maxlog=_warnings(run) _id=(c.modes, run)
     end

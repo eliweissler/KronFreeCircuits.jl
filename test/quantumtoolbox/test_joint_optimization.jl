@@ -79,6 +79,10 @@ end
     @test r.check ≈ r.value rtol = 1e-3
     still = jo_run(; callback=at_once)                                     # nothing moved
     @test still.sys === JO_SYS && still.circuit == JO_θ[keys(JO_CIRCUIT)]
+    # with these limits the smooth map is off in the last digit at the start, and the circuit must be the given one all the same
+    off = (E_L=(0.59, 1.7),); q = only(OP_X._circuit_parameters(off, JO_SYS, [JO_FLUX], [(JO_PULSE, jo_flux)], :dressed))
+    @test 0 < abs(first(OP_X._moved(q, 0.0, true)) - 0.8) < 1e-15
+    same = jo_run(; circuit=off, callback=at_once); @test same.sys === JO_SYS && same.circuit.E_L == 0.8
     fixed = optimize_pulse(JO_X, JO_SYS, JO_DRIVES; max_amplitude=0.5, maxiters=2)
     @test fixed.sys === JO_SYS && fixed.circuit === nothing
     tuned = @test_logs jo_run(; free=(), maxiters=5)                       # the circuit alone, and nothing to warn about
@@ -93,7 +97,8 @@ end
     gate, given = gate_loss(GL_X, MG_LABELS), JO_TRANSMONS; own(ψ) = (0.0, zero(ψ))
     r = ps_quietly(() -> optimize_pulse(gate, given, JO_JUNCTION_DRIVES; max_amplitude=0.5, free=(:cosine,), maxiters=1, circuit=(E_J1=(25.0, 40.0), g=(0.1, 0.4))))
     a, b = r.circuit, given.θ; @test a.E_J1 != b.E_J1 && a.g != b.g
-    says = ["ArgumentError", "$(JO_JUNCTION[1])", "E_J1 = $(a.E_J1) and not $(b.E_J1)", "g = $(a.g) and not $(b.g)", "sys of the result", "result.pulses", "map(pulse(t), sys.θ)"]
+    says = ["ArgumentError", "$(JO_JUNCTION[1])", "E_J1 = $(a.E_J1) and not $(b.E_J1)", "g = $(a.g) and not $(b.g)",
+            "sys of the result", "result.pulses", "map(pulse(t), sys.θ)"]
     byhand = [key => ((p, t) -> d[2](r.pulses[1](t), given.θ)) for (key, d) in JO_JUNCTION_DRIVES]
     for basis in (:dressed, :bare), run in ((sys, drives) -> evolution_gradient(gate, sys, drives, 4.0; basis),
             (sys, drives) -> evolution_gradient(own, sys, drives, qt_ket(sys, MG_LABELS; basis), 4.0; basis),
@@ -293,7 +298,7 @@ jo_hold(D) = (d = jo_f01(D.sys) - JO_F01; s(x) = (e = energies(D, x); e[2] - e[1
         (limits, mapped, bounds) in (("the smooth map", true, (;)), ("the box of a solver", false, (; frequencies=(-0.2, 0.2))))
     make(penalty) = jo_problem(JO_X, JO_SYS, JO_DRIVES, JO_CIRCUIT; penalty, logarithm, mapped, bounds); problem = make(jo_hold)
     u = [0.9, -0.02, 0.3, 0.2]; r = OP_X._evaluate(problem, u, true); alone = OP_X._evaluate(problem, u, false)
-    ours = OP_X._penalty(only(r.pulses), only(problem.moving)).value; held = jo_hold(derivatives(problem.latest[].sys; wrt=keys(JO_CIRCUIT)))[1]
+    ours = OP_X._amplitude_penalty(only(r.pulses), only(problem.moving)).value; held = jo_hold(derivatives(problem.latest[].sys; wrt=keys(JO_CIRCUIT)))[1]
     @test ours > 0.1 && held > 1 && alone.objective ≈ r.objective ≈ (logarithm ? log10 : identity)(r.value + ours + held)
     @test r.value ≈ OP_X._evaluate(make(nothing), u, false).value             # the loss alone
     for i in 1:4
@@ -362,6 +367,9 @@ end
     run(y; kw...) = jo_run(; penalty=D -> y, callback=at_once, kw...); zeros2 = (E_C=0.0, E_L=0.0)
     @test_throws ["ArgumentError", "penalty", "limits in circuit"] run((1.0, zeros2); circuit=nothing)
     form = ["ArgumentError", "penalty must return", "(value, (; E_C=slope, E_L=slope))"]
+    for penalty in (0.1, () -> (1.0, zeros2), (D, x) -> (1.0, zeros2), (x::Number) -> (1.0, zeros2))
+        @test_throws [form..., "from the Derivatives of a circuit"] jo_run(; penalty, callback=at_once)
+    end
     for y in (1.0, nothing, zeros2, [1.0, zeros2], (1.0,), (1.0, 2.0), (1.0, (1.0, 2.0)), (1.0, Dict(:E_C => 0.0, :E_L => 0.0)), (1.0, zeros2, 0.0))
         @test_throws [form..., "got a $(typeof(y))"] run(y)
     end

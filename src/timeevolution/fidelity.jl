@@ -77,10 +77,15 @@ _map_matrix(R) = sum(vec(A) * vec(B)' for (A, B) in zip(eachslice(R; dims=3), _h
 function _corrected_target(target, correction)
     d = LinearAlgebra.checksquare(target)
     norm(target' * target - I) <= 1e-8 || throw(ArgumentError("the target must be unitary"))
+    _check_correction(correction, d)
     W = correction' * target
     size(W) == (d, d) && norm(W' * W - I) <= 1e-8 || throw(ArgumentError("the correction must be a $d×$d unitary matrix"))
     return W, d
 end
+
+# A matrix of another size would fail in the product with the target. `from` says where it comes from.
+_check_correction(C, d, from="") = C isa AbstractArray && (size(C, 1), size(C, 2)) != (d, d) && throw(ArgumentError(
+    "the correction must be a $d×$d unitary matrix, got one of size $(join(size(C), "×"))$from"))
 
 _check_block(G, d) = size(G) == (d, d) || throw(DimensionMismatch(
     "the target acts on $d states, but the gate gives a matrix of size $(size(G)). Pass the block on the target's states"))

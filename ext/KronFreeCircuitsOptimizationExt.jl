@@ -10,7 +10,7 @@ module KronFreeCircuitsOptimizationExt
 using ForwardDiff: ForwardDiff
 using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
-using KronFreeCircuits: System, Node, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap, arithmetic
+using KronFreeCircuits: System, Node, Solver, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap, arithmetic
 using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered, _sees_phases,
                                       _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
 import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _edges, _jumps, _knots, _made_for
@@ -46,6 +46,8 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, circuit=nothing,
         "circuit moves here. Give their limits in circuit, or leave penalty out"))
     solver isa Union{Type,Symbol} && throw(ArgumentError("solver must be an algorithm of Optimization.jl and not its name, got " *
         "$(repr(solver)). Pass an instance, as in BFGS()"))
+    solver isa Solver && throw(ArgumentError(
+        "solver is the optimizer here. An eigensolver belongs to the Node of the tree, as Node(...; solver=...)"))
     solver !== nothing && SciMLBase.requireshessian(solver) && throw(ArgumentError("solver = $(nameof(typeof(solver))) needs second " *
         "derivatives, which optimize_pulse does not have. Take one that needs the gradient at most, such as BFGS() or LBFGS()"))
     gradient = solver === nothing || SciMLBase.requiresgradient(solver)
@@ -154,7 +156,8 @@ function _moving(drives, max_amplitude, free, bounds, boxed)
         f isa Pulse && !any(p -> p === f, pulses) && push!(pulses, f)
     end
     isempty(pulses) && throw(ArgumentError("no drive is a pulse, and the gate ends with the pulses. Give port => pulse with " *
-                                           "a TonePulse or a WaveformPulse, or port => (pulse, (x, θ) -> value)"))
+                                           "a TonePulse or a WaveformPulse, or port => (pulse, (x, θ) -> value). A second run " *
+                                           "starts from result.pulses and not from result.drives"))
     allequal(p.T for p in pulses) || throw(ArgumentError(
         "all pulses must have the same length T, got $(join([p.T for p in pulses], ", ", " and ")) ns"))
     free isa AbstractVector{Symbol} && throw(ArgumentError(
@@ -304,6 +307,7 @@ end
 function _user_penalty(problem, D)
     names = keys(problem.circuit); here = join(("$n = $(D.sys.θ[n])" for n in names), ", ")
     form = "penalty must return its value and one slope for each name in circuit, as (value, (; $(join(("$n=slope" for n in names), ", "))))"
+    applicable(problem.penalty, D) || throw(ArgumentError("$form, from the Derivatives of a circuit as its one argument"))
     y = problem.penalty(D)
     y isa Tuple{Any,NamedTuple} || throw(ArgumentError("$form, got a $(typeof(y))"))
     value, slopes = y
@@ -360,7 +364,7 @@ function _evaluate(problem, u, with_gradient)
     problem.logarithm && r.value < -1e-6 && throw(ArgumentError(
         "the loss is $(r.value), and its logarithm needs a loss that is not negative. Pass logarithm=false"))
     # nothing in the run can lower a pulse that is held, so it gets no penalty
-    penalties = [isempty(m.parameters) ? (; value=0.0) : _penalty(pulse, m) for (m, pulse) in zip(moving, pulses)]
+    penalties = [isempty(m.parameters) ? (; value=0.0) : _amplitude_penalty(pulse, m) for (m, pulse) in zip(moving, pulses)]
     total = (problem.logarithm ? max(r.value, 0) : r.value) + sum(p -> p.value, penalties) + at.penalty.value
     point = (; pulses, value=Float64(r.value), objective=problem.logarithm ? log10(total + FLOOR) : total)
     with_gradient || return point
@@ -403,7 +407,7 @@ _slopes(::Nothing, pulse, times, θ) = 1.0
 _slopes(g, pulse, times, θ) = [ForwardDiff.derivative(x -> g(x, θ), pulse(t)) for t in times]
 
 # 100 times the mean of (|f| − 0.998A)² where it is positive, over A², and its derivative along f at each time
-function _penalty(pulse, m)
+function _amplitude_penalty(pulse, m)
     A, n = m.amplitude, m.points; times = range(0, pulse.T; length=n)
     f = pulse.(times); over = max.(abs.(f) .- LIMIT * A, 0.0)
     return (; value=100 * sum(abs2, over) / (n * A^2), times, slope=200 / (n * A^2) .* over .* sign.(f))

@@ -24,6 +24,8 @@ evolution_gradient(loss, sys::System, drives, ψ0::Start, T::Real, node::Node=sy
     _direct_gradient(loss, sys, drives, ψ0, T, node; kwargs...)
 evolution_gradient(loss::TimeEvolution.GateLoss, sys::System, drives, T::Real, node::Node=sys.root.node; kwargs...) =
     _direct_gradient(loss, sys, drives, T, node; kwargs...)
+evolution_gradient(loss, ::System, drives, ::Union{Start,Node}...; kwargs...) =
+    throw(ArgumentError("give the gate time T in ns after ψ0, or after the drives when the loss is a gate_loss"))
 function _direct_gradient(args...; kwargs...)
     TimeEvolution._check_keywords("evolution_gradient", kwargs, EVOLUTION_KEYWORDS)
     return TimeEvolution._loss_gradient(nothing, args...; kwargs...)
@@ -44,7 +46,8 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     gradient = noise === :master ? _master_gradient : _ket_gradient
     return gradient(run, loss, sys, drives, ψ0, T, node; dcircuit, options...)
 end
-const EVOLUTION_KEYWORDS = Base.kwarg_decl(only(methods(TimeEvolution._loss_gradient)))      # it has one method so far
+# The function has one method so far. The one for a GateLoss must stay below this line, or `only` fails when the package loads.
+const EVOLUTION_KEYWORDS = Base.kwarg_decl(only(methods(TimeEvolution._loss_gradient)))
 TimeEvolution._evolution_keywords() = EVOLUTION_KEYWORDS
 @noinline _no_start() = throw(ArgumentError("a gate_loss makes the start states itself, from its labels, so leave out ψ0"))
 function _check_noise(noise, basis)
@@ -275,6 +278,7 @@ _check_finite(u, direction, t) = all(isfinite, u) || error(
 # Every call warns, but the trial pulses of one `run` of optimize_pulse share a few warnings. A logger is silent about an id once its
 # number is used up, whatever a later call asks for, so each run has ids of its own.
 _warnings(run) = run === nothing ? nothing : 3
+_evolution(run) = run === nothing ? "evolution_gradient: the evolution" : "optimize_pulse: a pulse that was tried"
 function _warn_cut(run, drives, T)
     for (key, f) in drives
         edges = TimeEvolution._edges(f); isempty(edges) && continue
@@ -284,7 +288,7 @@ function _warn_cut(run, drives, T)
 end
 function _warn_unreliable(run, reached, added, n)
     maxlog = _warnings(run)
-    reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *
+    reached > TOP_POPULATION && @warn "$(_evolution(run)) reaches population $(round(reached; sigdigits=2)) in the " *
         "highest quarter of the $n kept states, so the node may keep too few of them. Compare with more kept " *
         "states" maxlog _id=(:kept_states, run)
     added > FIRST_ORDER && @warn "evolution_gradient: the rates add $(round(added; sigdigits=2)) to the loss, too much for the first " *

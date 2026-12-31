@@ -371,8 +371,12 @@ end
     @test_throws "8 rows" grad(eg_loss, sys, d, qt_ket(sys, EG_LABELS; n=8))
     @test_throws "a ket or a stack of kets" grad(eg_loss, sys, d, qt_ket(sys, (1, 1))')
     @test_throws "T must be" grad(eg_loss, sys, d, ψ0, 0.0)
+    gate = gate_loss([0 1; 1 0], [(1, 1), (2, 1)])
+    for start in ((eg_loss, sys, d, ψ0), (gate, sys, d)), more in ((), (sys.root.node,))
+        @test_throws ["ArgumentError", "gate time T in ns"] evolution_gradient(start..., more...)
+    end
     for reltol in (0, -1e-6, 1, 8.0, NaN), more in ((;), (; basis=:bare), (; noise=:master))
-        @test_throws ["ArgumentError", "reltol must be between 0 and 1, got $reltol"] evolution_gradient(gate_loss([0 1; 1 0], [(1, 1), (2, 1)]), sys, d, EG_T; reltol, more...)
+        @test_throws ["ArgumentError", "reltol must be between 0 and 1, got $reltol"] evolution_gradient(gate, sys, d, EG_T; reltol, more...)
     end
     @test_throws "basis must be" grad(; basis=:product)
     @test_throws "not a parameter of the system" grad(; wrt=:nonsense)

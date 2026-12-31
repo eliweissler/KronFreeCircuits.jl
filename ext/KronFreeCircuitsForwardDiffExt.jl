@@ -15,9 +15,14 @@ function _gate_cotangent(loss::GateLoss, M::Matrix{ComplexF64})
     return J, B
 end
 
-# ∂f/∂Re M + i ∂f/∂Im M of a real function f of a complex matrix
+# ∂f/∂Re M + i ∂f/∂Im M of a real function f of a complex matrix. The callers have the value on plain numbers already, so a method that is
+# missing here is missing for dual numbers.
 function _cotangent(f, M)
-    d = ForwardDiff.gradient(x -> f(complex.(x[:, :, 1], x[:, :, 2])), cat(real(M), imag(M); dims=3))
+    d = try ForwardDiff.gradient(x -> f(complex.(x[:, :, 1], x[:, :, 2])), cat(real(M), imag(M); dims=3)) catch e
+        e isa MethodError || rethrow()
+        throw(ArgumentError("the correction of the gate loss does not take the dual numbers of ForwardDiff, which its derivative needs. " *
+            "$(e.f) has no method for them. The function must accept complex matrices of any number type"))
+    end
     return complex.(d[:, :, 1], d[:, :, 2])
 end
 

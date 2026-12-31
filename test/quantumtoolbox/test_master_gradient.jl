@@ -156,7 +156,6 @@ end
     shared = [f for f in fieldnames(typeof(L)) if getfield(L, f) isa Array && !isempty(getfield(L, f)) && getfield(L, f) === getfield(R, f)]
     @test shared == [:Ω, :damp]
     @test_throws ["ArgumentError", "frame=:interaction"] MG_X._reversed(build(; frame=:lab))
-    @test_throws ["ArgumentError", "jumps and dephasing"] MG_X._reversed(build(; c_ops=[mg_unit(6, 1, 2)]))
 end
 
 # ---- sizes that the solver must not judge loosely, at the default tolerances
@@ -178,6 +177,9 @@ end
     alone = all_of(run(linear, ρ0[1:1])); exact = all_of(run(linear, ρ0[1:1]; MG_TIGHT...))
     small = 1e4 .* all_of(run(second, [ρ0[2], 1e-4ρ0[1]]))
     @test fn_off(small, exact) < 3 * fn_off(alone, exact) < 1e-3
+    # Two matrices of very different size, which the loss weighs the other way around, are the same as two alike
+    weighed(ρ) = (y = last(linear(ρ)) .* reshape([1, 1e6], 1, 1, 2); (real(dot(y, ρ)), y))
+    @test all_of(run(weighed, [ρ0[1], 1e-6ρ0[2]])) ≈ all_of(run(linear, ρ0[1:2])) rtol = 1e-9
     # nothing to do
     zero_loss = run(ρ -> (1.0, zero(ρ)), ρ0)
     @test zero_loss.value == 1 && all(iszero, all_of(zero_loss))

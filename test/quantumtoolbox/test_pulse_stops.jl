@@ -175,7 +175,8 @@ end
         ("noise=:master", (; noise=:master, jumps=fn_jumps(6, 5e-3), dephasing=fn_dephasing(6, 1e-2)))),
         (shape, envelope) in (("flat", :flat), ("an envelope of the user", (t, T, s) -> 1 - (t / T)^2 / 2))
     key = (:phi_1, phiport()); T = 6.0; pulse = TonePulse(4.5; frequencies=[2.64], cosine=[0.05], sine=[0.02], envelope)
-    sys = materialize(Node([:phi_1 => PhaseGrid(-6π, 6π, 301)]; solver=Dense(), keep=lowest(6), ports=[key]), EG_FLUXONIUM, (E_C=1.0, E_J=4.0, E_L=1.0, varphi_ext=0.8π))
+    node = Node([:phi_1 => PhaseGrid(-6π, 6π, 301)]; solver=Dense(), keep=lowest(6), ports=[key])
+    sys = materialize(node, EG_FLUXONIUM, (E_C=1.0, E_J=4.0, E_L=1.0, varphi_ext=0.8π))
     function numbers(f; kw...)
         r = ps_quietly(() -> evolution_gradient(gate_loss(gl_unitary(2, 1.7), [1, 2]), sys, [key => f], T; noise..., kw...))
         return r.value, r.T, MG_TE._pull(pulse, (:cosine, :sine, :frequencies), r.times, r.drives[:, 1])
@@ -209,8 +210,8 @@ end
     @test last(ps_error(drives, [w], [ps_knots(w); tstops]; T, check=2e-7, reltol=1e-8, tstops, PS_PATHS[1][2]...)) < 2e-6
 end
 
-# The numbers are those of b4924ea, the last commit without the stops of the pulses. One more stop changes them in the tenth digit. The
-# last digits depend on the processor.
+# The numbers are those from before the pulses had stops. One more stop changes them in the tenth digit. The last digits depend on the
+# processor. When a new version of the solver takes other steps, put its numbers here.
 @testset "a call without a pulse keeps its numbers ($name, stops at $tstops)" for (name, path, tstops, value, dT, points) in (
         ("noise=:master", PS_PATHS[1][2], [5.0, 2.0, 3.0], 0.7097989205980557, -0.0024205620402284467, 2937),
         ("noise=:master", PS_PATHS[1][2], Float64[], 0.7097989204344743, -0.0024205563794872376, 2916),
@@ -220,6 +221,6 @@ end
         ("the bare basis", (; basis=:bare), Float64[], 0.6685931873519442, -0.010014022925862185, 2994))
     r = ps_quietly(() -> evolution_gradient(gate_loss(GL_X, MG_LABELS), SP_SYS, eg_drives(), EG_T; tstops, path...))
     @test length(r.times) == points
-    @test r.value ≈ value rtol = 1e-12
+    @test r.value ≈ value rtol = 1e-10
     @test r.T ≈ dT rtol = 1e-9
 end

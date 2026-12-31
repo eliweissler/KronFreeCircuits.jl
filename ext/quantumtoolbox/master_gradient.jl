@@ -15,7 +15,8 @@
 # is taken off before that.
 #
 # Only the states at the steps of the solve forward are kept. On the way back each of these steps is done once more from its start
-# state, which gives the state at any time in it. The points of the integrals are those of `_integrate_back!`.
+# state, which gives the state at any time in it. The points of the integrals are those of `_integrate_back!`. That function, the panels,
+# `PointBlock` and `GradientIntegral` are in evolution_gradient.jl, since the kets use them too.
 
 function _master_gradient(run, loss, sys, drives, ρ0, T, node; dcircuit, on, alg, params, reltol, abstol, jumps, dephasing, kwargs...)
     (; E, fs, ports, generator, problem, ω, sizes) =
@@ -146,8 +147,6 @@ function _reversed(L::DressedLiouvillian)
     return DressedLiouvillian(L.Ω, true, L.ops, map(_negated, L.fs), L.hasc, L.damp, permutedims(L.rates), copy(L.ph), similar(L.ρr),
                               similar(L.Yc), similar(L.xr), similar(L.yr), similar(L.M), similar(L.pop), similar(L.gain), -L.c, L.t)
 end
-_reversed(::DressedCollapse) =
-    throw(ArgumentError("the gradient takes noise as the tables jumps and dephasing, and not as c_ops"))
 _negated(d::AnyDrive) = (f = d.f; AnyDrive((p, t) -> -f(p, t)))
 
 # ---- the states of the solve forward between its steps

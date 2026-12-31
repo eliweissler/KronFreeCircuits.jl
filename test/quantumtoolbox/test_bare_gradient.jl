@@ -180,6 +180,7 @@ end
     run(loss, ψ0...) = optimize_pulse(loss, BG_SYS, pulse, ψ0...; max_amplitude=0.4, maxiters=4, basis=:bare)
     @test said(() -> foreach(_ -> grad(BG_SYS, ψ0), 1:5)) == 5
     @test said(() -> grad(BG_SYS, qt_ket(BG_SYS, (2, 1)))) == 1          # a dressed ket, the case that it is for
+    @test_logs (:warn, r"Ignore this if ψ0 comes from qt_ket with basis=:bare or") match_mode=:any grad(BG_SYS, ψ0)
     @test said(() -> KronFreeCircuits.TimeEvolution._loss_value(eg_loss, BG_SYS, pulse, ψ0, 1.0; basis=:bare)) == 1
     @test said(() -> run(eg_loss, ψ0)) == 4                              # three times for the trial pulses and once for the final one
     @test said(() -> run(eg_loss, ψ0)) == 4

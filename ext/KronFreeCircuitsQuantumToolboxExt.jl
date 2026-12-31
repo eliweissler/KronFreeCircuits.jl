@@ -911,7 +911,7 @@ function _rate_tables(jumps, dephasing, n)
     ndims(d) == 1 || throw(ArgumentError("dephasing must be a vector of rates, got $(ndims(d)) dimensions"))
     size(J) == (n, n) || throw(ArgumentError("jumps must be $n×$n for n = $n kept states, got $(size(J))"))
     length(d) == n || throw(ArgumentError("dephasing must have n = $n entries, got $(length(d))"))
-    R = Matrix{Float64}(J); g = Vector{Float64}(d)            # new names, since the comprehension below would box a g assigned twice
+    R = Matrix{Float64}(J); g = Vector{Float64}(d)            # R and g are assigned once, so the comprehension below does not box them
     R[diagind(R)] .= 0
     for (name, x) in (("jumps", R), ("dephasing", g))
         k = findfirst(!isfinite, x)

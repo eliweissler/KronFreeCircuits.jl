@@ -64,11 +64,25 @@ end
 end
 
 @testset "gate_loss refuses requests that would go wrong" begin
-    X = [0 1; 1 0]; sys = eg_solve(eg_root()); grad(loss) = evolution_gradient(loss, sys, eg_drives(), EG_T)
+    TE = KronFreeCircuits.TimeEvolution; X = [0 1; 1 0]; sys = eg_solve(eg_root()); grad(loss) = evolution_gradient(loss, sys, eg_drives(), EG_T)
     @test_throws "1 label(s) and the target acts on 2 states" gate_loss(X, [(1, 1)])
     @test_throws "correction must be" gate_loss(X, [1, 2]; correction=2I)
     @test_throws "correction must be" gate_loss(X, [1, 2]; correction=[1, 1])
     @test_throws "correction must be" grad(gate_loss(X, [1, 2]; correction=U -> 2U))
+    size_of = ["ArgumentError", "the correction must be a 2×2 unitary matrix, got one of size 3×3"]
+    @test_throws size_of gate_loss(X, [1, 2]; correction=I(3))
+    @test_throws size_of average_gate_fidelity(X, X; correction=Matrix(I, 3, 3))
+    @test_throws [size_of..., "from the function"] grad(gate_loss(X, [1, 2]; correction=U -> I(3)))
+    R = gl_blocks([GL_X + 0.1gl_matrix(2, 0.3), 0.1gl_matrix(2, 1.9)])
+    @test_throws [size_of..., "from the function"] TE._value(gate_loss(X, [1, 2]; correction=U -> I(3)), R)
+    # corrections that work on the numbers of the evolution and not on those of ForwardDiff
+    typed(U::Matrix{ComplexF64}) = gl_x_phases(U); polar(U) = (F = svd(U); X * (F.U * F.Vt)')
+    for correction in (typed, polar), M in (GL_X + 0.1gl_matrix(2, 0.3), R)
+        loss = gate_loss(X, [1, 2]; correction); @test TE._value(loss, M) isa Real
+        e = try TE._gate_cotangent(loss, M) catch; current_exceptions() end
+        @test e[end].exception isa ArgumentError && occursin("the correction of the gate loss does not take the dual numbers of ForwardDiff", e[end].exception.msg)
+        @test e[end-1].exception isa MethodError && occursin("$(e[end-1].exception.f)", e[end].exception.msg)
+    end
     @test_throws "same dressed state" grad(gate_loss(X, [(1, 1), 1]))
     @test_throws "not one of the 9 kept states" grad(gate_loss(X, [1, 10]))
     loss = gate_loss(X, [1, 2])

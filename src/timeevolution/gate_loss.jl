@@ -81,7 +81,7 @@ end
 
 function _correction(loss, gate)
     loss.correction isa Function || return loss.correction
-    correction = loss.correction(gate)
+    correction = loss.correction(gate); _check_correction(correction, size(loss.target, 1), " from the function")
     all(isfinite, correction' * loss.target) || _no_phase()
     return correction
 end

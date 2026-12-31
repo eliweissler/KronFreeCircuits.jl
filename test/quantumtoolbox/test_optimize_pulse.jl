@@ -113,7 +113,7 @@ op_run(drives=[EG_KEYS[1] => OP_START]; max_amplitude=0.4, reltol=1e-7, kw...) =
     n = sum(m -> length(m.parameters), moving); u = [0.2sin(3i) for i in 1:n]
     r = OP_X._evaluate(problem, u, true)
     @test length(moving) == 2 && n == 4 + length(wave.coefficients)
-    @test all(OP_X._penalty(p, m).value > 1e-3 for (m, p) in zip(moving, r.pulses))
+    @test all(OP_X._amplitude_penalty(p, m).value > 1e-3 for (m, p) in zip(moving, r.pulses))
     for i in (logarithm ? (1:n) : (1, 3, n))
         fd = eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:n) .== i), false).objective, 1e-4)       # small, since the penalty has kinks in its slope
         @test r.gradient[i] ≈ fd atol = 1e-7 * maximum(abs, r.gradient)
@@ -150,7 +150,7 @@ end
         moving, parts = OP_X._moving([EG_KEYS[1] => (OP_X_START, (x, θ) -> x + θ.g * x^2)], 0.05, (:cosine, :sine, :frequencies), (;), false)
         problem = OP_X.PulseProblem(loss, sys, start, 6.0, sys.root.node, [EG_KEYS[1]], parts, moving, true, logarithm, (; OP_NOISE..., MG_TIGHT...), :run, (;), nothing)
         u = [0.2, -0.1, 0.15]; s = OP_X._evaluate(problem, u, true)
-        @test only(OP_X._penalty.(s.pulses, moving)).value > 1e-3
+        @test only(OP_X._amplitude_penalty.(s.pulses, moving)).value > 1e-3
         @test s.value == OP_X._evaluate(problem, u, false).value
         for i in 1:3
             @test s.gradient[i] ≈ eg_fd(h -> OP_X._evaluate(problem, u .+ h .* ((1:3) .== i), false).objective, 1e-4) atol = 1e-6 * maximum(abs, s.gradient)
@@ -294,7 +294,7 @@ end
     @test above.pulses[1].cosine == held.pulses[1].cosine && above.solution.objective ≈ log10(above.value + 1e-12)
     # a peak that falls between the points of the penalty still gives a warning at the end
     spike = TonePulse(4.0; frequencies=[0.0], cosine=[0.1], envelope=(t, T, s) -> sinpi(t / T) + 9exp(-((t - 1.5176) / 0.002)^2))
-    @test OP_X._penalty(spike, only(first(OP_X._moving([EG_KEYS[1] => spike], 0.2, (:cosine,), (;), false)))).value == 0
+    @test OP_X._amplitude_penalty(spike, only(first(OP_X._moving([EG_KEYS[1] => spike], 0.2, (:cosine,), (;), false)))).value == 0
     @test_logs (:warn, r"max_amplitude = 0.2") OP_X._warn_peak(spike, 0.2)
 end
 
@@ -347,11 +347,15 @@ end
     kw = basis === :bare ? (; basis) : (; jumps=[i < j ? 0.1 : 0.0 for i in 1:30, j in 1:30])
     texts = basis === :bare ? ("states of the child on modes phi_1",) : ("highest quarter of the 30 kept states", "too much for the first order")
     io = IOBuffer(); logger = Test.Logging.ConsoleLogger(io, Test.Logging.Warn)
-    counts(f) = (Test.Logging.with_logger(f, logger); said = String(take!(io)); [count(text, said) for text in texts])
+    tried = Ref(0)                                                        # of these, the ones that say that a pulse was only tried
+    function counts(f)
+        Test.Logging.with_logger(f, logger); said = String(take!(io)); tried[] = count("a pulse that was tried reaches population", said)
+        return [count(text, said) for text in texts]
+    end
     direct(n) = counts(() -> foreach(_ -> evolution_gradient(eg_loss, OP_SYS, drives, ψ0, 4.0; kw...), 1:n))
     run() = counts(() -> optimize_pulse(eg_loss, OP_SYS, drives, ψ0; max_amplitude=0.4, maxiters=4, kw...))
-    @test all(==(12), direct(12))
-    @test all(==(4), run()) && all(==(4), run())                         # three times for the trial pulses and once for the final one
+    @test all(==(12), direct(12)) && tried[] == 0
+    @test all(==(4), run()) && all(==(4), run()) && tried[] == 3                         # three times for the trial pulses and once for the final one
     @test all(==(2), direct(2))
 end
 
@@ -388,6 +392,8 @@ end
     @test_throws "second derivatives" op_run(; solver=Newton())
     @test_throws "as in BFGS()" op_run(; solver=BFGS)
     @test_throws "as in BFGS()" op_run(; solver=:BFGS)
+    @test_throws ["ArgumentError", "solver is the optimizer here. An eigensolver belongs to the Node of the tree, as Node(...; solver=...)"] op_run(; solver=Dense())
+    @test_throws ["ArgumentError", "no drive is a pulse", "result.pulses"] op_run([EG_KEYS[1] => OP_X.MappedPulse(OP_START, (x, θ) -> x, OP_SYS.θ)])
     for more in ((), (OP_SYS.root.node,))                                # evolution_gradient takes the time there
         @test_throws "Leave out the time" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], 4.0, more...; max_amplitude=0.4)
         @test_throws "Leave out the time" optimize_pulse(eg_loss, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]), 4.0, more...; max_amplitude=0.4)
