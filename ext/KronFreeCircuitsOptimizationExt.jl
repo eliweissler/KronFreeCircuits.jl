@@ -11,7 +11,7 @@ using ForwardDiff: ForwardDiff
 using OptimizationOptimJL: OptimizationOptimJL, Optim
 using QuantumToolbox: QuantumToolbox, QuantumObject
 using KronFreeCircuits: System, Node, Solver, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap, arithmetic
-using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered, _sees_phases,
+using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered, _sees_phases, _is_cut,
                                       _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
 import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _edges, _jumps, _knots, _made_for
 
@@ -68,6 +68,10 @@ function _optimize(loss, sys, drives, ψ0, node; max_amplitude, circuit=nothing,
     circuit !== nothing && loss isa GateLoss && arithmetic(sys, node) === :complex && _sees_phases(loss) && @warn "optimize_pulse: each " *
         "circuit sets the phases of its states anew, and this gate_loss sees them. So the loss can jump by a little from one circuit to " *
         "the next. If the gate allows it, give the gate_loss a correction that takes out the relative phases"
+    for (port, (f, _)) in zip(problem.ports, parts)                        # the pulses are as long as the gate, but a drive that is held may be longer
+        _is_cut(f, T) && @warn "optimize_pulse: the drive of $port is held and $(last(_edges(f))) ns long. The gate ends with the pulses " *
+            "after $T ns, so the drive is cut there"
+    end
 
     f = (u, _) -> _visit!(run, u, false).objective
     grad = (G, u, _=nothing) -> copyto!(G, _visit!(run, u, true).gradient)
@@ -151,6 +155,9 @@ function _moving(drives, max_amplitude, free, bounds, boxed)
     drives isa AbstractVector && all(d -> d isa Pair, drives) || throw(ArgumentError(
         "drives must be a Vector of pairs port => pulse, as [(:phi_1, nport()) => pulse], got a $(typeof(drives))"))
     parts = map(d -> _parts(d.second), drives)
+    for (d, (f, g)) in zip(drives, parts)
+        g === nothing || _made_for(f) === nothing || _has_map(d.first)
+    end
     pulses = Pulse[]
     for (f, _) in parts
         f isa Pulse && !any(p -> p === f, pulses) && push!(pulses, f)
@@ -187,6 +194,10 @@ _parts(f) = f isa Tuple ? throw(ArgumentError(
     "a drive must be port => pulse or port => (pulse, (x, θ) -> value), got a tuple of $(join(typeof.(f), ", "))")) : (f, nothing)
 _parts(f::Tuple{Any,Any}) = f[2] isa Pulse ? throw(ArgumentError(
     "a drive with a map has the pulse first, as port => (pulse, (x, θ) -> value)")) : f
+
+# The inner map would keep the numbers of its own circuit, whatever circuit is tried
+_has_map(port) = throw(ArgumentError("the drive of $port has a map already and holds the circuit of its result. Give the pulse from " *
+                                      "result.pulses with one map, as port => (pulse, (x, θ) -> value)"))
 
 _check_limits(keyword, name, limit) = limit isa Tuple{Real,Real} && all(isfinite, limit) && limit[1] < limit[2] ||
     throw(ArgumentError("$keyword must give a finite (low, high) with low < high for $name, got $(repr(limit))"))
@@ -236,6 +247,7 @@ function _circuit_parameters(circuit, sys, ports, parts, basis)
                                            "basis, and compare the result with basis=:bare in evolution_gradient"))
     _check_same_kept(sys)
     plain = findfirst(((f, g),) -> g === nothing, parts)
+    plain === nothing || _made_for(parts[plain][1]) === nothing || _has_map(ports[plain])
     plain === nothing || throw(ArgumentError("the drive of $(ports[plain]) does not say how it depends on the circuit, which a free " *
         "circuit needs. Give port => (f, (x, θ) -> θ.E_L * x) for a drive with a factor E_L, and port => (f, (x, θ) -> x) for one " *
         "that does not depend on the circuit"))

@@ -293,6 +293,8 @@ _edges(f) = Float64[]                                                      # not
 # Whether the value of a pulse can jump at its last edge. It still has its last value there and is zero from the next number on.
 _jumps(f::TonePulse) = !(f.envelope isa Symbol) || f.envelope === :flat && iszero(f.shape.ramp)
 _jumps(f) = false
+# Whether a gate of length T ends before a drive does, above rounding
+_is_cut(f, T) = (edges = _edges(f); !isempty(edges) && last(edges) > T * (1 + 1e-9))
 _knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end-1]
 _knots(f) = Float64[]
 

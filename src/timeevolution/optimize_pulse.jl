@@ -77,16 +77,16 @@ The circuit
 - There is a warning when a label or a state in `ψ0` is another state in the final circuit than in `sys`, or when a state
   that is not kept could be closer to it. Keep more states to see which it is. The ways out are limits that leave the
   crossing out, product labels, or `keep=follow(eigenvectors(sys, node))` for the node where the levels cross.
-- The states of a complex node, such as a transmon with a charge offset on a `PeriodicGrid`, have arbitrary
-  phases, and each circuit sets them anew. The loss of a gate such as a Hadamard sees them and can jump by a little from
-  one circuit to the next. A run warns at its start when this can happen. A `correction` in the [`gate_loss`](@ref) that
-  takes out the relative phases avoids it, if the gate allows one. In a real node only the sign of a state can flip, and
-  there is no warning.
 - With rates there is also a warning when a label is still the same state but has another number now, since the rates then
   belong to other states. Set limits that leave the crossing out, or start a second run from the result with the rates in
   the new order.
 - Both warnings compare the final circuit with `sys` and look only at the states of the labels or of `ψ0`. They do not see
   a crossing that the run came back from, or a state that no label and no `ψ0` names, not even if it has a rate.
+- The states of a complex node, such as a transmon with a charge offset on a `PeriodicGrid`, have arbitrary
+  phases, and each circuit sets them anew. The loss of a gate such as a Hadamard sees them and can jump by a little from
+  one circuit to the next. A run warns at its start when this can happen. A `correction` in the [`gate_loss`](@ref) that
+  takes out the relative phases avoids it, if the gate allows one. In a real node only the sign of a state can flip, and
+  there is no warning.
 - A small change of a level can need a new pulse, since a shift `δ` of a transition turns its phase by `2π δ T` during the
   gate. The circuit therefore moves slowly for long gates.
 

@@ -359,6 +359,21 @@ end
     @test all(==(2), direct(2))
 end
 
+# A drive of an earlier run may be longer than the pulses of this one, and a solver without gradients must say so too
+@testset "a run names a drive once that the end of the gate cuts" begin
+    held(T) = OP_X.MappedPulse(TonePulse(T; frequencies=[13.1], cosine=[0.01]), (x, θ) -> x, OP_SYS.θ)
+    drives(T) = [EG_KEYS[1] => OP_START, EG_KEYS[2] => held(T)]
+    cuts(f) = [l.message for l in first(Test.collect_test_logs(f)) if occursin("is cut", l.message)]
+    for solver in (nothing, NelderMead())
+        said = cuts(() -> op_run(drives(6.0); solver, free=(:cosine, :sine), maxiters=3))
+        @test length(said) == 1
+        @test all(s -> occursin(s, join(said)), ("optimize_pulse: ", "drive of $(EG_KEYS[2])", "6.0 ns", "ends with the pulses", "4.0 ns")) && !occursin(r"\bT\b", join(said))
+        @test isempty(cuts(() -> op_run(drives(4.0); solver, free=(:cosine, :sine), maxiters=3)))
+    end
+    said = cuts(() -> evolution_gradient(eg_loss, OP_SYS, drives(6.0), qt_ket(OP_SYS, [(1, 1), (2, 1)]), 4.0))
+    @test length(said) == 1 && occursin("evolution_gradient: ", said[1])
+end
+
 @testset "optimize_pulse refuses requests that would go wrong" begin
     flat(ramp) = [EG_KEYS[1] => TonePulse(4.0; frequencies=[15.7], cosine=[0.06], envelope=:flat, shape=(; ramp))]
     @test_throws "outside its bounds" op_run(; bounds=(frequencies=(0.1, 0.2),))
@@ -394,6 +409,10 @@ end
     @test_throws "as in BFGS()" op_run(; solver=:BFGS)
     @test_throws ["ArgumentError", "solver is the optimizer here. An eigensolver belongs to the Node of the tree, as Node(...; solver=...)"] op_run(; solver=Dense())
     @test_throws ["ArgumentError", "no drive is a pulse", "result.pulses"] op_run([EG_KEYS[1] => OP_X.MappedPulse(OP_START, (x, θ) -> x, OP_SYS.θ)])
+    # a drive of an earlier run is held as it is, but under a second map it would keep the numbers of its own circuit
+    mapped = OP_X.MappedPulse(OP_START, (x, θ) -> x, OP_SYS.θ); two(second) = op_run([EG_KEYS[1] => OP_START, EG_KEYS[2] => second]; callback=at_once)
+    @test two(mapped).value == two((p, t) -> OP_START(t)).value
+    @test_throws ["ArgumentError", "$(EG_KEYS[2])", "has a map already", "result.pulses", "port => (pulse, (x, θ) -> value)"] two((mapped, (x, θ) -> x))
     for more in ((), (OP_SYS.root.node,))                                # evolution_gradient takes the time there
         @test_throws "Leave out the time" optimize_pulse(gate_loss([0 1; 1 0], [1, 2]), OP_SYS, [EG_KEYS[1] => OP_START], 4.0, more...; max_amplitude=0.4)
         @test_throws "Leave out the time" optimize_pulse(eg_loss, OP_SYS, [EG_KEYS[1] => OP_START], qt_ket(OP_SYS, [1, 2]), 4.0, more...; max_amplitude=0.4)

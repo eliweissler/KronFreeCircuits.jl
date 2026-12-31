@@ -38,7 +38,7 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     drives isa AbstractVector || _drives_form(drives)
     _check_node(sys, node)
     _check_basis(basis); _check_on(on); _check_noise(noise, basis)
-    _check_drives(sys, drives); _warn_cut(run, drives, T)
+    _check_drives(sys, drives); run === nothing && _warn_cut(drives, T)     # optimize_pulse names a cut at its start
     all(x -> 0 < x < 1, reltol) || throw(ArgumentError("reltol must be between 0 and 1, got $reltol. An error of 1e-6 is reltol=1e-6"))
     options = (; on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
     basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; wrt, options...)
@@ -279,11 +279,10 @@ _check_finite(u, direction, t) = all(isfinite, u) || error(
 # number is used up, whatever a later call asks for, so each run has ids of its own.
 _warnings(run) = run === nothing ? nothing : 3
 _evolution(run) = run === nothing ? "evolution_gradient: the evolution" : "optimize_pulse: a pulse that was tried"
-function _warn_cut(run, drives, T)
+function _warn_cut(drives, T)
     for (key, f) in drives
-        edges = TimeEvolution._edges(f); isempty(edges) && continue
-        last(edges) > T * (1 + 1e-9) && @warn "evolution_gradient: the pulse of the drive $key is $(last(edges)) ns long and the gate ends " *
-            "at T = $T ns, so the pulse is cut there. Give the length of the pulse as T to have all of it" maxlog=_warnings(run) _id=(:cut, run)
+        TimeEvolution._is_cut(f, T) && @warn "evolution_gradient: the pulse of the drive $key is $(last(TimeEvolution._edges(f))) ns long and " *
+            "the gate ends at T = $T ns, so the pulse is cut there. Give the length of the pulse as T to have all of it"
     end
 end
 function _warn_unreliable(run, reached, added, n)

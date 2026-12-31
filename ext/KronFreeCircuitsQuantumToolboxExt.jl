@@ -513,7 +513,8 @@ function _check_drives(sys, drives)
 end
 function _check_circuit(key, made, θ)
     value(p, name) = get(p, name, "no value")
-    off = [name for name in union(keys(made), keys(θ)) if value(made, name) != value(θ, name)]
+    same(a, b) = a == b || isequal(a, b)                                   # two NaN are the same number here, and so are 0.0 and -0.0
+    off = [name for name in union(keys(made), keys(θ)) if !same(value(made, name), value(θ, name))]
     isempty(off) || throw(ArgumentError("the drive of $key comes from optimize_pulse and holds the circuit of that result, which is not the " *
         "circuit of sys. It has $(join(("$name = $(value(made, name)) and not $(value(θ, name))" for name in off), ", ")). Pass the sys of the " *
         "result. To drive another circuit on purpose take the pulse from result.pulses, as port => (p, t) -> map(pulse(t), sys.θ)"))

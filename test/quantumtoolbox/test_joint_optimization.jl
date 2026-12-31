@@ -109,6 +109,17 @@ end
     end
 end
 
+# A parameter that no term uses may be NaN, as a note
+@testset "a drive fits its circuit when both have the same NaN" begin
+    sys = jo_solve(jo_leaf(), (; JO_θ..., note=NaN, sign=0.0, count=1)); drive(θ) = [JO_FLUX => OP_X.MappedPulse(JO_PULSE, jo_flux, θ)]
+    r = ps_quietly(() -> jo_run(; sys, circuit=nothing, maxiters=1))
+    @test drive_hamiltonian(sys, r.drives) !== nothing
+    @test drive_hamiltonian(sys, drive((; sys.θ..., sign=-0.0, count=1.0))) !== nothing
+    @test_throws "note = 1.0 and not NaN" drive_hamiltonian(sys, drive((; sys.θ..., note=1.0)))
+    @test_throws "count = NaN and not 1" drive_hamiltonian(sys, drive((; sys.θ..., count=NaN)))
+    @test_throws "note = no value and not NaN" drive_hamiltonian(sys, drive(Base.structdiff(sys.θ, (; note=0))))
+end
+
 # Each solve of a complex node sets the phases of its states anew. In a real node only a sign can flip
 @testset "a run whose loss sees the phases of the states warns once at its start" begin
     phases, stays = [1 1; 1 -1] / √2, U -> norm(U * U' - I) < 1e-13 ? error("no gate is so perfect") : I(2)
@@ -259,6 +270,11 @@ KronFreeCircuits.solve(::JOSolver, H, m; kwargs...) = KronFreeCircuits.solve(Den
     form = ["ArgumentError", "port => (f, (x, θ) -> "]
     @test_throws form jo_run([JO_FLUX => JO_PULSE])
     @test_throws form jo_run([JO_DRIVES; JO_FLUX => (p, t) -> 0.1])
+    # a drive of an earlier run would keep the numbers of its own circuit while this one moves
+    earlier = OP_X.MappedPulse(JO_PULSE, jo_flux, JO_SYS.θ)
+    for second in (earlier, (earlier, (x, θ) -> x))
+        @test_throws ["ArgumentError", "$JO_FLUX", "has a map already", "result.pulses", "port => (pulse, (x, θ) -> value)"] jo_run([JO_DRIVES; JO_FLUX => second]; maxiters=1)
+    end
     @test_throws ["ArgumentError", "E_X", "E_J, E_C, E_L, varphi_ext"] jo_run(; circuit=(E_X=(0.8, 2.0),))
     for limits in ((2.0, 0.8), (0.8, Inf), 1.0, [0.8, 2.0])
         @test_throws ["ArgumentError", "circuit must give a finite (low, high) with low < high for E_C"] jo_run(; circuit=(E_C=limits,))
