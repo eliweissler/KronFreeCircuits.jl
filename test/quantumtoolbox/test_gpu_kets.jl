@@ -190,20 +190,22 @@ if CUDA.functional()
 
     # Circuits of two and three children, and given systems with real, imaginary, complex and banded factors on every axis
     ladder(ns) = (n = length(ns); _gnode_terms(ns, Any[(0.07, [(1, :q), (n, :p)]), (0.05, [(n - 1, :x), (n, :y)]), (0.02, [(k, :p) for k in 1:n])]; extra=_ladder_extra(ns)))
-    @testset "bare kets on the GPU by fiber products ($name)" for (name, dims, sys, drives) in (
+    @testset "bare kets on the GPU through the core operator ($name)" for (name, dims, sys, drives) in (
             ("two transmons", (3, 3), eg_solve(eg_root(9)), [EG_KEYS[1] => (p, t) -> 0.3, EG_KEYS => (p, t) -> 0.1 - 0.2im]),
             ("three transmons", (5, 4, 3), gk_three((5, 4, 3)), [(:phi_2, nport()) => (p, t) -> cis(t), [(:phi_1, nport()), (:phi_3, nport())] => (p, t) -> 0.2]),
             (("given systems of $ns states", Tuple(ns), sys, _drv(nm, Any[(2, :p) => F0, (1, :q) => _F2, (2, :x) => _FC])) for (ns, (sys, nm, _)) in ((ns, ladder(ns)) for ns in ([5, 18], [4, 5, 3])))...)
         N = prod(dims)
         for frame in (:lab, :interaction), m in (1, 2, 8)
             H, h = (drive_hamiltonian(sys, drives; basis=:bare, frame, batch=true, on)[1] for on in (CuArray, Array))
-            @test H.data.op.H0.fibers !== nothing && h.data.op.H0.fibers === nothing
+            @test all(A -> A.fibers === nothing, (H.data.op.H0, H.data.op.ops..., h.data.op.H0, h.data.op.ops...))
             X, W = randn(ComplexF64, N, m), randn(ComplexF64, N, m)
             for (A, a) in ((H.data, h.data), (H.data', h.data'))
                 foreach(L -> QuantumToolbox.SciMLOperators.update_coefficients!(L, nothing, nothing, 0.7), (A, a))
                 @test Array(mul!(CuArray(W), A, CuArray(X))) ≈ mul!(copy(W), a, X) rtol = 1e-12
                 @test Array(mul!(CuArray(W), A, CuArray(X), 0.5 - 0.2im, 0.3)) ≈ mul!(copy(W), a, X, 0.5 - 0.2im, 0.3) rtol = 1e-12
             end
+            # a real operator multiplies the real and the imaginary part of the kets as one real block, and a complex one the kets
+            @test all(A -> size(A.xr) == (eltype(A.H) <: Real ? (N, 2m) : (0, 0)), (H.data.op.H0, H.data.op.ops...))
         end
     end
 end

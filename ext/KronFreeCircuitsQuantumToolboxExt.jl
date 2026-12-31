@@ -93,21 +93,22 @@ end
 
 # ---- matrix-free apply: w = α scale (H − shift) v + β w, for a ket (vector) or an N×m block.
 # A real H applied to complex v packs [Re V | Im V] into one real N×2m block and applies once; a complex H applies
-# directly. Buffers live with H and are reallocated when the block width changes. On a device the terms of H are fiber
-# products instead (bare_fibers.jl), unless H is stored as global bands.
+# directly. Buffers live with H and are reallocated when the block width changes. The core `mul!` applies H on the host and on
+# a device. The fiber products of bare_fibers.jl did it on a device before and are off. `_fiber_steps(H)` in place of
+# `nothing` in the constructor brings them back.
 mutable struct KronFreeApply{O<:KronFreeOperator,R,C,F}
     H::O
     scale::Float64
     shift::Float64
     xr::R        # real input block (real H)
     yr::R        # real output block (real H)
-    yc::C        # complex output block (complex H), the scratch of the fiber products
-    fibers::F    # the steps of the fiber products, or nothing
+    yc::C        # complex output block (complex H), or the scratch of the fiber products
+    fibers::F    # nothing, or the steps of the fiber products
 end
 
 function KronFreeApply(H::KronFreeOperator, scale::Real, shift::Real)
     return KronFreeApply(H, Float64(scale), Float64(shift), similar(H.diag, Float64, 0, 0), similar(H.diag, Float64, 0, 0),
-                         similar(H.diag, ComplexF64, 0, 0), _fiber_steps(H))
+                         similar(H.diag, ComplexF64, 0, 0), nothing)
 end
 
 # H v into a complex N×m block (owned by A; valid until the next call), v reshaped to N×m.
