@@ -261,8 +261,8 @@ See [Extending](../extending.md).
 
 `mul!(y, H, x)` writes into caller-owned output, and `H * x` allocates its output on `on`, for vectors and blocks.
 Work buffers reserve `block_capacity` columns at construction and grow when a larger block comes, so reserve the solver's
-largest block width to avoid reallocations. There are two of them on the host. On a CUDA device the second one is made when a
-term of three or more factors first needs it.
+largest block width to avoid reallocations. There are two of them on the host. On a CUDA device the second one is made when an
+application first needs it.
 The scratch belongs to `H`, so simultaneous applications require separate operators.
 Derived quantities (`sparse(H)`, `gershgorin_bound`, `separable_eigenbases`, `product_seed`) are computed on request
 and memoized.
@@ -476,7 +476,8 @@ function _host_alias(A::AbstractArray)
 end
 
 # Whether the contraction backend of this storage takes an axis in the middle of the state where it is, without a permute.
-# `mul!` then runs `_add_term!` in place of `_accumulate_term!`. Extensions add methods for such storage.
+# For an output with the element type of the operator, `mul!` then runs `_add_term!` in place of `_accumulate_term!`.
+# Extensions add methods for such storage.
 _contracts_in_place(::AbstractArray) = false
 
 # Y .+= coeff * (⊗ factors) X where every axis is contracted in place. A contraction can add to its output, so the last dense
@@ -819,7 +820,8 @@ end
 
 The same operator as `H`, sharing its factor data, `diag`, terms, indices and memoized derived quantities, that applies
 with the scratch buffers of `S`. `S` must have the dimensions, the element type and the storage of `H`. The two
-operators must then never be applied at the same time.
+operators must then never be applied at the same time. On a CUDA device the second buffer is shared only if `S` has made
+it before, and otherwise each operator makes its own when an application needs it.
 """
 function with_shared_scratch(H::KronFreeOperator, S::KronFreeOperator)
     S.dims == H.dims && typeof(S.buf1) == typeof(H.buf1) ||

@@ -1,9 +1,11 @@
 # cuTENSOR plans kept between the contractions of `_contract!`.
 #
 # The `mul!` of cuTENSOR.jl 6 makes a plan and destroys it in every call. That takes 17 to 80 us on top of the launch
-# (A4500), also when the library finds the contraction in a cache of its own. A solver repeats a few contractions
-# thousands of times, so their plans are kept here. This file can go once cuTENSOR.jl keeps plans itself. Its release
-# notes will say so, and the ITensors method of `_contract!` then takes as long as the one below.
+# (A4500), also when the library finds the contraction in a cache of its own. The first plan of a contraction in a
+# session can take far longer. With `JIT_MODE_DEFAULT` the library then compiles a kernel for some contractions, which
+# took 2.3 to 4.5 s on that card. A solver repeats a few contractions thousands of times, so their plans are kept here.
+# This file can go once cuTENSOR.jl keeps plans itself. Its release notes will say so, and the ITensors method of
+# `_contract!` then takes as long as the one below.
 
 const _MAX_KEPT_PLANS = 64      # for each task, as many as the library has in its cache
 

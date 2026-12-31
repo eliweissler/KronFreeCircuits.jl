@@ -90,7 +90,7 @@ function _set_tables!(S::_SiteProduct, parts::AbstractVector{NTuple{K,T}}, t, c)
     S.tables .= _table_entry.(parts, S.turns, Ref(values), real(T)(t))
     return S.tables
 end
-# `ntuple` and not `map`, which makes an array of tuples from 32 entries on. A device cannot do that.
+# `ntuple` and not `map`, which goes through an array for tuples of 32 entries and more. A device kernel cannot do that.
 @inline _table_entry(parts::NTuple{K}, turn, values, t) where {K} = cis(turn * t) * sum(ntuple(j -> parts[j] * values[j], Val(K)))
 
 # Y = α H(t) X + β Y for a state with the children as its first axes and anything behind them. The diagonal part goes into Y

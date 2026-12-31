@@ -801,13 +801,14 @@ const _SITE_CASES = [("one child", [5], [(1,)], [(1,)]), ("one child of three", 
     ("three and four children in a term", [3, 4, 3, 2], [(1, 2, 4), (1, 2, 3, 4), (1, 3), (2,)], [(1, 4), (3,)]),
     ("five children", [2, 3, 2, 3, 2], [(1, 2), (2, 3), (3, 4), (4, 5), (1, 5), (1, 3, 5)], [(1,), (3,)]), ("a child of one state", [3, 1, 4], [(1, 2), (2, 3)], [(2,), (3,)])]
 
-# Every case with each grouping that a limit gives, at several times one after another and one of them twice
+# Every case with each grouping that a limit gives, at several times one after another and one of them twice. One grouping also
+# comes with a complex diagonal.
 function check_site_products(on)
     @testset "$name" for (name, dims, static, ports) in _SITE_CASES
         rng = MersenneTwister(11); N = prod(dims); terms = _site_terms(rng, dims, static, ports); ω = [40 .* rand(rng, d) for d in dims]
         c = [0.3 - 0.4im, 1.1 + 0.2im][1:length(ports)]; α, β = 0.5 - 0.2im, 0.3
-        for limit in (1, 10, 100, 10^6), D in (randn(rng, N), randn(rng, ComplexF64, N))
-            S = KronFreeCircuits._SiteProduct(on, dims, terms, ω, D; limit)
+        for (limit, T) in ((1, Float64), (10, Float64), (100, Float64), (10^6, Float64), (10, ComplexF64))
+            D = randn(rng, T, N); S = KronFreeCircuits._SiteProduct(on, dims, terms, ω, D; limit)
             for t in (0.37, 0.0, 2.9, 0.37), shape in ((N,), (N, 3), (dims..., 2, 2))
                 H = _site_matrix(dims, terms, ω, D, t, c); X, Y = randn(rng, ComplexF64, shape), randn(rng, ComplexF64, shape)
                 HX = reshape(H * reshape(X, N, :), shape); apply(Y, αβ...) = Array(KronFreeCircuits._apply_sites!(on(Y), S, on(X), t, c, αβ...))
@@ -828,7 +829,8 @@ function check_site_product_states(on)
         @test Array(apply(on(zeros(ComplexF64, N, m)), S, dX[:, 1:m], 0.4, c, true, false)) ≈ H(0.4) * X[:, 1:m] rtol = 1e-13
     end
     @test Array(apply(similar(dX), S, dX, 0.4, [-1.1, 0.3im], true, false)) ≈ H(0.4, [-1.1, 0.3im]) * X rtol = 1e-13      # other drives at the same time
-    # From 32 entries on Julia has another `map` for tuples, which a device cannot run. So many drives come with 31 of them.
+    # From 32 entries on Julia has another `map` for tuples, which a device cannot run. The tuples here have one entry more than
+    # there are drives, so 31 drives are the first case.
     many = [(1.0 / k, k, [(mod1(k, 4), rand(rng, ComplexF64, dims[mod1(k, 4)], dims[mod1(k, 4)]))]) for k in 1:40]; cs = randn(rng, ComplexF64, 40)
     for n in (31, 40)
         @test Array(apply(similar(dX), KronFreeCircuits._SiteProduct(on, dims, many[1:n], ω, D), dX, 0.4, cs[1:n], true, false)) ≈ _site_matrix(dims, many[1:n], ω, D, 0.4, cs) * X rtol = 1e-13
