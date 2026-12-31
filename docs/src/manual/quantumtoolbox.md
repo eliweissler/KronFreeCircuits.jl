@@ -51,6 +51,7 @@ In QuantumToolbox's terms the product state `(i, j)` is `tensor(child 2 state j,
 ```
 
 These objects carry flat dims, so wrap a state built by hand as `Qobj(M; dims=N)`.
+Give a stack of kets for [`evolution_gradient`](@ref) without `dims`, as in `Qobj(V[:, [i, j]])` for the columns `i` and `j` of a matrix `V`.
 `qt_hamiltonian` and `qt_operator` give static operators for `e_ops` and `expect`, and `qt_operator` leaves out the 2π.
 A port key is `(mode, port)`, such as `(:phi_1, nport())` for the charge of mode `phi_1`, or a vector of keys for their product.
 
@@ -527,7 +528,9 @@ With the strong ones first order counts too much noise, and it warns that the ra
 
 A gate on `d` states needs `d²` densities of `n × n` entries for `n` kept states, where first order needs `d` kets of `n`.
 The cost therefore grows quickly with the kept states, and so does the memory.
-On an i7-11700K the full gradient took 40 to 50 times as long as first order in this example.
+On an i7-11700K the full gradient took about 40 times as long as first order in this example.
+The densities at all steps of the solve forward stay in memory.
+For a waveform of 25 ns on 157 kept states and `Vern7`, the four densities took 8 GB at `reltol=1e-6`, 10 GB with `reltol=1e-8` and `abstol=1e-8`, and 13 GB with `abstol=1e-9`.
 
 The error that the solver leaves in the gradient is absolute, so it does not shrink with the gradient.
 Near an optimum the gradient is small, and at the default tolerances the error can be a large part of it.
@@ -595,6 +598,8 @@ fine = optimize_pulse(xgate, small, [key => full]; max_amplitude=limit, jumps=de
 ```
 
 Almost all of the error that is left is the decay.
+The solvers stop at the knots of the waveform.
+Its gradient is more accurate for it, and at a fixed tolerance it took 10 % to 50 % more time.
 `fine.drives` holds the final pulse as `port => f`, ready for the other functions of this page.
 
 A flux pulse on an inductor drives `phiport()` with `E_L` times the flux.
@@ -602,7 +607,7 @@ Write it as `(:phi_1, phiport()) => (pulse, (x, θ) -> θ.E_L * x)`, and the amp
 The estimate for a π pulse then needs another division by `E_L`, as `1 / (2 * E_L * φ01 * a)` with `φ01` the matrix element of the phase.
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` runs every simulation on a GPU.
-The entry `on` of [`evolution_gradient`](@ref) says from which size this was faster than a CPU.
+[Running on a GPU](@ref) says from which size this was faster than a CPU.
 On the CPU the threads of BLAS can cost time in a small problem, and `BLAS.set_num_threads(1)` of `LinearAlgebra` turns them off.
 In one case with 157 kept states and two start states, a gradient took 1.45 s with 8 BLAS threads and 1.14 s with one, on a machine with 8 cores.
 
@@ -745,7 +750,7 @@ To tune a circuit without any pulse, see [Tuning a circuit](@ref).
 - The optimizer finds a minimum near the start and not the best pulse there is.
   Try several starts, as at the end of [The circuit too](@ref).
 - Start a joint run from the rough pulse, or from the result of the pulse alone.
-  For the fluxonium above both ended at the same loss.
+  For the fluxonium above both ended at nearly the same loss.
   Tuning the circuit to the rough pulse first, with `free=()`, left some starts at a much larger loss when no penalty held the frequency.
 - BFGS may stall on a waveform with hundreds of parameters, or still creep downward when `maxiters` ends the run.
   `history` has the loss of every pulse that was tried and shows whether the run still gains.
@@ -758,11 +763,25 @@ To tune a circuit without any pulse, see [Tuning a circuit](@ref).
 ## Running on a GPU
 
 With `using CUDA, cuTENSOR`, the keyword `on=CuArray` puts Hamiltonians and Liouvillians on the GPU.
-[`evolution_gradient`](@ref) and [`optimize_pulse`](@ref) take it in either basis, and their results come back on the host.
-Put the initial state there too, as `Qobj(CuArray(ρ0.data); dims=N)`.
+[`evolution_gradient`](@ref) and [`optimize_pulse`](@ref) take it in either basis.
+They move their start states there by themselves, and their results come back on the host.
+For `sesolve` and `mesolve` put the initial state there too, as `Qobj(CuArray(ρ0.data); dims=N)`.
 A state on the wrong device is refused before the solve starts.
 A dressed Hamiltonian goes there with `frame=:interaction`.
 In the lab frame it is a matrix on the CPU, and `on=CuArray` throws an error.
+
+A GPU needs enough states to be faster.
+These are the numbers from which `evolution_gradient` was faster on the GPU than on 8 threads of the processor next to it, for a gate of 3 ns with two drives and no noise.
+
+| | RTX A4500, i7-11700K | A100, EPYC 7502 | H200, EPYC 9555 |
+|---|---|---|---|
+| kept states, one ket | 530 | 250 | 430 |
+| kept states, 4 kets | 520 | 200 | 315 |
+| product states of three children, one ket | 900 | 640 | 660 |
+| product states of three children, 4 kets | 350 | below 343 | below 343 |
+
+With four children all three were faster from 256 product states at the latest.
+With `noise=:master` and 4 densities a gradient on the A4500 took about as long as on 8 cores at 50 kept states, and a half to a third of the time from 100 to 300.
 
 ## Threads
 

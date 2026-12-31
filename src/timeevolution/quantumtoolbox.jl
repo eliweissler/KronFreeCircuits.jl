@@ -480,12 +480,13 @@ The value and the gradient of a loss of the states at time `T` (in ns), for a dr
 order in its rates, or with the noise of the full master equation (`noise=:master`, see below). One solve forward and one
 backward in time give the derivatives along every circuit and every pulse parameter at once (the adjoint method).
 
-For the average infidelity of a gate use the second form. [`gate_loss`](@ref) supplies the loss and the start states, and
-the keywords and the result are the same. The first form takes a loss of your own.
+For the average infidelity of a gate use the form with [`gate_loss`](@ref). It supplies the loss and the start states,
+and the keywords and the result are the same. The first two forms take a loss of your own.
 
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
   return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the
-  charge of a phase grid is. A [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) longer than `T` is cut there, with a warning.
+  charge of a phase grid is. A [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) longer than `T` is cut there, with a
+  warning.
 - `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the same `basis` and with all its states. In the
   dressed basis of a `node` that keeps every state, a ket or a density on the product states fits by its size too and is
   read as one on the dressed states without a warning.
@@ -535,38 +536,30 @@ The result is a named tuple.
 Keywords
 - `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
 - `on` is `Array`, or `CuArray` (with `using CUDA, cuTENSOR`) to run both solves and the integrals on a GPU, in either
-  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. For a gate of 3 ns with two
-  drives and no noise a card was faster than 8 threads of the processor next to it from these numbers of states on.
-  - An RTX A4500 next to an i7-11700K was faster from 530 kept states with one ket and from 520 with 4. In the bare basis
-    with three children it was faster from 900 product states with one ket and from 350 with 4.
-  - An A100 next to an EPYC 7502 was faster from 250 kept states with one ket and from 200 with 4, and from 640 product
-    states with one ket.
-  - An H200 next to an EPYC 9555 was faster from 430 kept states with one ket and from 315 with 4, and from 660 product
-    states with one ket.
-  - With 4 kets in the bare basis the last two were faster below 343 product states already. With four children all three
-    were faster from 256 product states at the latest.
-  - With `noise=:master` and 4 densities a gradient on the A4500 took about as long as on 8 cores at 50 kept states, and a
-    half to a third of the time from 100 to 300.
+  basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. A GPU is faster from a few
+  hundred states on, and earlier with `noise=:master`. The manual has timings under [Running on a GPU](@ref).
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).
 - `params` goes to the coefficients as `p`.
-- `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation.
+- `alg` is the solver of both solves, one of OrdinaryDiffEq with an interpolation. `DP5` and `Vern7` come with
+  QuantumToolbox, as in `alg=QuantumToolbox.Vern7()`.
 - `reltol` and `abstol` are for both solves. The errors are absolute, so they do not shrink with the loss or with the
   gradient. On a 25 ns gate with 157 kept states and a [`WaveformPulse`](@ref) the defaults left about 1e-5 in the value
   and 1e-4 in the gradient. A loss below about 1e-4 therefore needs `Vern7` and a tighter tolerance. At the best pulse of
   that gate the gradient is small, and the defaults left 6% of it. `Vern7` left 0.06% at `reltol=1e-6` and 0.006% at 1e-7.
   With a function around the same pulse the solvers do not know its knots, and `Vern7` left 25% at 1e-7, 6% at 1e-8 and
   1.2% at 1e-9.
-- `tstops` are times the solvers must step on. Give the times at which a function of yours has a kink. Where it jumps after
-  the time `t`, give `t` and the next number after it, `nextfloat(t)`. A `WaveformPulse` or a
-  [`TonePulse`](@ref) given as a drive adds its own stops, in either basis and with every kind of noise. Those of a
-  waveform are the knots of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps, and the
-  next number after its end where its value can jump. At a
-  fixed tolerance a waveform then takes 10% to 50% more time. The drives that [`optimize_pulse`](@ref) returns keep the
-  stops of their pulses, also under a map. Any other function around a pulse adds none, so compare two tolerances there.
-- `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). They add
-  the average gate infidelity that the noise causes to `J`, to first order in the rates.
+- `tstops` are times the solvers must step on. Give the times at which a function of yours has a kink. Where it jumps
+  after the time `t`, give `t` and the next number after it, `nextfloat(t)`. A `WaveformPulse` or a [`TonePulse`](@ref)
+  given as a drive adds its own stops, in either basis and with every kind of noise. Those of a waveform are the knots
+  of its spline and its end. Those of a `TonePulse` are its end and the edges of its ramps, and the next number after
+  its end where its value can jump. At a fixed tolerance a waveform takes some more time for them. The drives that
+  [`optimize_pulse`](@ref) returns keep the stops of their pulses, also under a map. Any other function around a pulse
+  adds none, so compare two tolerances there.
+- `jumps` and `dephasing` are rate tables on the kept states, as for the dressed [`drive_liouvillian`](@ref). The
+  diagonal of `jumps` is ignored. They add the average gate infidelity that the noise causes to `J`, to first order in
+  the rates.
 - `noise` is `:first_order`, or `:master` to take the rates in full.
 
 With rates and `noise=:first_order`, the noise acts on the states of the evolution without noise. This takes the time of a
@@ -637,8 +630,7 @@ loss(ρ) = (dJ = zero(ρ); dJ[k, k, 1] = 1; (real(ρ[k, k, 1]), dJ))
 - With a function around the same pulse the defaults left 7% in the gradient and 63% in that slope. `Vern7` left 0.6% in
   the gradient with `reltol=1e-8` and `abstol=1e-8`, and 0.1% with `abstol=1e-9`.
 - The densities at all steps of the solve forward stay in memory, on the GPU with `on=CuArray`, and take `16 m n²` bytes
-  a step for `m` densities. With the waveform the four densities of that gate took 8 GB with `Vern7` at `reltol=1e-6`,
-  10 GB with `reltol=1e-8` and `abstol=1e-8`, and 13 GB with `abstol=1e-9`.
+  a step for `m` densities. A tighter tolerance takes more steps and so more memory.
 - Each step of the solve forward in time is done again on the way back, so a drive must give the same number each time
   it is called with the same `p` and `t`, and `alg` must not use earlier steps. An error says so when this fails.
 

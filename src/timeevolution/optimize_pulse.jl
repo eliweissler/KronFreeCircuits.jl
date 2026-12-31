@@ -77,11 +77,11 @@ The circuit
 - There is a warning when a label or a state in `ψ0` is another state in the final circuit than in `sys`, or when a state
   that is not kept could be closer to it. Keep more states to see which it is. The ways out are limits that leave the
   crossing out, product labels, or `keep=follow(eigenvectors(sys, node))` for the node where the levels cross.
-- The states of a complex node, such as a transmon with a charge offset on a [`PeriodicGrid`](@ref), have arbitrary phases,
-  and each circuit sets them anew. The loss of a gate such as a Hadamard sees them and can jump by a little from one circuit
-  to the next. A run warns at its start when this can happen. A `correction` in the [`gate_loss`](@ref) that takes out the
-  relative phases avoids it, if the gate allows one. In a real node only the sign of a state can flip, and there is no
-  warning.
+- The states of a complex node, such as a transmon with a charge offset on a `PeriodicGrid`, have arbitrary
+  phases, and each circuit sets them anew. The loss of a gate such as a Hadamard sees them and can jump by a little from
+  one circuit to the next. A run warns at its start when this can happen. A `correction` in the [`gate_loss`](@ref) that
+  takes out the relative phases avoids it, if the gate allows one. In a real node only the sign of a state can flip, and
+  there is no warning.
 - With rates there is also a warning when a label is still the same state but has another number now, since the rates then
   belong to other states. Set limits that leave the crossing out, or start a second run from the result with the rates in
   the new order.
@@ -133,8 +133,9 @@ The solver
 The result is a named tuple.
 - `pulses` has the distinct pulses in the order of `drives`.
 - `drives` has these pulses and their maps as plain `port => f` pairs, for [`drive_hamiltonian`](@ref),
-  [`drive_liouvillian`](@ref) or `evolution_gradient`. A drive with a map holds the circuit of this result, so pass `sys` of
-  the result with it. These functions throw an error for another circuit.
+  [`drive_liouvillian`](@ref) or `evolution_gradient`. A drive with a map holds the circuit of this result and throws an
+  error next to another one, so pass `sys` of the result with it. One without a map is the pulse alone and fits any
+  system.
 - `circuit` has the final values of the free circuit parameters, and `nothing` without them. `sys` is the final
   [`System`](@ref), which is the one that was given if the circuit did not move.
 - `value` is the loss of these pulses and this circuit alone, without the penalty of the amplitude and without your
@@ -153,8 +154,8 @@ thrown.
 
 Some things to look at before you trust a pulse
 - Repeat the last evolution with more kept states, or with `basis=:bare`. A strong pulse can use more of them than the
-  start did. A warning comes when the final pulse reaches the highest quarter of the kept states. During the run the same
-  warning can come up to three times from pulses that were only tried.
+  start did. A warning comes when the final pulse reaches the highest quarter of the kept states. During the run a
+  similar warning can come up to three times and says that the pulse was only tried.
 - The noise of `jumps` and `dephasing` counts to first order in the rates unless you pass `noise=:master`, which takes
   the rates in full and much longer. After a run to first order, check the `value` of the result with
   `evolution_gradient` and `noise=:master`.
