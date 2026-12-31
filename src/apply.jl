@@ -387,8 +387,7 @@ _block_index(H::KronFreeOperator, w::Int) = get!(() -> ITensors.Index(w, "block"
 #     dst <- permutedims(src), work(k', rest) = A(k', k) dst(k, rest), dst <- permutedims(work).
 # `rest` is every other axis in order, then the block axis; size-1 axes may sit anywhere.
 # `work` is state-shaped scratch distinct from dst that may be overwritten; it may be src
-# itself when src is chain scratch (src is fully read before work is written). In all but the last
-# case an operand the contraction backend would copy is staged in `work` (`_contraction_operand`).
+# itself when src is chain scratch (src is fully read before work is written). Only the last case uses it.
 function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractArray, k::Int,
                        H::KronFreeOperator, work::AbstractArray)
     size(dst) == size(src) == size(work) || throw(DimensionMismatch("_apply_dense!: state shapes differ"))
@@ -403,15 +402,12 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
     ik′ = ITensors.prime(ik)
     rest = (H.inds[1:k-1]..., H.inds[k+1:end]..., _block_index(H, size(src, ndims(src))))
     if left == 1
-        s = _contraction_operand(src, work)
-        _contract!(dst, (ik′, rest...), data, (ik′, ik), s, (ik, rest...))
+        _contract!(dst, (ik′, rest...), data, (ik′, ik), src, (ik, rest...))
     elseif right == 1
-        s = _contraction_operand(src, work)
-        _contract!(dst, (rest..., ik′), s, (rest..., ik), data, (ik′, ik))
+        _contract!(dst, (rest..., ik′), src, (rest..., ik), data, (ik′, ik))
     elseif _contracts_middle_axis(dst, d)
-        s = _contraction_operand(src, work)
         at(i) = (rest[1:k-1]..., i, rest[k:end]...)
-        _contract!(dst, at(ik′), data, (ik′, ik), s, at(ik))
+        _contract!(dst, at(ik′), data, (ik′, ik), src, at(ik))
     else
         # (left, d, right) -> (d, left, right), contract, and back
         GC.@preserve dst src work begin
@@ -461,11 +457,6 @@ function _host_alias(A::AbstractArray)
     strides(A) == Base.size_to_strides(1, size(A)...) || return nothing
     return unsafe_wrap(Array, p, size(A))
 end
-
-# The array a contraction in `_apply_dense!` reads in place of `src`: `src` itself, or a copy of it
-# staged in the free scratch `work` (same shape) for storage whose contraction backend would
-# otherwise copy `src` into a fresh temporary. Extensions add methods for such storage.
-_contraction_operand(src::AbstractArray, work::AbstractArray) = src
 
 # Whether the contraction backend of this storage contracts an axis of length d in the middle of the state in place,
 # without a permute or a temporary. Extensions add methods for such storage.

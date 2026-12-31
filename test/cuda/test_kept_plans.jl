@@ -103,18 +103,20 @@ cuTENSOR.CuTensorDescriptor(A::Padded{T}) where {T} =
     @test length(kept()) == length(cases) + 1
 end
 
-@testset "arrays that do not start at a multiple of 128 bytes go through ITensors" begin
+@testset "one plan serves arrays that start at any element ($T)" for T in (Float64, ComplexF32)
     i, j, k = ITensors.Index.((8, 6, 4))
-    at(shift, inds...) = reshape(view(CuArray(rand(200)), shift .+ (1:prod(ITensors.dim.(inds)))), ITensors.dim.(inds))
-    for (c, a, b) in ((0, 0, 0), (16, 0, 0), (0, 32, 0), (0, 0, 48), (1, 0, 0), (0, 3, 0), (0, 0, 8))
-        empty!(kept())
+    at(shift, inds...) = reshape(view(CuArray(rand(T, 200)), shift .+ (1:prod(ITensors.dim.(inds)))), ITensors.dim.(inds))
+    empty!(kept())
+    for (c, a, b) in ((1, 0, 0), (0, 0, 0), (16, 0, 0), (0, 32, 0), (0, 3, 0), (0, 0, 8), (5, 7, 11))
         C, A, B = at(c, i, k), at(a, i, j), at(b, j, k)
-        D = CuArray(zeros(8, 4))
+        D = CuArray(zeros(T, 8, 4))
         _contract!(D, (i, k), Unplanned(A), (i, j), B, (j, k))
-        _contract!(C, (i, k), A, (i, j), B, (j, k))
+        contract() = _contract!(C, (i, k), A, (i, j), B, (j, k))
+        contract(); CUDA.synchronize()
+        @test (CUDA.@allocated contract()) == 0                 # no array is copied to another place
         @test isequal(Array(C), Array(D)) && Array(C) ≈ Array(A) * Array(B)
-        @test length(kept()) == all(iszero, (c, a, b) .% 16)
     end
+    @test length(kept()) == 1
 end
 
 @testset "ITensors takes a contraction that cuTENSOR refuses" begin

@@ -23,6 +23,15 @@ function _kept_plans(h)
     return entry[2]::Vector{_KeptPlan}
 end
 
+# An array for the planner, that may start at any element. A `CuArray` promises to start at a multiple of 128 bytes, and a
+# view of some columns of a block does not. Without the promise the kernels of the library are as fast (A4500).
+struct _AnyStart{T,N,P<:AbstractArray{T,N}} <: AbstractArray{T,N}
+    parent::P
+end
+Base.size(A::_AnyStart) = size(A.parent)
+cuTENSOR.CuTensorDescriptor(A::_AnyStart{T}) where {T} =
+    cuTENSOR.CuTensorDescriptor(collect(Int64, size(A)), collect(Int64, strides(A.parent)), T, UInt32(sizeof(T)))
+
 # C = A * B with a kept plan and tuples of labels. The key has everything that `plan_contraction` reads from its
 # arguments. It also has the stream, because cuTENSOR does not say that one plan may run on two streams at once.
 function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alabels, B::AbstractArray{T}, Blabels;
@@ -34,8 +43,8 @@ function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alab
     i = findfirst(p -> p.key === key, plans)
     if i === nothing
         id = cuTENSOR.OP_IDENTITY
-        plan = cuTENSOR.plan_contraction(A, collect(Alabels), id, B, collect(Blabels), id, C, collect(Clabels), id, id;
-                                         jit, workspace)
+        plan = cuTENSOR.plan_contraction(_AnyStart(A), collect(Alabels), id, _AnyStart(B), collect(Blabels), id,
+                                         _AnyStart(C), collect(Clabels), id, id; jit, workspace)
         CUDA.unsafe_free!(plan.workspace)
         length(plans) < _MAX_KEPT_PLANS || CUDA.unsafe_free!(popfirst!(plans).plan)
         push!(plans, _KeptPlan(key, plan))
@@ -51,21 +60,16 @@ function _contract_kept!(C::AbstractArray{T}, Clabels, A::AbstractArray{T}, Alab
     return nothing
 end
 
-# cuTENSOR.jl makes its plans for arrays that start at a multiple of this many bytes.
-_aligned(A::CuArray) = iszero(UInt(pointer(A)) % cuTENSOR.CUTENSOR_ALIGNMENT)
-
 # The same arrays, shapes and labels as the ITensors `mul!` hands to cuTENSOR. The ITensors method still does the
-# contractions for which arrays are copied or converted first, and those that cuTENSOR refuses.
+# contractions of arrays with different element types, which are converted first, and those that cuTENSOR refuses.
 function _contract!(C::CuArray{T}, Cinds, A::CuArray{T}, Ainds, B::CuArray{T}, Binds) where {T<:CUDA.CUBLAS.CublasFloat}
-    if _aligned(C) && _aligned(A) && _aligned(B)
-        Clabels, Alabels, Blabels = ITensors.compute_contraction_labels(Cinds, Ainds, Binds)
-        shaped(X, inds) = reshape(X, ITensors.dim.(inds))
-        try
-            _contract_kept!(shaped(C, Cinds), Clabels, shaped(A, Ainds), Alabels, shaped(B, Binds), Blabels)
-            return C
-        catch e
-            e isa cuTENSOR.CUTENSORError || rethrow()
-        end
+    Clabels, Alabels, Blabels = ITensors.compute_contraction_labels(Cinds, Ainds, Binds)
+    shaped(X, inds) = reshape(X, ITensors.dim.(inds))
+    try
+        _contract_kept!(shaped(C, Cinds), Clabels, shaped(A, Ainds), Alabels, shaped(B, Binds), Blabels)
+        return C
+    catch e
+        e isa cuTENSOR.CUTENSORError || rethrow()
     end
     return @invoke _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds)
 end
