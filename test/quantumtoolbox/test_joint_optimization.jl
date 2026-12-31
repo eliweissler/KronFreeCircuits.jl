@@ -87,6 +87,22 @@ end
     @test edge.start_value ≈ jo_run(; sys=jo_solve(jo_leaf(), eg_shift(JO_θ, :E_C, 0.01)), callback=at_once).start_value rtol = 1e-10
 end
 
+# The maps of the drives hold the circuit of the result, and next to another one they would drive with the numbers of the first
+@testset "the drives of a run belong to the circuit of its result" begin
+    gate, given = gate_loss(GL_X, MG_LABELS), JO_TRANSMONS; own(ψ) = (0.0, zero(ψ))
+    r = ps_quietly(() -> optimize_pulse(gate, given, JO_JUNCTION_DRIVES; max_amplitude=0.5, free=(:cosine,), maxiters=1, circuit=(E_J1=(25.0, 40.0), g=(0.1, 0.4))))
+    a, b = r.circuit, given.θ; @test a.E_J1 != b.E_J1 && a.g != b.g
+    says = ["ArgumentError", "$(JO_JUNCTION[1])", "E_J1 = $(a.E_J1) and not $(b.E_J1)", "g = $(a.g) and not $(b.g)", "sys of the result", "result.pulses", "map(pulse(t), sys.θ)"]
+    byhand = [key => ((p, t) -> d[2](r.pulses[1](t), given.θ)) for (key, d) in JO_JUNCTION_DRIVES]
+    for basis in (:dressed, :bare), run in ((sys, drives) -> evolution_gradient(gate, sys, drives, 4.0; basis),
+            (sys, drives) -> evolution_gradient(own, sys, drives, qt_ket(sys, MG_LABELS; basis), 4.0; basis),
+            (sys, drives) -> MG_TE._loss_value(gate, sys, drives, 4.0; basis), (sys, drives) -> drive_hamiltonian(sys, drives; basis),
+            (sys, drives) -> drive_liouvillian(sys, drives; basis))
+        @test_throws says run(given, r.drives)
+        @test all(((sys, drives),) -> ps_quietly(() -> run(sys, drives)) !== nothing, ((r.sys, r.drives), (given, byhand)))
+    end
+end
+
 # The tree has one node, so node_timings has one record for each circuit that was solved
 @testset "a run solves each circuit once" begin
     r, solved = ps_quietly(() -> node_timings(() -> jo_run(; maxiters=6)))

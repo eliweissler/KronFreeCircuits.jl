@@ -128,7 +128,8 @@ The solver
 The result is a named tuple.
 - `pulses` has the distinct pulses in the order of `drives`.
 - `drives` has these pulses and their maps as plain `port => f` pairs, for [`drive_hamiltonian`](@ref),
-  [`drive_liouvillian`](@ref) or `evolution_gradient`.
+  [`drive_liouvillian`](@ref) or `evolution_gradient`. A drive with a map holds the circuit of this result, so pass `sys` of
+  the result with it. These functions throw an error for another circuit.
 - `circuit` has the final values of the free circuit parameters, and `nothing` without them. `sys` is the final
   [`System`](@ref), which is the one that was given if the circuit did not move.
 - `value` is the loss of these pulses and this circuit alone, without the penalty of the amplitude and without your

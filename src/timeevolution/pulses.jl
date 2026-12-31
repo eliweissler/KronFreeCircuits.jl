@@ -292,3 +292,6 @@ end
 _edges(f) = Float64[]                                                      # not known for other functions
 _knots(f::WaveformPulse) = range(0, f.T; length=length(f.spline) - 2)[2:end-1]
 _knots(f) = Float64[]
+
+# The parameters of the circuit that a drive was made for, or nothing where it holds none
+_made_for(f) = nothing

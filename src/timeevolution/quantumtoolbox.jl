@@ -485,7 +485,7 @@ the keywords and the result are the same. The first form takes a loss of your ow
 
 - `drives` is as for [`drive_hamiltonian`](@ref), a vector of `port => f` with `f(p, t)` in GHz. The coefficients must
   return real numbers and the ports must be Hermitian, or an `ArgumentError` is thrown. A port may be complex, as the
-  charge of a phase grid is.
+  charge of a phase grid is. A [`TonePulse`](@ref) or a [`WaveformPulse`](@ref) longer than `T` is cut there, with a warning.
 - `ψ0` is a ket at time 0, or a stack of kets, from [`qt_ket`](@ref) in the same `basis` and with all its states. In the
   dressed basis of a `node` that keeps every state, a ket or a density on the product states fits by its size too and is
   read as one on the dressed states without a warning.

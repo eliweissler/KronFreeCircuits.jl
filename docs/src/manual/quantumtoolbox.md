@@ -729,6 +729,7 @@ better = flux_run(swing; circuit=limits, penalty=hold)
 ```
 
 `better.sys` is the solved circuit of this run, for the checks from above.
+The maps in `better.drives` hold this circuit too, so use the two together.
 
 Keep three things in mind in such a run.
 

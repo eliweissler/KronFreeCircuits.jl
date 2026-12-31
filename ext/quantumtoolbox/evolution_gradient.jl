@@ -36,7 +36,7 @@ function TimeEvolution._loss_gradient(run, loss, sys, drives, ψ0, T, node; basi
     drives isa AbstractVector || _drives_form(drives)
     _check_node(sys, node)
     _check_basis(basis); _check_on(on); _check_noise(noise, basis)
-    _check_drives(drives)
+    _check_drives(sys, drives); _warn_cut(run, drives, T)
     options = (; on, shortest_feature, params, reltol, abstol, alg, tstops, jumps, dephasing)
     basis === :bare && return _bare_gradient(run, loss, sys, drives, ψ0, T, node; wrt, options...)
     dcircuit = _circuit_derivatives(sys, wrt, first.(drives), node)
@@ -185,7 +185,7 @@ end
 function _forward_value(value, sys, drives, ψ0, T, node; basis=:dressed, on=Array, noise=:first_order, kwargs...)
     _check_node(sys, node)
     _check_basis(basis); _check_on(on); _check_noise(noise, basis)
-    _check_drives(drives)
+    _check_drives(sys, drives)
     forward_value = basis === :bare ? _bare_value : noise === :master ? _master_value : _ket_value
     return forward_value(value, sys, drives, ψ0, T, node; on, kwargs...)
 end
@@ -267,6 +267,13 @@ _check_finite(u, direction, t) = all(isfinite, u) || error(
 # Every call warns, but the trial pulses of one `run` of optimize_pulse share a few warnings. A logger is silent about an id once its
 # number is used up, whatever a later call asks for, so each run has ids of its own.
 _warnings(run) = run === nothing ? nothing : 3
+function _warn_cut(run, drives, T)
+    for (key, f) in drives
+        edges = TimeEvolution._edges(f); isempty(edges) && continue
+        last(edges) > T * (1 + 1e-9) && @warn "evolution_gradient: the pulse of the drive $key is $(last(edges)) ns long and the gate ends " *
+            "at T = $T ns, so the pulse is cut there. Give the length of the pulse as T to have all of it" maxlog=_warnings(run) _id=(:cut, run)
+    end
+end
 function _warn_unreliable(run, reached, added, n)
     maxlog = _warnings(run)
     reached > TOP_POPULATION && @warn "evolution_gradient: the evolution reaches population $(round(reached; sigdigits=2)) in the " *

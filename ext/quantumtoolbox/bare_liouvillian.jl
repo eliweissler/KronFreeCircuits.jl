@@ -402,7 +402,7 @@ _own_scratch(O::KronFreeOperator, m::Int) = O.bands === nothing ? KronFreeCircui
 
 function _bare_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on, kernels::Symbol)
     _check_request(sys, node, :bare, n, on)
-    _check_drives(drives)
+    _check_drives(sys, drives)
     H0 = operator(sys, node)
     N = size(H0, 1)
     ports = [port_operator(sys, k, node; on) for (k, _) in drives]

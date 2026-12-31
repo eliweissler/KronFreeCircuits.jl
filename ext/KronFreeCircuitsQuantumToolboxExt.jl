@@ -499,15 +499,24 @@ end
 drive_hamiltonian(sys::System, drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
 drive_liouvillian(sys::System, drives, node::Node=sys.root.node; kwargs...) = _drives_form(drives)
 
-function _check_drives(drives)
+function _check_drives(sys, drives)
     for d in drives
         d isa Pair && d.first isa _Key ||
             throw(ArgumentError("each drive must be `key => f` with key a (mode, port) or [(mode, port), ...], got $d"))
         d.second isa Tuple && throw(ArgumentError("the drive of $(d.first) is a tuple. A pulse with a map, as port => (pulse, map), " *
             "belongs to optimize_pulse. Give result.drives of its result here. port => (p, t) -> map(pulse(t), θ) with θ = sys.θ works " *
             "too, but adds no stops at the knots and edges of the pulse"))
+        made = TimeEvolution._made_for(d.second)
+        made === nothing || _check_circuit(d.first, made, sys.θ)
     end
     return drives
+end
+function _check_circuit(key, made, θ)
+    value(p, name) = get(p, name, "no value")
+    off = [name for name in union(keys(made), keys(θ)) if value(made, name) != value(θ, name)]
+    isempty(off) || throw(ArgumentError("the drive of $key comes from optimize_pulse and holds the circuit of that result, which is not the " *
+        "circuit of sys. It has $(join(("$name = $(value(made, name)) and not $(value(θ, name))" for name in off), ", ")). Pass the sys of the " *
+        "result. To drive another circuit on purpose take the pulse from result.pulses, as port => (p, t) -> map(pulse(t), sys.θ)"))
 end
 
 # The coefficient f of drive k where it must be real. A real value passes as it is, a complex one whose imaginary part
@@ -537,7 +546,7 @@ function drive_hamiltonian(sys::System, drives::AbstractVector, node::Node=sys.r
     frame in (:lab, :interaction) || throw(ArgumentError("frame must be :lab or :interaction, got :$frame"))
     lab = frame === :lab
     n = _check_request(sys, node, basis, n, on; device=!lab)
-    _check_drives(drives)
+    _check_drives(sys, drives)
     if basis === :bare
         # without drives the lab frame gives the static object, an observable as qt_hamiltonian's is
         lab && isempty(drives) && return qt_hamiltonian(sys, node; basis, on, batch), Frame(nothing, false, :bare)
@@ -958,7 +967,7 @@ end
 function _dressed_liouvillian(sys::System, drives, node::Node, c_ops, jumps, dephasing, n, frame::Symbol, on)
     _check_on(on)
     n = _check_request(sys, node, :dressed, n, Array)            # the dressed basis, here also on the device
-    _check_drives(drives)
+    _check_drives(sys, drives)
     _check_dressed_table(jumps, :jumps); _check_dressed_table(dephasing, :dephasing)
     R, damp = _rate_tables(jumps, dephasing, n)
     Ls = _dressed_cops(c_ops, n)

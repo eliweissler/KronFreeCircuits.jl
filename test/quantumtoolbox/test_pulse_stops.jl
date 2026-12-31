@@ -106,6 +106,16 @@ end
     end
 end
 
+@testset "a pulse longer than the gate gives a warning ($name)" for (name, path) in PS_PATHS[[1, 2, 4]]
+    tone(T) = TonePulse(T; frequencies=[PS_CARRIER], cosine=[1e-3]); wave(T) = WaveformPulse(t -> 1e-3 * sinpi(t / T)^2, T; band=(0, 0.5))
+    says = ("the pulse of the drive $(EG_KEYS[2])", "9.0 ns", "T = $EG_T", "is cut")
+    warnings(drives) = filter(l -> occursin("is cut", l.message), first(Test.collect_test_logs(() -> evolution_gradient(PS_LOSS, SP_SYS, drives, EG_T; path...))))
+    for f in (tone(9.0), wave(9.0))
+        logs = warnings([EG_KEYS[1] => tone(EG_T), EG_KEYS[2] => f]); @test length(logs) == 1 && all(s -> occursin(s, logs[1].message), says)
+    end
+    @test all(f -> isempty(warnings([EG_KEYS[1] => f])), (tone(4.0), wave(4.0), tone(EG_T), tone(EG_T * (1 + 1e-12)), wave(nextfloat(EG_T))))
+end
+
 # The stops of the user are half the merging distance after a knot and the drive jumps there, so the knots must give way. The bare basis
 # tells the two apart best.
 @testset "a drive that jumps next to a knot of a waveform" begin

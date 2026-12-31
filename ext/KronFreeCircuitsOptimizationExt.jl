@@ -13,7 +13,7 @@ using QuantumToolbox: QuantumToolbox, QuantumObject
 using KronFreeCircuits: System, Node, Derivatives, derivatives, materialized, _rematerialize, _check_same_kept, _child_overlap
 using KronFreeCircuits.TimeEvolution: TonePulse, WaveformPulse, GateLoss, _loss_value, _loss_gradient, _numbered,
                                       _parameters, _with_parameters, _pull, _check_keywords, _evolution_keywords
-import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _edges, _knots
+import KronFreeCircuits.TimeEvolution: optimize_pulse, _top_frequency, _edges, _knots, _made_for
 
 const OptimizationBase = OptimizationOptimJL.OptimizationBase
 const SciMLBase = OptimizationOptimJL.SciMLBase
@@ -328,6 +328,7 @@ end
 _top_frequency(d::MappedPulse) = 4 * _top_frequency(d.pulse)
 _edges(d::MappedPulse) = _edges(d.pulse)                                   # the map acts on the value at one time
 _knots(d::MappedPulse) = _knots(d.pulse)
+_made_for(d::MappedPulse) = d.θ                                            # next to another circuit it would drive with the numbers of this one
 
 # The drives as port => f(p, t), with other pulses in place of those of the start and the parameters θ of the circuit
 function _drives_at(problem, pulses, θ)
