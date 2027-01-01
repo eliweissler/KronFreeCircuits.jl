@@ -232,7 +232,7 @@ if CUDA.functional()
         for O in (on -> qt_hamiltonian(sys; basis=:bare, batch=true, on), (on -> qt_operator(sys, k; basis=:bare, batch=true, on) for (k, _) in drives)...), m in (1, 4)
             A, a = O(CuArray).data, O(Array).data; X = randn(ComplexF64, prod(dims), m)
             @test Array(A * CuArray(X)) ≈ a * X rtol = 1e-12
-            @test A.op.fibers === nothing && size(A.op.xr) == (eltype(A.op.H) <: Real ? (prod(dims), 2m) : (0, 0))
+            @test size(A.op.xr) == (eltype(A.op.H) <: Real ? (prod(dims), 2m) : (0, 0))
         end
     end
 

@@ -10,7 +10,6 @@ const _BH_QTExt = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsQuantumT
 const _BH_SMO = QuantumToolbox.SciMLOperators
 const _BH_P0 = QuantumToolbox.NullParameters()
 const _BH_KW = (; reltol=1e-11, abstol=1e-13, progress_bar=Val(false))
-_bh_errmsg(f) = try f(); nothing catch e; e isa ArgumentError ? e.msg : e end
 _bh_thrown(f) = try f(); nothing catch e; typeof(e) end
 
 # ---- systems, from the fixtures. Two leaves of 4 and 3 kept states under a root that keeps every product state
@@ -50,10 +49,7 @@ _bh_apply(H, x, t; p=_BH_P0) = (w = fill!(similar(x, ComplexF64), NaN); H.data(w
 _bh_rhs(L, ρ, t; p=_BH_P0) = (v = vec(_bh_cm(ρ)); w = similar(v); L.data(w, v, v, p, t); reshape(w, size(ρ)))
 _bh_qk(v) = Qobj(Vector{ComplexF64}(v); type=Ket(), dims=length(v))
 _bh_qo(M) = Qobj(Matrix{ComplexF64}(M); dims=size(M, 1))
-_bh_qb(M) = Qobj(Matrix{ComplexF64}(M); type=Operator(), dims=((size(M, 1),), (size(M, 2),)))
-# the dense lab Hamiltonian 2π [H0 − E₀ + Σ _bh_k O_k], as QuantumToolbox's own QobjEvo and as a matrix at (p, t)
-_bh_evo(H0, E0, terms) = isempty(terms) ? QobjEvo(_bh_qo(2π * (H0 - E0 * I))) :
-                       QobjEvo((_bh_qo(2π * (H0 - E0 * I)), ((_bh_qo(2π * O), f) for (O, f) in terms)...))
+# the dense lab Hamiltonian 2π [H0 − E₀ + Σ _bh_k O_k] as a matrix at (p, t)
 _bh_at(H0, E0, terms, p, t) = 2π * (H0 - E0 * I + sum((f(p, t) * O for (O, f) in terms); init=zero(H0)))
 # the same matrix in the frame Ω, D [H − diag Ω] D† with D = diag e^{iΩt}
 _bh_rot(M, Ω, t) = (D = Diagonal(cis.(Ω .* t)); D * (M - Diagonal(Ω)) * D')

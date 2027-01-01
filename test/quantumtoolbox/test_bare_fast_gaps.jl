@@ -114,8 +114,7 @@ mt_rhs(L, v, t; p=MT_P0) = (w = similar(v); L.data(w, v, v, p, t); w)
 mt_randR(n, seed; s=0.05) = (R = s .* rand(MersenneTwister(seed), n, n); R[diagind(R)] .= 0; R)
 mt_randg(n, seed; s=0.03) = s .* rand(MersenneTwister(seed + 100), n)
 mt_lower(n) = diagm(1 => sqrt.(1.0:n-1))
-mt_size(H, Ls, Ω, ρ; tabsize=0.0) = (opnorm(H) + sum(L -> opnorm(L)^2, Ls; init=0.0) + tabsize + maximum(abs, Ω; init=0.0)) * norm(ρ)
-# the same size without a singular value decomposition of a large matrix, ‖H‖₂ of a Hermitian H from its eigenvalues,
+# the size of an operator without a singular value decomposition of a large matrix, ‖H‖₂ of a Hermitian H from its eigenvalues,
 # and ‖M on one axis‖₂ = ‖M‖₂
 mt_normH(H) = maximum(abs, eigvals(Hermitian(H)))
 mt_normsq(kw) = sum(c -> c isa Pair ? opnorm(Matrix{ComplexF64}(Array(c.second)))^2 : c isa Tuple ? abs2(c[2]) * opnorm(mt_dense(c[1]))^2 : opnorm(mt_dense(c))^2,
