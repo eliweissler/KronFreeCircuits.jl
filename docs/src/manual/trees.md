@@ -112,7 +112,7 @@ A node forms, in its kept eigenbasis, the ports its parent needs to build its Ha
 round.(abs.(port(sys, :phi_1, nport(), q1)); digits=3)
 ```
 
-A term whose factors all live in one child, such as a cosine of several modes, uses a joint port formed before truncation.
+A term with two or more factors inside one child and others outside it, such as a cosine of several modes, uses a joint port of that child, formed before truncation.
 Read one with `port(sys, [(:phi_1, expiphi(1)), (:phi_4, expiphi(-1))], node)`.
 `port_operator(sys, key, node)` returns a port as a matrix-free operator on a node's product basis.
 
@@ -123,7 +123,7 @@ In a sweep, `phase = :follow` instead aligns each state with the previous soluti
 
 ## Bare-state bookkeeping
 
-Four functions relate dressed and bare states.
+These functions relate dressed and bare states.
 `decompose` expands one dressed state in its children's kept states, and `dressed_index` finds the dressed state closest to a bare label.
 `bare_labels` lists the labels of all product states, and `bare_overlaps` gives the weight of each of them in every dressed state.
 

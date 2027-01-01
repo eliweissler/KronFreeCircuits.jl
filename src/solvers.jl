@@ -8,11 +8,11 @@ The abstract type of node eigensolvers. The built-in ones are [`Auto`](@ref) (th
 `LOBPCG`, `ShiftInvert` and `ChebyshevFilter`. A user-defined solver implements the contract below, of which only
 `solve` is required. See [Extending](../extending.md).
 
-- `KronFreeCircuits.solve(s, H, m; X0=nothing) -> (E, V)` returns the lowest `m` eigenpairs of the Hermitian
-  operator `H::KronFreeOperator`, with `E::Vector{Float64}` ascending and `V::Matrix{eltype(H)}` on the host
-  (`size(H, 1) × m`, orthonormal columns, `V[:, j]` the eigenvector of `E[j]`). Every true residual
-  `‖H V[:, j] − E[j] V[:, j]‖` must be below the solver's tolerance, checked with `H` itself before returning.
-  `materialize` calls `solve(s, H, m)` for every solver except `LOBPCG`, which receives the previous block
+- `KronFreeCircuits.solve(s, H, m; X0=nothing) -> (E, V)` returns the lowest `m` eigenpairs of the Hermitian operator
+  `H::KronFreeOperator`, with `E::Vector{Float64}` ascending and `V::Matrix{eltype(H)}` on the host (`size(H, 1) × m`,
+  orthonormal columns, `V[:, j]` the eigenvector of `E[j]`). Every true residual `‖H V[:, j] − E[j] V[:, j]‖` must be
+  below the solver's tolerance. `materialize` does not check this, so a solver should check it with `H` itself before
+  returning. `materialize` calls `solve(s, H, m)` for every solver except `LOBPCG`, which receives the previous block
   (`nothing` or `m` columns) as `X0`. A user solver may accept `X0=nothing` but need not.
 - `KronFreeCircuits.storage(s)` (optional, default `Array`) returns the array type `materialize` builds `H` on. A
   device solver returns its device array type, and still returns `E` and `V` on the host.
@@ -122,7 +122,8 @@ end
 
 Eigenpairs of the Hermitian operator `H`, ascending.
 `Dense` returns the lowest `m` pairs, or all when `m == 0` or `m >= size(H, 1)`.
-`Lanczos`, `LOBPCG` and `ShiftInvert` return the lowest `m` (`ShiftInvert` with an interior `shift` returns the `m` nearest it).
+`Lanczos`, `LOBPCG`, `ChebyshevFilter` and `ShiftInvert` return the lowest `m` (`ShiftInvert` with an interior `shift`
+returns the `m` nearest it).
 See [`Solver`](@ref) for the contract a user-defined solver implements.
 """
 function solve end
@@ -187,7 +188,8 @@ function _solver_operator(H::KronFreeOperator, on, w::Int)
     return _block_capacity(H) < w ? with_block_capacity(H, w) : H
 end
 
-# Above this product dimension a Dense node is slow and memory-hungry (16 n² bytes); LOBPCG is advised at a branch, Lanczos or a warm-started LOBPCG at a stiff leaf.
+# Above this product dimension a Dense node is slow and memory-hungry (16 n² bytes). LOBPCG is advised at a branch,
+# ChebyshevFilter or ShiftInvert at a leaf.
 const _DENSE_WARN_DIM = 10_000
 _dense_too_large(solver::Solver, n::Integer) = solver isa Dense && n > _DENSE_WARN_DIM
 

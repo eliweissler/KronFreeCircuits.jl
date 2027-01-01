@@ -1,6 +1,7 @@
 # Low-level encoding of the save file: tagged values and settings structs.
-# The file holds only numbers, Bool, String and arrays of Int64/Float64/ComplexF64/String (never a Symbol or an auto-encoded
-# struct), so it stays readable without KronFreeCircuits. A value is `name/kind` plus `name/value` (or `name/k` etc.).
+# Apart from the caller's metadata the file holds only numbers, Bool, String and arrays of
+# Int64/Float64/ComplexF64/String (never a Symbol or an auto-encoded struct), so it stays readable without
+# KronFreeCircuits. A value is `name/kind` plus `name/value` (or `name/k` etc.).
 
 const _PLAIN_KINDS = Dict(Int => "int", Float64 => "float", Bool => "bool", String => "string", Vector{Int} => "ints",
                           Vector{Float64} => "floats", Vector{String} => "strings",

@@ -22,8 +22,6 @@ const _OT_MSG = "the operator is already inside a call, from another task or fro
                 "trajectories, so there use ensemblealg = EnsembleSerial() or a dense operator"
 
 _ot_cm(x) = Matrix{ComplexF64}(x)
-_ot_eye(n) = Matrix{ComplexF64}(I, n, n)
-_ot_embed(M, a, dims) = foldl((acc, f) -> kron(f, acc), [k == a ? _ot_cm(M) : _ot_eye(dims[k]) for k in eachindex(dims)])
 _ot_herm(n, seed) = (A = [cis(0.37 * (3i + 7j + seed)) * (1 + mod(i + j + seed, 3)) / n for i in 1:n, j in 1:n]; (A + A') / 2)
 _ot_rsym(n, seed) = (A = [cos(0.53 * (5i + 2j + seed)) for i in 1:n, j in 1:n]; (A + A') / 2)
 _ot_low(n) = (M = zeros(ComplexF64, n, n); for l in 1:n-1; M[l, l+1] = sqrt(l) * cis(0.3l); end; M)

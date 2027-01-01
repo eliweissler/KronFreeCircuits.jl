@@ -29,7 +29,7 @@ function _logical_states(sys, node, frame, labels, N)
     return Matrix{ComplexF64}(V[:, idx])
 end
 
-# The numbers of the dressed states of `labels` among the lowest n
+# The numbers of the dressed states of `labels` among the first n kept
 function _logical_indices(sys, node, labels, n)
     isempty(labels) && throw(ArgumentError("there are no labels"))
     idx = [_label_index(sys, node, l, :dressed, n) for l in labels]

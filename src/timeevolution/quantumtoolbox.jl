@@ -6,7 +6,7 @@
 # - `basis = :dressed`: the first `n` kept eigenstates of `node` in kept order (default: all kept), dense. Kets,
 #   the interaction frame and Liouvillians go to `on`, and the other matrices stay on the host.
 #   `basis = :bare`: `node`'s product basis of its direct children's kept states, each in its kept order, applied
-#   matrix-free by the `KronFreeOperator` (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed. It
+#   matrix-free (on `on`, e.g. `CuArray` with `using CUDA, cuTENSOR`), never formed. It
 #   refuses `n`.
 # - Units: time in ns, Hamiltonians in rad/ns: `H/ħ = 2π [H0 − E₀ + Σ_k f_k(t) O_k]`, `f_k` in GHz, `E₀` the lowest
 #   energy among all kept states of the node whatever `n` is, so both bases and every `n` share one energy zero. The
@@ -363,10 +363,11 @@ Keywords
   drops imaginary parts below `eps(Float64)^2` of an operator's largest entry. Collapse operators with nonzero entries
   on a few diagonals only, such as the lowering operator of a resonator or a loss shared by two of them, take one pass
   together. An entry of rounding size counts as nonzero. `:fast` refuses at build, with an `ArgumentError`, a term of
-  `H₀` whose coefficient times 2π is not finite and a child's local operators whose damping, rates or sum of `M†M` is
-  not finite, which `:reference` can still apply. The dressed basis refuses `:fast`. On the device, with either kernels,
-  a part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
-  right only to the rounding of the whole.
+  `H₀` or of a drive port whose coefficient times 2π is not finite and a child's local operators whose damping, rates or
+  sum of `M†M` is not finite, which `:reference` can still apply. The dressed basis refuses `:fast`. On the device
+  `:reference` gets a part of the answer far smaller than the rest that passes through a complex factor of more than 16
+  levels right only to the rounding of the whole, at some shapes. `:fast` does so only for a `KronFreeOperator` in
+  `c_ops` with too many bands for the one pass.
 
 Each coefficient `f_k(p, t)` must return a real value, and a complex value with a nonzero imaginary part throws an
 `ArgumentError` during the solve, naming the drive. Each drive port must be Hermitian on the basis of the solve.

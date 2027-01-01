@@ -55,6 +55,6 @@ The documentation's [Development](https://eliweissler.github.io/KronFreeCircuits
 
 ```bash
 julia --project=. -e 'using Pkg; Pkg.test()'                       # fast tests
-KRONFREE_SLOW_TESTS=1 julia --project=. -e 'using Pkg; Pkg.test()' # all tests
+KRONFREE_SLOW_TESTS=1 julia --project=. -e 'using Pkg; Pkg.test()' # slow tests too
 julia --project=docs docs/make.jl                                  # build the documentation
 ```

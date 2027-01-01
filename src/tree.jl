@@ -61,8 +61,8 @@ pre-diagonalized subsystem). A node's product basis has one axis per child. See
   differently from the partial one. A `Dense` node that does not retain is re-diagonalized by [`derivatives`](@ref).
 - `name` is a label (a string or a symbol) that printing the tree shows. It changes nothing else.
 
-Displaying a node prints its tree, one line per node with its modes, bases and settings, and displaying a `System`
-adds each node's number of product states and kept states.
+Displaying a node prints its tree, one line per node with its name, a leaf's modes and bases, its `keep`, and its
+`compute` and solver when set. Displaying a `System` adds each node's number of product states and kept states.
 """
 mutable struct Node
     children::Vector{Any}

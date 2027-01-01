@@ -2,8 +2,8 @@
 
 The eleven-mode circuit of the paper at its working point (every qubit loop at Φ_0/2, both couplers unbiased), lowest
 eight levels. Exact diagonalization is out of reach (the paper's estimate: 2.2 TB, 66 h), so accuracy is judged by the
-tree's own convergence, against the paper's Table tab:q3levels, and (pending) against a flat reference on a large-memory
-server. Earlier exploratory study: `bench_archive/hensel_three_fluxonia/` (2026-11-07).
+tree's own convergence, against the paper's Table tab:q3levels, and against a flat reference computed on a large-memory
+server (below). Earlier exploratory study: `bench_archive/hensel_three_fluxonia/` (2026-11-07).
 
 ## Files
 
@@ -71,7 +71,8 @@ Transitions from the ground state, deviation from the paper (MHz), and the warm 
   transitions lie 1.2 to 3.5 MHz below the paper's, all on the low side. The paper's values are printed to 1 MHz and come
   from a truncated normal-mode space (12 Fock levels on the five low modes, 4 on the six stiff ones) whose stiff-mode
   shift for one more level alone is up to 0.48 MHz (its own table); in the two-fluxonium case the paper's truncated space
-  sat 1.04 MHz above the converged answer. The flat reference (below) is to settle this independently.
+  sat 1.04 MHz above the converged answer. The flat reference (below) agrees with the tree, so the offset is the
+  paper's.
 
 ## Grid range (2026-11-12)
 

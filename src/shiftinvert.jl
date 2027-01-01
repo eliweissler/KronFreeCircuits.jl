@@ -19,14 +19,15 @@ residual and certifies the count of the lowest states. See [Solvers](../manual/s
   precision can deliver, the threshold is the roundoff floor `10 eps·‖H‖` instead, with `‖H‖` the larger of
   `gershgorin_bound(H)` and the lowest energy's magnitude. `‖H‖` grows like `1/h²` on a phase grid and like `ncut²`
   in a charge basis.
-- `shift=:auto` puts `σ` a distance `shift_margin` below a lower estimate of the lowest eigenvalue, so `H − σI` is
+- `shift=:auto` puts `σ` a distance `shift_margin` below an estimate of the lowest eigenvalue, so `H − σI` is
   positive definite and is factored by sparse Cholesky. A failed Cholesky is retried further down, and LU with a
   warning is the last resort. A number is used as `σ` itself, factored by Cholesky when `H − σI` is positive definite
   and by LU otherwise, and the `m` eigenvalues nearest `σ` are returned.
 - `shift_margin` is that distance, in the Hamiltonian's energy units. The default suits GHz and must be set for other
   energy scales.
 - `inner_tol`, `krylovdim` and `maxiter` are KrylovKit's tolerance on the inverted operator (not the acceptance
-  criterion), Krylov dimension (`0` lets the solver choose `2m + 10`) and restart bound.
+  criterion), Krylov dimension and restart bound. The Krylov dimension is at least `2m + 10`, or `2m + 12` with the
+  certificate, whatever is given, and at most the dimension of `H`.
 - `certify` checks completeness by counting the eigenvalues below a cut above the `m`-th energy with an `LDLᵀ`
   inertia, and raises on a mismatch. `:auto` (the default) certifies whenever the lowest `m` are sought, that is
   whenever `σ` lies below the spectrum, and not for an explicit interior shift. `true` certifies always, so an
@@ -69,11 +70,11 @@ end
 # The Krylov dimension of the one Lanczos run that estimates the lowest eigenvalue for the automatic shift.
 const _EMIN_KRYLOVDIM = 30
 
-# A Hermitian operator applied by `f`, as the matrix LinearSolve's KrylovKit backend iterates on: (H − σI)⁻¹ through
-# its factorization, or H itself. The factorization is shared with the polish and the certificate, so LinearSolve's own
-# shift path (which would factor H − σI a second time, with no control over Cholesky against LU) is not used. H is
-# wrapped too: KrylovKit draws its start vector as `similar(A, T, n)`, a `SparseVector` for a sparse `A`, and every
-# Krylov vector then stays sparse (filled), 40 times slower on a 4000-point grid.
+# A Hermitian operator applied by `f`, as the matrix LinearSolve's KrylovKit backend iterates on: (H − σI)⁻¹ through its
+# factorization, or H itself. The factorization is shared with the polish, so LinearSolve's own shift path (which would
+# factor H − σI a second time, with no control over Cholesky against LU) is not used. H is wrapped too: KrylovKit draws
+# its start vector as `similar(A, T, n)`, a `SparseVector` for a sparse `A`, and every Krylov vector then stays sparse
+# (filled), 40 times slower on a 4000-point grid.
 struct _HermitianOp{T,FT} <: AbstractMatrix{T}
     f::FT
     n::Int

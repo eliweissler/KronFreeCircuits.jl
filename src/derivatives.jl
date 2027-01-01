@@ -349,7 +349,7 @@ The derivatives of a materialized tree, returned by [`derivatives`](@ref) and re
 `first[x]` is the root's first-order derivative data along `x` (the children's nested in it), or `nothing` when nothing
 in the tree depends on `x`.
 The derivatives of the root's states and ports are formed when they are first read, so energies alone cost no linear
-solve at the root.
+solve at the root with `order = 1`. With `order = 2` the first derivatives of its states are needed at once.
 With `order = 2`, `second[(x, λ)]`, a pair ordered by name, is the root's second-order data along it, for `x == λ` each
 parameter of `wrt` and for `x ≠ λ` each pair of `mixed`, likewise nested, or `nothing` when no node depends on both.
 `blocks` holds the near-degenerate blocks, [`NearDegenerateBlock`](@ref)s, read through [`blocks`](@ref).
@@ -379,8 +379,8 @@ end
 # parameter and per mixed pair. Each pass applies the resolvent once per kept state at every node it visits, and at an
 # iterative node that is a linear solve. The root's waits until its states or ports are read (at second order the first
 # derivatives of its states are always needed). Every parameter's data stays in the result, so memory grows with the
-# number of parameters. A near-degenerate block adds two resolvent applications per second-order pass, on one column per state of
-# the block.
+# number of parameters. A near-degenerate block adds one resolvent application to the second-order pass of a parameter
+# and two to that of a mixed pair, on one column per state of the block.
 # Accuracy of the linear solve (`_complement_solve`). A column that stops at the round-off floor has an error above 1e-6 of
 # ‖∂ψ_j‖ when ‖∂ψ_j‖ gap / ‖(∂H/∂x) ψ_j‖ < 2.2e-7. The iteration count grows roughly linearly with the number of points of
 # a grid leaf.
@@ -393,9 +393,10 @@ node of the materialized tree `sys`, by perturbation theory carried upward throu
 gives the second derivatives along each parameter of `wrt` alone and along each pair of `mixed`. Read them with
 [`energies`](@ref), [`eigenvectors`](@ref) and [`port`](@ref). They are the derivatives of the calculation as
 performed, with the kept states, bases, solvers, arithmetic and discrete phase choice of every node held fixed, and
-nothing is re-solved. A node whose subtree does not depend on a parameter reads as zeros. The derivatives of the root's
-states and ports are formed when they are first read, since its energies do not need them. The tree must not be modified
-while its derivatives are in use. See [Derivatives](../manual/derivatives.md).
+nothing is solved at other parameter values. A node whose subtree does not depend on a parameter reads as zeros. The
+derivatives of the root's states and ports are formed when they are first read, except that `order = 2` always needs the
+first ones of its states. The tree must not be modified while its derivatives are in use. See
+[Derivatives](../manual/derivatives.md).
 
 Keywords
 - `wrt` is a parameter name or a collection of names, each a key of `sys.θ`, with duplicates removed. A name that
@@ -422,9 +423,9 @@ Keywords
 The pass also tests the selection boundary at every visited node. A kept state close to an unkept computed state, by the
 test above or by a detuning at most `1e-6` times its distance from the node's lowest computed energy, or degenerate with
 one it couples to, is recorded in `boundary` with one warning per node and parameter, since the derivative at a fixed
-selection is fragile there. States beyond a node's `compute` cannot be tested. A node with `retain = :never` records
-none, and its kept states must be its lowest computed ones. A kept state that clashes only at second order has `NaN`
-second derivatives with a warning.
+selection is fragile there. A `Dense` node is tested against all its states. At a node with an iterative solver, states
+beyond `compute` cannot be tested, and with `retain = :never` it records none and its kept states must be its lowest
+computed ones. A kept state that clashes only at second order has `NaN` second derivatives with a warning.
 
 An augmented child (see [`augment`](@ref)) is differentiated with its stored basis held fixed, not through the
 mean-field loop that chose it. One built at a `θ` that differs from `sys.θ` in a parameter that a term inside it

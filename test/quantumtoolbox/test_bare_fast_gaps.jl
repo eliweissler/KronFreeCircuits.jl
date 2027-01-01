@@ -114,8 +114,7 @@ mt_rhs(L, v, t; p=MT_P0) = (w = similar(v); L.data(w, v, v, p, t); w)
 mt_randR(n, seed; s=0.05) = (R = s .* rand(MersenneTwister(seed), n, n); R[diagind(R)] .= 0; R)
 mt_randg(n, seed; s=0.03) = s .* rand(MersenneTwister(seed + 100), n)
 mt_lower(n) = diagm(1 => sqrt.(1.0:n-1))
-mt_size(H, Ls, Ω, ρ; tabsize=0.0) = (opnorm(H) + sum(L -> opnorm(L)^2, Ls; init=0.0) + tabsize + maximum(abs, Ω; init=0.0)) * norm(ρ)
-# the same size without a singular value decomposition of a large matrix, ‖H‖₂ of a Hermitian H from its eigenvalues,
+# the size of an operator without a singular value decomposition of a large matrix, ‖H‖₂ of a Hermitian H from its eigenvalues,
 # and ‖M on one axis‖₂ = ‖M‖₂
 mt_normH(H) = maximum(abs, eigvals(Hermitian(H)))
 mt_normsq(kw) = sum(c -> c isa Pair ? opnorm(Matrix{ComplexF64}(Array(c.second)))^2 : c isa Tuple ? abs2(c[2]) * opnorm(mt_dense(c[1]))^2 : opnorm(mt_dense(c))^2,
@@ -178,8 +177,8 @@ end
 # that a plain complex product forms without cancellation. `:fast` gives the small part to rounding of its own size on
 # both devices at 4, 64 and 65 levels on the first, middle and last axis, as a drive port alone, as a drive port that
 # rides on a coupling term x ⊗ G, and as a dense collapse operator. So does `:reference` on the host.
-# `:reference` on the device does not at 48 levels and more (the reference path on the device, at rounding of the size of the
-# terms, pinned at that measure in test_bare_fast.jl), so it is compared here below 48 levels only.
+# `:reference` on the device does not at some shapes with more than 16 levels (it is at rounding of the size of the
+# terms, pinned at that measure in test_bare_fast.jl), so it is compared here at 4 levels only.
 const MT_SMALL_DRIVE = _SLOW_FAST ? [([3, 4], 2), ([4, 3], 1), ([3, 64], 2), ([64, 3], 1), ([2, 65, 2], 2), ([3, 65], 2), ([2, 64, 2], 2)] :
                                    [([4, 3], 1), ([2, 64, 2], 2), ([3, 65], 2)]
 const MT_SMALL_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2, 64, 2], 2)] : [([3, 4], 2), ([65, 2], 1)]
@@ -224,7 +223,7 @@ const MT_SMALL_COP = _SLOW_FAST ? [([3, 4], 2), ([3, 64], 2), ([65, 2], 1), ([2,
         MT_GPU && n < 48 && @test err(:reference, CuArray) <= 1e-13
     end
     # The same operator as a KronFreeOperator in c_ops (the port's operator, with and without a coefficient) is applied
-    # as :reference does. Both kernels keep the small part on the host, and on the device below 48 levels.
+    # as :reference does. Both kernels keep the small part on the host, and on the device at 4 levels.
     for (ns, a) in (_SLOW_FAST ? (([3, 4], 2), ([3, 64], 2), ([65, 2], 1)) : (([3, 4], 2), ([65, 2], 1))), ε in (_SLOW_FAST ? (1e-10, 1e-20) : (1e-20,))
         n = ns[a]; N = prod(ns); rng = MersenneTwister(n + 7)
         S = randn(rng, n, n); S = (S + S') / 2; S ./= maximum(abs, S)

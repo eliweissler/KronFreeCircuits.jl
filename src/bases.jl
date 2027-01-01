@@ -50,8 +50,8 @@ Compact-mode phase grid on `[-π, π)` without the endpoint, `φ_i = -π + 2π i
 The basis carries no offset charge and its operators are parameter-free. The offset charge enters
 only through the coefficients of the canonical quadratic form `4 (n - n_g)ᵀ E_C (n - n_g)` (see
 [`circuit_terms`](@ref)), exactly as on every other basis.
-`sectors` adds the requirement that `N` be divisible by it, beyond the harmonics declared on the
-mode. See [Periodic phase grid](../manual/trees.md).
+`sectors` adds the requirement that `N` be divisible by it, beyond the harmonics that the terms
+have on the mode. See [Periodic phase grid](../manual/trees.md).
 
 The basis serves these ports.
 

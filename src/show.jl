@@ -1,6 +1,6 @@
-# Printing a tree. `show` of a `Node` draws its tree, one line per node with its name, modes and bases, and the
-# settings that differ from the defaults. `show` of a `System` draws the same tree with each node's number of product
-# states and of kept states.
+# Printing a tree. `show` of a `Node` draws its tree, one line per node with its name, a leaf's modes and bases, its
+# `keep`, and its `compute` and solver when they differ from the defaults. `show` of a `System` draws the same tree with
+# each node's number of product states and of kept states.
 
 # A number as a multiple of π when it is one, else as is.
 function _show_number(x::Real)
@@ -33,7 +33,8 @@ _show_rule(r::Follow) = r.reference === nothing && r.minoverlap == 0.5 ? "follow
                         (r.minoverlap == 0.5 ? "" : "; minoverlap=$(r.minoverlap)") * ")"
 _show_rule(r::SelectionRule) = repr(r)
 
-# One node's line, without the tree's branches: its name, a leaf's modes and bases, and its non-default settings.
+# One node's line, without the tree's branches: its name, a leaf's modes and bases, its `keep`, and its
+# `compute` and solver when set.
 function _node_line(node::Node)
     parts = String[node.name !== nothing ? node.name : isleaf(node) ? "leaf" : "node"]
     isleaf(node) && push!(parts, join(("$(m) $(_show_basis(b))" for (m, b) in node.children), ", "))

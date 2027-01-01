@@ -1,7 +1,7 @@
 # Benchmark: three fluxonia with two tunable couplers (Hensel et al., arXiv:2611.05627v1 Sec. V), at the paper's working
-# point (qubits at Φ_0/2, couplers unbiased), lowest eight levels. No flat converged reference is possible (the paper's
-# own estimate for exact HD: 2.2 TB, 66 h), so accuracy is judged by the ladder's own convergence and against the paper's
-# Table tab:q3levels (printed to 1 MHz).
+# point (qubits at Φ_0/2, couplers unbiased), lowest eight levels. Exact diagonalization is out of reach (the paper's
+# own estimate: 2.2 TB, 66 h), so accuracy is judged by the ladder's own convergence, against the paper's Table
+# tab:q3levels (printed to 1 MHz) and against the flat reference in README.md.
 #
 #   julia --project=bench -t 8 --gcthreads=1 bench/hensel_three_fluxonia/run.jl
 #

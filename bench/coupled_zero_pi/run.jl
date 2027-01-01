@@ -19,7 +19,7 @@
 #   ZP_TRUNC       levels computed per qubit (default 300)
 #   ZP_THRESH      the connected rule's threshold on |n_theta| (default 1e-5)
 #   ZP_ROOT        root solver: dense (default), lobpcg or shiftinvert
-#   ZP_LEAF        leaf solver: auto (default; ShiftInvert on the CPU) or device (Auto(on=ON): ChebyshevFilter on a GPU)
+#   ZP_LEAF        leaf solver: auto (default; ChebyshevFilter on the CPU) or device (Auto(on=ON): ChebyshevFilter on a GPU)
 
 include(joinpath(@__DIR__, "..", "common.jl"))
 import JSON3

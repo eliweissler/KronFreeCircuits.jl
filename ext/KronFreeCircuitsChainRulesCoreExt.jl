@@ -4,7 +4,7 @@ module KronFreeCircuitsChainRulesCoreExt
 # upward passes of `derivatives` once and contracting them with the cotangent or the tangent.
 # The convention for complex outputs is that of `spectrum`'s docstring.
 
-using KronFreeCircuits: KronFreeCircuits, Node, Port, Spec, spectrum, materialize
+using KronFreeCircuits: KronFreeCircuits, Node, Port, Spec, spectrum
 using ChainRulesCore: ChainRulesCore, AbstractZero, NoTangent, Tangent, ZeroTangent, unthunk
 
 # The component `name` of a cotangent or tangent of a `NamedTuple`, unthunked; a zero (or `nothing`) when absent.
