@@ -59,7 +59,7 @@ KronFreeCircuits.ports_needed(r::_PermutedSelection) = Tuple{Symbol,Port}[r.port
             # may return any rotation inside a pair, and the public path offers no way to request
             # parity-resolved vectors.  `connected` follows those rotations and can keep one member of a pair
             # without its partner: selection rules do not close over near-degenerate clusters (a contract
-            # gap, decision pending; see outcomes.md).  Asserted without depending on the rotation: the
+            # gap).  Asserted without depending on the rotation: the
             # clusters are built from the independently diagonalized parity blocks (eigenvalues within 1e-8
             # relative of a kept energy); the kept span lies inside them, and it leaks parity only if it is
             # rank-deficient in at least one cluster (a split pair).

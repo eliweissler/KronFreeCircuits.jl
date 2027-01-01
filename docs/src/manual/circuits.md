@@ -32,7 +32,7 @@ The parameters are the names `θ` must supply to [`materialize`](@ref).
 spec.parameters
 ```
 
-`substitute` replaces parameters by numbers or expressions, and `save_spec` and `spec_json` write a spec back out.
+`substitute` replaces parameters by numbers, and `save_spec` and `spec_json` write a spec back out.
 `numeric_spec` builds a `Spec` of constants from plain arrays, without Python.
 
 ## Defining circuits from Julia

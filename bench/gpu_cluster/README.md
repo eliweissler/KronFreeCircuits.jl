@@ -1,6 +1,6 @@
 # KronFree benchmark suite on Alpine GPUs (2026-11-14)
 
-GPU timings of the first five suite cases (bench/README.md, branch bench-harness) on CU Boulder Alpine, run from
+GPU timings of the first five suite cases (bench/README.md) on CU Boulder Alpine, run from
 /projects/elwe6267/src/KronFreeCircuits.jl (needs commit f604839 or later: the KF_DEVICE / SCQ_SOLVER options).
 
 - `setup_python.sh`: the scqubits + torch env (scqubits-bench pins), once, on an acompile node.
@@ -10,7 +10,7 @@ GPU timings of the first five suite cases (bench/README.md, branch bench-harness
   (1000 levels, LOBPCG root; leaves on the CPU, then on the GPU; 5 repeats), hensel2 (ladder, reference, paper's flat
   space), hensel2_scq (scqubits on the same tree, torch.lobpcg on the GPU, kM 120 and 240), hensel3 (the four-level
   ladder, rule frame).
-- DMRG cases (2026-11-16; need bench-harness 54755a4 or later for `specs/array_N40_z0.095.json` and `ESHIFT`):
+- DMRG cases (2026-11-16; need commit 54755a4 or later for `specs/array_N40_z0.095.json` and `ESHIFT`):
   `dmrg_setup` instantiates and precompiles `bench/array_fluxonium/dmrg` and `dmrg_gpu` (ITensors, CUDA); `dmrg` times
   the N = 40 array fluxonium at z = 0.095, n_g = 0 at the production settings (D 14, ncut 12, cutoff 1e-12, shift), 13
   sweeps fixed (1 at smoke size), on the GPU and then on the node's CPU with 8 BLAS threads. Desktop: A4500 423 s, i7

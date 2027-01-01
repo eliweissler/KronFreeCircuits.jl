@@ -19,18 +19,18 @@
 #
 # Products. The commutator and every local product are mode products of src/bare_fast_kernels.jl, with no call of the
 # core `mul!`. Off the host a term is a chain of fiber products on its row axes, whatever the sizes of its factors. On
-# the host each axis is taken where one gemm does it, axis 1 from the left and the others from the right, using ρr
-# Hermitian. A term c F ρr adds the same to Z + Z† as its adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. A factor
-# with few bands is a banded product on either side, on the host and off it. The separable diagonal of H0 goes to the
-# out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame). An operator stored as global bands (raw axes, every drive
-# port with a diagonal among them), and a KronFreeOperator in `c_ops` with more bands than the one pass takes, are
-# applied as in the reference, into the same Z.
+# the host axis 1 is taken from the left and the others from the right, using ρr Hermitian. That is one gemm for axis 1
+# and for the last axis, and one for each slab of an axis between them. A term c F ρr adds the same to Z + Z† as its
+# adjoint c̄ ρr F†, and (I ⊗ R) ρr = [ρr (I ⊗ R†)]†. A factor with few bands is a banded product on either side, on the
+# host and off it. The separable diagonal of H0 goes to the out kernel as r = 2π diag(H0) − Ω (Ω = 0 in the lab frame).
+# An operator stored as global bands (raw axes, every drive port with a diagonal among them), and a KronFreeOperator in
+# `c_ops` with more bands than the one pass takes, are applied as in the reference, into the same Z.
 #
 # A part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
 # right to rounding of its own size on the host and in the products made here. On the device the reference path gets it
 # right only to rounding of the size of all terms, since cuTENSOR forms the product in the Gauss form at some shapes.
-# `:fast` takes that path too, for a KronFreeOperator in `c_ops` with too many bands for the one pass and for global
-# bands.
+# `:fast` takes that path too, for a KronFreeOperator in `c_ops` with too many bands for the one pass. Operators stored
+# as global bands have a kernel of their own and do not reach cuTENSOR.
 
 # One step of a program, a mode product src ×mid G into dst (`_MODE`) or dst = src† (`_ADJOINT`, an adjoint pass). The
 # buffers are ρr, Z and the scratch S1 and S2. Into Z the coefficient is α·f, f the program's runtime multiplier. The
@@ -228,7 +228,7 @@ struct _Plan{On}
     on::On
     dims::Vector{Int}
     N::Int
-    fiber::Bool             # off the host (`_bare_fibers`), where every product is a fiber kernel
+    fiber::Bool             # off the host (`_bare_fibers`), where a product with a dense factor is a fiber kernel
 end
 _rowgeom(p::_Plan, a) = (prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]) * p.N)
 _colgeom(p::_Plan, a) = (p.N * prod(p.dims[1:a-1]), p.dims[a], prod(p.dims[a+1:end]))

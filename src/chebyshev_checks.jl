@@ -1,6 +1,7 @@
-# The validation of ChebyshevFilter. Every rule that decides whether its input or its output can be trusted is here, with
-# what it guards against. The last two sections are optional checks. Each is reached through one line of
-# `_chebyshev_solve` marked `optional`, and deleting that line with its section removes the check.
+# The validation of ChebyshevFilter. The rules that decide whether its input or its output can be trusted are here, with
+# what they guard against, except those it shares with ShiftInvert, which are in solvers.jl. The last two sections are
+# optional checks. Each is reached through one line of `_chebyshev_solve` marked `optional`, and deleting that line with
+# its section removes the check.
 
 # Options, problem and start block
 

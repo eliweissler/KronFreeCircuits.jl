@@ -252,11 +252,11 @@ The lowest `m` eigenpairs of `H` (`E` ascending, host arrays) and `lobpcg`'s res
 full block (`λ, X, residual_norms, residual_history, n_matvec, …`).
 `X0` is an `N × m` initial block (finite, no zero column) or `nothing` (a cold start from the solver's `seed`). A
 complex `X0` on a real `H` is converted when it is exactly real and is an `ArgumentError` otherwise.
-Every column must converge, the guards included, and the lowest `m` of the sorted block are returned. A lower state
-that a guard column finds is then among them.
+The iteration runs until every column has converged, the guards included, and the lowest `m` of the sorted block are
+returned. A lower state that a guard column finds is then among them. At `maxiter` an unconverged pair among the lowest
+`m` is an error and an unconverged guard a warning.
 When the eigensolver fails on a warm start or on the product seed, the solve is repeated once from a random block, with
-a warning for a warm start and a debug message for the product seed. Unconverged pairs raise an error and are never
-retried.
+a warning for a warm start and a debug message for the product seed. Unconverged pairs are never retried.
 """
 function lobpcg_solve(s::LOBPCG, H::KronFreeOperator, m::Int; X0=nothing)
     _check_storage("LOBPCG", s.on)
@@ -303,7 +303,7 @@ function lobpcg_solve(s::LOBPCG, H::KronFreeOperator, m::Int; X0=nothing)
         X[:, 1:m] .= first
         guards === nothing ? randn!(rng, view(X, :, m+1:w)) : (X[:, m+1:w] .= guards)
         P = _lobpcg_preconditioner(s, D, w)
-        # Every column, guards included, must converge: a lower state found by a guard then sorts
+        # The iteration runs on until the guards have converged too: a lower state found by a guard then sorts
         # into the lowest m of the library's final λ instead of being cut off by early locking.
         return LOBPCGEigensolver.lobpcg(H, adapt(s.on, X), I, P, s.tol, s.maxiter;
                                         n_conv_check=w, callback=solver_callback(P, user))

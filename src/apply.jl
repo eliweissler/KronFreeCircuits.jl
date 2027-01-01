@@ -1,11 +1,12 @@
 # Apply layer: one structured local operator along one axis of a state tensor, and a
 # Hamiltonian composed as a sum of products of such applications.
 #
-# Dispatch is on operator structure only, never on device.  BandedOp and ShiftOp run as
-# KernelAbstractions kernels on `get_backend(Y)`; DiagonalOp uses broadcasting.  A DenseOp
-# uses `mul!` in the public `apply_axis!` (the reference) and an ITensor contraction inside
-# `KronFreeOperator`, in place where the storage allows it (`_contract_axis!`) and with permutes
-# elsewhere (`_apply_dense!`).
+# A method is chosen by the structure of the operator, and inside it the host and a device may take
+# different code. BandedOp and ShiftOp run as loops on the host (`_host_axis!`) and as
+# KernelAbstractions kernels on a device. DiagonalOp uses broadcasting. A DenseOp uses `mul!` in the
+# public `apply_axis!` (the reference) and an ITensor contraction inside `KronFreeOperator`, in
+# place where the storage allows it (`_contract_axis!`) and with permutes elsewhere
+# (`_apply_dense!`).
 
 function _check_axis(Y::AbstractArray, op::LocalOp, X::AbstractArray, k::Int)
     size(Y) == size(X) || throw(DimensionMismatch("apply_axis!: size(Y) = $(size(Y)) differs from size(X) = $(size(X))"))
@@ -249,10 +250,11 @@ end
 # state-shaped vector H.diag, which is all the application reads of them. H.diagterms keeps the terms themselves (the
 # constant as a term with no factors) for the adjoint, the per-axis eigenbases and the extensions. Every other term is
 # in H.terms, with the array the application reads beside each factor. DenseOp factors are applied as ITensor
-# contractions, on the host over H.inds (one index per axis) and H.blockinds (one block index per width) and on a
-# device over indices made for each contraction (`_contract_axis!`), the other factors by kernels and broadcasts. An
-# operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf, typically) is also stored as
-# those bands, and mul! then applies them in one kernel.
+# contractions. Where the storage takes a middle axis in place and the output has the operator's element type, they run
+# over indices made for each contraction (`_contract_axis!`). Elsewhere they run over H.inds (one index per axis) and
+# H.blockinds (one block index per width). The other factors are applied by loops on the host, by kernels on a device and
+# by broadcasts. An operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf, typically)
+# is also stored as those bands, and mul! then applies them in one pass.
 """
     KronFreeOperator(dims, terms; constant=0.0, block_capacity=1, on=Array, hermitian=true)
 
@@ -936,7 +938,7 @@ function SparseArrays.sparse(H::KronFreeOperator; maxnnz::Integer=10^8)
 end
 
 """
-    gershgorin_bound(H::KronFreeOperator) -> Float64
+    gershgorin_bound(H::KronFreeOperator) -> real(eltype(H))
 
 A rigorous upper bound on the largest eigenvalue of the Hermitian operator `H`,
 `maximum(real(H.diag)) + Σ_t |c_t| Π_k infnorm(A_{t,k})` over the terms kept in the contraction sum
@@ -1004,7 +1006,7 @@ end
 columns `⊗_a U_a[:, i_a]` (axis 1 fastest) of `separable_eigenbases(H)` with the `k` smallest summed energies
 `Σ_a λ_a[i_a]` (`partialsortperm` over the length-`prod(dims)` Kronecker sum of the `λ_a`, which is
 smaller than the result). The block is built on `on` from the chosen per-axis eigenvectors with one broadcast per
-axis, so on a device its entries are never held or moved on the host.
+axis, so on a device its entries are never held or moved on the host, except in the case below.
 When every `U_a` is the identity (a branch, whose axes are already eigenbases) the columns are the
 unit vectors of the `k` smallest entries of the real part of `diagonal(H)`.
 """

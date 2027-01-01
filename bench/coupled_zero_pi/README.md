@@ -48,10 +48,12 @@ for GPU leaves (`Auto(on=CuArray)`, i.e. `ChebyshevFilter`). Pipeline: `pipeline
 - KronFree is 41× (CPU) and 77× (GPU) faster. Every run reproduces the reference: KronFree ≤ 1.3×10⁻¹¹ GHz over 1000
   levels with identical kept sets, the pipeline ≤ 4.5×10⁻¹² GHz. No grid-edge warnings; each KronFree run prints 10
   "heavy hybridization" phase-fixing warnings at the root (sign conventions only).
-- Leaf solver on the CPU (2026-11-16, `leaf_solvers.jl`, `results/leaf_solvers_cpu_20261116.log`; 8 threads, idle,
-  two repeats): `ShiftInvert` (sparse Cholesky of the 54 300-state leaf, Lanczos on the inverse) 22.1-24.7 s per leaf,
-  81-83 s per tree; the matrix-free `ChebyshevFilter` 54.6-56.8 s per leaf, 147-148 s per tree (2.5× slower; on the
-  A4500 it is 4.6-4.8 s). The 1000 levels agree to 3e-13 GHz. So `Auto` picks the right leaf solver on each device.
+- Leaf solver on the CPU (2026-11-16, `leaf_solvers.jl`, `results/leaf_solvers_cpu_20261116.log`; 8 threads, idle, two
+  repeats): `ShiftInvert` (sparse Cholesky of the 54 300-state leaf, Lanczos on the inverse) 22.1-24.7 s per leaf, 81-83
+  s per tree; the matrix-free `ChebyshevFilter` 54.6-56.8 s per leaf, 147-148 s per tree (2.5× slower; on the A4500 it
+  is 4.6-4.8 s). The 1000 levels agree to 3e-13 GHz. `Auto` chose `ShiftInvert` on the CPU at that time. Commit 592e666
+  (2026-12-05) brought `ChebyshevFilter` to 8.4 s for one leaf on this CPU, and `Auto` now chooses it for these leaves
+  on both devices.
 - Seed quality bound for the root (2026-11-16, `warm_start.jl`, `results/warm_start_gpu_20261116.log`; A4500, three
   repeats): cold (product-state seed) 140 iterations, 6931 matvecs, 22.0 s; warm-started from its own converged
   eigenvectors (√eps perturbed) 192 iterations, 3774 matvecs, 10.3-11.2 s; levels equal to 6e-13 GHz. No seed can do
@@ -67,11 +69,12 @@ Results: `results/overnight_{cpu,gpu_root,gpu_all}/`, `results/pipeline_timing_1
 
 ## The derivatives' linear solve: built-in block CG against library solvers (2026-11-17)
 
-`derivatives` solves `Q (H − E_j) Q x = Q R_j` on the complement of each iterative node's computed states (the
-Sternheimer step; `_complement_solve` in `src/resolvent.jl`) with a built-in block preconditioned CG: all columns in
-lockstep, one block apply of H per iteration, each column with its own shift, CG scalars and stopping. We tried replacing
-it with libraries (`isolate_solve.jl` here and in `../autodiff_c66/` capture each solve of one `derivatives` call and
-replay it in isolation). Derivatives along n_g1, 200 root levels:
+When this was measured, `derivatives` solved `Q (H − E_j) Q x = Q R_j` on the complement of each iterative node's
+computed states (the Sternheimer step, `_complement_solve` in `src/resolvent.jl`) with a built-in block preconditioned
+CG. All columns ran in lockstep with one block apply of H per iteration, and each column had its own shift, CG scalars
+and stopping. That solver has since been replaced (see the end of this section). We tried replacing it with libraries
+(`isolate_solve.jl` here and in `../autodiff_c66/` capture each solve of one `derivatives` call and replay it in
+isolation). Derivatives along n_g1, 200 root levels:
 
 | solve | built-in | Krylov.jl `cg`, all columns stacked (one block apply, shared scalars) | Krylov.jl `cg`, one column at a time |
 |---|---|---|---|
@@ -86,9 +89,13 @@ columns) about 0.01-0.04 s with any of them. KrylovKit's `linsolve` has no preco
 and failed the solver's own tests (the missing-state error and the round-off-floor case); LinearSolve.jl calls
 Krylov.jl for a matrix-free operator. Stacking shares CG's step sizes across columns and doubles the iterations;
 one column at a time loses the block apply (launch overhead on the GPU, the threaded block apply on the CPU). No library
-we found does per-column scalars over one block apply, so the built-in solver stays; a batched CG upstream in Krylov.jl
-would let it go. The library back ends (`KRONFREE_LINSOLVE`) are in commit `fcc0812` and were removed after it;
-the capture hook and the isolate scripts stay, replaying the built-in solver.
+we found does per-column scalars over one block apply, so the built-in solver stayed at that time. The library back
+ends (`KRONFREE_LINSOLVE`) are in commit `fcc0812` and were removed after it.
+
+Since commit `3db0be2` (2026-12-07) the solve is LinearSolve's `KrylovJL_CG` on groups of about 20 columns with nearby
+shifts, more on a GPU. On the two captured leaf solves it took 30.4 and 22.0 s on the CPU against 79.5 and 47.7 s for the
+built-in solver, and 9.5 and 9.0 s on the A4500 against 24.5 and 20.7 s. The capture hook and the isolate scripts replay
+the solver of the checkout they run in.
 
 ## Alpine GPUs (2026-11-14; `../gpu_cluster/`)
 

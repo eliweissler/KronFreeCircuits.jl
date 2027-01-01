@@ -1,8 +1,9 @@
-# Elementwise passes of the dressed master equation (`drive_liouvillian`, QuantumToolbox extension), as
-# KernelAbstractions kernels on `get_backend(ρ)`, so the host and the device share one source. The products between
-# them stay BLAS/cuBLAS. No launch is followed by a synchronization, since a host kernel returns when it is done and
-# device kernels on one stream stay in order with each other and with cuBLAS. Conventions of the extension: n states,
-# Ω in rad/ns, ph = e^{iΩt}, ρ_I = D ρ D† with D = diag ph.
+# Elementwise passes of the master equations (`drive_liouvillian`, QuantumToolbox extension), as KernelAbstractions
+# kernels on `get_backend(ρ)`, so the host and the device share one source. The products between them are BLAS or cuBLAS
+# in the dressed basis. In the bare basis they are the `mul!` of a `KronFreeOperator` or the kernels of
+# bare_fast_kernels.jl. No launch is followed by a synchronization, since a host kernel returns when it is done and
+# device kernels on one stream stay in order with each other and with the library calls. Conventions of the extension: n
+# states, Ω in rad/ns, ph = e^{iΩt}, ρ_I = D ρ D† with D = diag ph.
 #
 # Every pass takes a stack of densities, side by side as an n×nb matrix (b = 1 for one density), in a single launch.
 # Density b has the columns o .+ (1:n) with o = n (b − 1). A packed block [Re | Im] holds the real parts of the whole

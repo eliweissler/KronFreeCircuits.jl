@@ -47,7 +47,7 @@ They used to come with `using KronFreeCircuits` alone, so older code needs this 
   Give each task its own `copy(L)`, and give a threaded `mcsolve` dense observables and collapse operators or run it with `ensemblealg=EnsembleSerial()`.
 - **No error.** A solver can step over a pulse that follows an idle time, and a solve of your own notices it only with the callback of [`skipped_pulse_check`](@ref).
   The functions that solve for you throw an error, except for a pulse shorter than about a ten thousandth of the evolution (see [Short pulses and idle times](@ref)).
-- **No error.** A flux pulse can need many more kept states than the circuit at rest, and only `evolution_gradient` warns about it.
+- **No error.** A flux pulse can need many more kept states than the circuit at rest, and only `evolution_gradient` and `optimize_pulse` warn about it.
   Check the saved states of any other solve with [`top_population`](@ref) (see [Enough kept states for a flux pulse](@ref)).
 - **No error.** `evolution_gradient` holds the coefficients of the drives fixed.
   Where a coefficient contains a circuit parameter, its part of the derivative is added by hand.
@@ -157,4 +157,4 @@ They used to come with `using KronFreeCircuits` alone, so older code needs this 
 - Mean field acts one level deep, among the children of one node, and mean-field and augmented nodes run in complex arithmetic.
 - Derivatives hold an augmented child's basis fixed and do not differentiate through the mean-field bases.
   `KronFreeCircuits.operator(sys, node)` throws for an augmented node.
-- Born–Oppenheimer promotion rejects a charge coupling between slow and fast modes, and it uses only the lowest surface, with no derivative couplings.
+- Born–Oppenheimer promotion rejects a charge coupling between slow and fast modes, and it uses one surface at a time, the lowest by default, with no derivative couplings.

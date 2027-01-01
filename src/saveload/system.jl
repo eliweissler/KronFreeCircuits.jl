@@ -162,7 +162,8 @@ per tree node), to be read back by [`load_system`](@ref).
 Solver callbacks are not saved. The file is uncompressed. A coefficient that would not reload identically makes
 `save_system` throw an `ArgumentError` rather than write it. `retained = false` leaves out every node's retained
 (unkept) eigenvectors, and such a node loads with `retained.complete = false`. Derivatives on it then take the slower
-paths for a node without them and agree with the original's to solver tolerance, not bit for bit.
+paths for a node without them and agree with the original's to solver tolerance, not bit for bit. At an iterative node
+whose kept states are not its lowest computed ones they are an `ArgumentError`.
 `metadata` (a `NamedTuple` or `AbstractDict`, `Symbol` or `String` keys) holds your own notes as numbers, `Bool`, `String`
 or arrays of them, checked before anything is written and read back by [`load_metadata`](@ref).
 The file is written to `path * ".partial"` and moved onto `path` when complete. On any error the partial file is

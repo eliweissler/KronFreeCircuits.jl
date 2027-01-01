@@ -1,7 +1,8 @@
 # ChebyshevFilter is Chebyshev-filtered block subspace iteration (Zhou–Saad ChFSI) on the package operator, host or
-# device. The block, its image under H and the recurrence scratch stay on the solver's storage. Only nb × nb matrices
-# and 1 × nb rows cross to the host, plus the seed going in and the result coming out. This file is the algorithm.
-# Every rule that decides whether its input or output can be trusted is a named call into chebyshev_checks.jl.
+# device. The block, its image under H and the recurrence scratch stay on the solver's storage. Only small
+# matrices (nb × nb, or the size of a cycle's Krylov space) and 1 × nb rows cross to the host, plus the seed and random
+# blocks going in and the result coming out. This file is the algorithm. The rules that decide whether its input or
+# output can be trusted are named calls into chebyshev_checks.jl and solvers.jl.
 
 # The largest `degree` a ChebyshevFilter accepts.
 const _MAX_DEGREE = 10_000
@@ -52,7 +53,8 @@ the solve. Results are host arrays. See [Solvers](../manual/solvers.md).
   leaf `solver=ChebyshevFilter(krylov=0)` to turn them off there. A small block or operator, and `seed=:random`, run
   no cycles. A solve that starts again after a failed check keeps counting its iterations against `maxiter`.
 
-The random parts come from a fixed generator, so a default solve is repeatable and leaves the global one alone.
+A solve that starts from the product states with Krylov cycles draws its random parts from a fixed generator, so it is
+repeatable and leaves the global one alone. A solve that starts from a random block draws it from the global generator.
 
 !!! warning
     There is no completeness certificate. A lower state outside the seed's span is found only through the random
@@ -118,7 +120,7 @@ _normalize_columns!(Z::AbstractMatrix) = Z ./= max.(_colnorms(Z), floatmin(real(
 
 # One step of the three-term recurrence T_{k+1} = 2 x T_k − T_{k−1} with x = (H − c) / e, `C ← (2/e)(H B − c B) − A`,
 # as one `mul!` and one broadcast. An operator type with a fused step adds a method. An operator stored as fused
-# bands does the step in one pass, which took the coupled zero-pi solve from 13.8 to 8.1 s on the CPU.
+# bands does the step in one pass, which took one leaf of the coupled zero-pi circuit from 13.8 to 8.4 s on the CPU.
 function _chebyshev_step!(C::AbstractMatrix, H, B::AbstractMatrix, A::AbstractMatrix, c::Real, e::Real)
     mul!(C, H, B)
     C .= (2 / e) .* (C .- c .* B) .- A
@@ -383,8 +385,8 @@ end
 # on the whole block. On the A4500 the coupled zero-pi leaf (54300 states, m = 300) went from 111962 column applies
 # in 8 filter steps to about 40000 in one cycle.
 
-# The seed of the generator behind the cycles' start blocks. It is local to a solve, so a default solve is repeatable
-# and leaves the global random stream alone.
+# The seed of the generator behind the cycles' start blocks. It is local to a solve, so a solve that runs
+# cycles is repeatable and leaves the global random stream alone.
 const _KRYLOV_RNG_SEED = 0x4b52594c
 
 # Gram–Schmidt passes of a new Krylov block against the earlier ones, before and after its Cholesky-QR. The filtered

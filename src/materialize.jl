@@ -660,7 +660,7 @@ asked for), `kept`, `solver` (the resolved solver's type name), `real` (real ari
 `operator_seconds` (building the node's operator from its children's ports and its terms),
 `solve_seconds` (the eigensolve), `assemble_seconds` (selection, phase fixing, and forming the ports and joint
 ports its ancestors need), and `iterations`, `n_matvec` and `warm` (a warm-started initial block) for a `LOBPCG`
-node, `nothing` otherwise.
+or `Lanczos` node, `nothing` otherwise. For `Lanczos` the iterations are restarts and `warm` is always `false`.
 Given systems and basis children are not solved and have no record.
 Times are wall clock (`time_ns`). A device solve returns host arrays, so its time includes the device work.
 """

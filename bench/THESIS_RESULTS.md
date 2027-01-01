@@ -3,7 +3,7 @@
 A map for writing up four benchmark cases. Each section gives the question the case answers, the headline numbers, the
 files that hold them, and what not to claim. **The case READMEs are the authoritative record**: quote numbers from
 them (or the raw files they name), not from this summary, and re-check against them if they disagree. Paths are
-relative to `bench/` on branch `bench-harness`. Status as of 2026-11-17.
+relative to `bench/`. Status as of 2026-11-17.
 
 ## Common ground
 
@@ -47,9 +47,10 @@ levels, kept by the pipeline's connectivity rule (154 and 155 states). Root: 23 
 - **Breakdown**: leaves (`ShiftInvert` 22 s each on the CPU, `ChebyshevFilter` 4.7 s each on the A4500), root
   assembly + solve, peak memory: same table.
 - **Pipeline stages** (build 1081 s; qubit 2 + coupled `eigsh` 2222 s): bullets under the table.
-- **Solver studies (2026-11-16)**: CPU leaves with the matrix-free `ChebyshevFilter` are 2.5× slower than
-  `ShiftInvert` (`leaf_solvers.jl`); a perfect root seed would save at most about half the root solve, so a
-  perturbative seed is not worth it (`warm_start.jl`). Both in the README bullets.
+- **Solver studies (2026-11-16)**: CPU leaves with the matrix-free `ChebyshevFilter` were 2.5× slower than `ShiftInvert`
+  (`leaf_solvers.jl`). Since 2026-12-05 they are faster (8.4 s against about 22 s per leaf) and the default. A perfect
+  root seed would save at most about half the root solve, so a perturbative seed is not worth it (`warm_start.jl`). Both
+  in the README bullets.
 
 **Files.** `results/overnight_{cpu,gpu_root,gpu_all}/` and `.log` (KronFree), `results/pipeline_timing_1000.json`
 (pipeline, 5 runs), `reference/two_qubit_data_default.json` (the pipeline's output), `results/leaf_solvers_cpu_20261116.log`,
@@ -162,8 +163,9 @@ to 0.15?
 half-step point), `results/tight-20261116-gpu/` (ncut 12, A4500: the integer points 0.08-0.15), `results/gpu-compare-2026111{4,6}/`; specs `specs/array_N40_z*.json`; digitized reference
 `results/dipaolo_fig3_digitized.json`.
 
-**Do not claim.** A speed comparison with Di Paolo (they report no compute times). That the DMRG is part of the
-package (it is a bench script on ITensors; the package supplies the spec, site eigenbases and operators).
+**Do not claim.** A speed comparison with Di Paolo (they report no compute times). That the DMRG is a stable part of the
+package. The bench script builds the MPO with ITensors and calls `dmrg_levels` of the package's `Experimental` module,
+and the package supplies the spec, site eigenbases and operators.
 
 ---
 

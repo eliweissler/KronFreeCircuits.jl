@@ -144,8 +144,8 @@ _bo_generator() = Dict{String,Any}("package" => "KronFreeCircuits", "version" =>
     slow_spec(s::BOSurface; band::Integer=1, K=nothing, tol=nothing) -> (spec::Spec, dropped::Float64, metadata::Dict)
 
 The one-mode spec of the slow mode of `s`. It takes `E_C` and `n_g` from the promoted spec, has no inductive terms and the
-mean of the surface as the constant, and for each kept harmonic `k` has the cosines `-a_k cos kθ` and `-b_k cos(kθ - π/2)`
-(entries with zero energy are omitted).
+mean of the surface as the constant, and for each kept harmonic `k` has the terms `a_k cos kθ` and `b_k cos(kθ - π/2)`,
+as cosines of energy `-a_k` and `-b_k` (entries with zero energy are omitted).
 Harmonics `k ≤ K` are kept. With `tol` instead, `K` is the smallest whose dropped amplitude `Σ_{k>K} hypot(a_k, b_k)` is at most `tol`.
 With neither, all harmonics are kept.
 `dropped` is that amplitude sum for the harmonics left out.

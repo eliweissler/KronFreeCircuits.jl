@@ -72,7 +72,7 @@ case "$CASE" in
                # A4500 423 s, i7 8 BLAS threads 1648 s, 1 thread 2184 s); GPU, then this node's CPU with 8 BLAS threads
     AF="$REPO/bench/array_fluxonium"
     sweeps=13; [ $SMOKE = 1 ] && sweeps=1
-    [ -f "$AF/specs/array_N40_z0.095.json" ] || { echo "missing $AF/specs/array_N40_z0.095.json: pull bench-harness"; exit 2; }
+    [ -f "$AF/specs/array_N40_z0.095.json" ] || { echo "missing $AF/specs/array_N40_z0.095.json: update the checkout"; exit 2; }
     common=(SPEC="$AF/specs/array_N40_z0.095.json" NG=0 D=14 NCUT=12 ESHIFT=auto MAXDIM=150 CUTOFF=1e-12 ETOL=0
             KRYLOVDIM=20 EIGMAXITER=4 SWEEPS=$sweeps)
     step dmrg_gpu env "${common[@]}" DEVICE=gpu "$JULIA_BIN" +1.13.2 --startup-file=no --project="$AF/dmrg_gpu" -t 1 "$AF/dmrg/dmrg_spec.jl"

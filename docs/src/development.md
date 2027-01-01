@@ -8,7 +8,7 @@ KRONFREE_SLOW_TESTS=1 julia --project=. -e 'using Pkg; Pkg.test()'             #
 julia --project=. -e 'using Pkg; Pkg.test(test_args=["test_bo.jl"])'           # only the named files
 ```
 
-`KRONFREE_SLOW_TESTS=1` adds three things.
+`KRONFREE_SLOW_TESTS=1` adds three things to `Pkg.test()`.
 - The files listed as `SLOW_FILES` in `test/runtests.jl`, such as the solver, end-to-end, iterative-derivative and KITE tests.
 - Two testsets inside those files that compare real with complex arithmetic.
 - The two files that reproduce reference results, listed as `REFERENCE_FILES`.
@@ -25,8 +25,8 @@ Instantiate each, then run its `runtests.jl`.
 |---|---|---|
 | Python interface | `test/python` | circuit-quantization 0.1.0 or later, and the Python environment of [Defining circuits from Julia](@ref) |
 | ChainRules and Zygote, the `rrule` and `frule` of `spectrum` | `test/chainrules` | |
-| ITensorMPS, `Experimental.dmrg_levels` against exact diagonalization | `test/itensormps` | |
-| QuantumToolbox | `test/quantumtoolbox` | |
+| ITensorMPS, `Experimental.dmrg_levels` and `Experimental.tree_mpo` | `test/itensormps` | |
+| QuantumToolbox, with more cases under `KRONFREE_SLOW_TESTS=1` | `test/quantumtoolbox` | |
 | CUDA | `test/cuda` | a CUDA device |
 
 Set the two environment variables for the Python tier's `Pkg.instantiate()` too.

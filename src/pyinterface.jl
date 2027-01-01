@@ -94,7 +94,7 @@ function load_record end
 
 const _PYINTERFACE_HINT = "load PythonCall to use the circuit-quantization interface"
 
-# The functions whose methods live in an extension, and how to load it.
+# Functions whose methods live in an extension, and the text that a MethodError on them adds to say how to load it.
 const _EXTENSION_HINTS = (
     (:KronFreeCircuitsPythonCallExt, _PYINTERFACE_HINT, (circuit_quantization, record_json, save_record, load_record)),
     (:KronFreeCircuitsQuantumToolboxExt, TimeEvolution._QT_HINT,

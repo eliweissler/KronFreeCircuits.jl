@@ -1,4 +1,5 @@
-# The resolvent `(s − H)⁻¹` of one node, applied away from chosen kept states: the sum over the node's other known states.
+# The resolvent `(s − H)⁻¹` of one node, applied away from chosen kept states, as the sum over the node's other known
+# states and, where the known states are not all, a linear solve on their complement.
 
 """
     Resolvent{T}

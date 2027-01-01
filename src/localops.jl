@@ -158,7 +158,7 @@ _mapdata(f, op::BandedOp) = BandedOp(op.n, copy(op.offsets), [f.(w) for w in op.
 _mapdata(f, op::ShiftOp) = ShiftOp(op.n, op.s, f(op.factor))
 
 """
-    infnorm(op::LocalOp) -> Float64
+    infnorm(op::LocalOp) -> Real
 
 The induced ∞-norm of `op`, the maximum absolute row sum of its matrix, from the operator's data.
 """
