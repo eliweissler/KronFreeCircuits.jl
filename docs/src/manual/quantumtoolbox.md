@@ -771,16 +771,24 @@ A dressed Hamiltonian goes there with `frame=:interaction`.
 In the lab frame it is a matrix on the CPU, and `on=CuArray` throws an error.
 
 A GPU needs enough states to be faster.
-These are the numbers from which `evolution_gradient` was faster on the GPU than on 8 threads of the processor next to it, for a gate of 3 ns with two drives and no noise.
+These are the numbers of kept states from which `evolution_gradient` was faster on the GPU than on 8 threads of the processor next to it, for a gate of 3 ns with two drives and no noise.
 
 | | RTX A4500, i7-11700K | A100, EPYC 7502 | H200, EPYC 9555 |
 |---|---|---|---|
-| kept states, one ket | 530 | 250 | 430 |
-| kept states, 4 kets | 520 | 200 | 315 |
-| product states of three children, one ket | 900 | 640 | 660 |
-| product states of three children, 4 kets | 350 | below 343 | below 343 |
+| one ket | 530 | 250 | 430 |
+| 4 kets | 520 | 200 | 315 |
 
-With four children all three were faster from 256 product states at the latest.
+In the bare basis the A4500 needs more states, since each application is several small contractions and this card is slow in double precision.
+For a gate of 1 ns it was faster than the same processor from these numbers of product states.
+
+| | one ket | 4 kets |
+|---|---|---|
+| three children | 2500 | 480 |
+| four children | 6600 | 1100 |
+
+On the A100 and the H200 a gradient at 10 000 product states was at least 10 times faster than on 8 threads with one ket, and at least 30 times with 4 kets.
+Smaller bare systems were not timed on these two cards.
+
 With `noise=:master` and 4 densities a gradient on the A4500 took about as long as on 8 cores at 50 kept states, and a half to a third of the time from 100 to 300.
 
 ## Threads

@@ -4,7 +4,8 @@
 # Dispatch is on operator structure only, never on device.  BandedOp and ShiftOp run as
 # KernelAbstractions kernels on `get_backend(Y)`; DiagonalOp uses broadcasting.  A DenseOp
 # uses `mul!` in the public `apply_axis!` (the reference) and an ITensor contraction inside
-# `KronFreeOperator` (`_apply_dense!`).
+# `KronFreeOperator`, in place where the storage allows it (`_contract_axis!`) and with permutes
+# elsewhere (`_apply_dense!`).
 
 function _check_axis(Y::AbstractArray, op::LocalOp, X::AbstractArray, k::Int)
     size(Y) == size(X) || throw(DimensionMismatch("apply_axis!: size(Y) = $(size(Y)) differs from size(X) = $(size(X))"))
@@ -205,7 +206,7 @@ _factor_data(on, op::BandedOp, ::Type) = adapt(on, _banded_data(op))
 _factor_data(on, ::ShiftOp, ::Type) = nothing
 
 # apply_axis! reading the factor's data from `data` (see `_factor_data`) instead of from `op`.
-# DenseOp factors inside an operator go through `_apply_dense!` instead.
+# DenseOp factors inside an operator go through `_contract_axis!` or `_apply_dense!` instead.
 function _apply_factor!(Y::AbstractArray, op::DiagonalOp, data, X::AbstractArray, k::Int)
     _check_axis(Y, op, X, k)
     return _diagonal_axis!(Y, data, X, k)
@@ -248,9 +249,10 @@ end
 # state-shaped vector H.diag, which is all the application reads of them. H.diagterms keeps the terms themselves (the
 # constant as a term with no factors) for the adjoint, the per-axis eigenbases and the extensions. Every other term is
 # in H.terms, with the array the application reads beside each factor. DenseOp factors are applied as ITensor
-# contractions over H.inds (one index per axis) and H.blockinds (one block index per width), the other factors by
-# kernels and broadcasts. An operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf,
-# typically) is also stored as those bands, and mul! then applies them in one kernel.
+# contractions, on the host over H.inds (one index per axis) and H.blockinds (one block index per width) and on a
+# device over indices made for each contraction (`_contract_axis!`), the other factors by kernels and broadcasts. An
+# operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf, typically) is also stored as
+# those bands, and mul! then applies them in one kernel.
 """
     KronFreeOperator(dims, terms; constant=0.0, block_capacity=1, on=Array, hermitian=true)
 
