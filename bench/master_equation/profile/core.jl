@@ -84,14 +84,17 @@ function run(io, m, dev; budget)
     row(io, "$tag    diagonal pass y .= diag .* x", tmx(() -> (Y .= H.diag .* ρ)))
     for (k, t) in enumerate(H.terms)
         src = X4; dst, other = b1, b2
-        for (a, op, data) in t.factors
-            s, d_, o_ = src, dst, other
-            row(io, "$tag    term $k factor on axis $a (_apply_dense!, ITensors)", tmx(() -> KF._apply_dense!(d_, data, s, a, H, o_)))
-            KF._apply_dense!(d_, data, s, a, H, o_)
+        for (i, (a, op, data)) in enumerate(t.factors)
+            s, d_, o_ = src, dst, other; left = KF._axis_layout(s, a)[1]
+            contract() = !KF._contracts_in_place(d_) ? KF._apply_dense!(d_, data, s, a, H, o_) :
+                         i < length(t.factors) ? KF._contract_axis!(d_, data, s, left) :
+                         KF._contract_axis!(Y4, data, s, left, t.coeff, true)      # the last factor adds into Y
+            row(io, "$tag    term $k factor on axis $a (ITensors)", tmx(contract))
+            contract()
             src = dst; dst, other = other, dst
         end
         s = src
-        row(io, "$tag    term $k accumulate Y .+= c .* src", tmx(() -> (Y4 .+= t.coeff .* s)))
+        KF._contracts_in_place(Y4) || row(io, "$tag    term $k accumulate Y .+= c .* src", tmx(() -> (Y4 .+= t.coeff .* s)))
     end
     # direct alternatives for each axis of a d×d complex factor M
     for (a, op, data) in first(H.terms).factors

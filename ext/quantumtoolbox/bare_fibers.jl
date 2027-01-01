@@ -1,7 +1,8 @@
 # A bare operator applied to kets on a device, one fiber product of src/bare_fast_kernels.jl for each factor of each term.
 # The steps are those of kernels=:fast in bare_fast.jl, here on a ket or a block of kets in place of a density. Each step is one
 # launch without a permutation. With 2 to 4 children, 256 to 1e5 states and 1 to 64 kets this was faster than the general
-# products of the core at every size on an RTX A4500, by 1.2 to 10 times.
+# products of the core at every size on an RTX A4500, by 1.2 to 10 times. The core of that comparison made a plan in every
+# contraction, permuted the state for a middle axis of more than 16 levels and added each term in a pass of its own.
 
 # The steps of the terms of H, or nothing where another form serves, on the host and for global bands
 function _fiber_steps(H::KronFreeOperator)

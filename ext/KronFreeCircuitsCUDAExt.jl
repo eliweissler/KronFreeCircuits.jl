@@ -2,7 +2,7 @@ module KronFreeCircuitsCUDAExt
 
 using KronFreeCircuits, CUDA, cuTENSOR
 using ITensors: ITensors
-import KronFreeCircuits: _diagonal_expectation!, _contract!, _contraction_operand, _contracts_middle_axis, _gram, _release!
+import KronFreeCircuits: _diagonal_expectation!, _contract!, _contracts_in_place, _gram, _release!
 
 include("cuda/kept_plans.jl")
 
@@ -12,14 +12,9 @@ _gram(Z::CUDA.StridedCuMatrix{T}) where {T<:CUDA.CUBLAS.CublasFloat} = CUDA.CUBL
 # A device block goes back to the memory pool at once, with no wait for the garbage collector.
 _release!(X::CUDA.CuArray) = (CUDA.unsafe_free!(X); nothing)
 
-# NDTensors' cuTENSOR contraction copies an operand stored at a nonzero offset (an offset column
-# view of a larger block) into a fresh array before contracting; stage it in the free scratch
-# `work` instead, so a dense factor applied to such a view allocates nothing on the device.
-_contraction_operand(src::CuArray, work::CuArray) = iszero(src.offset) ? src : copyto!(work, src)
-
-# Up to length 16 cuTENSOR contracts a middle axis in one kernel, up to twice as fast as with a permute before and after
-# on large states (A4500). A longer axis it copies through device memory of its own, which is slower.
-_contracts_middle_axis(::CuArray, d::Int) = d <= 16
+# cuTENSOR contracts an axis of any length where it is. On an A4500 in single precision, which stands in for a card with fast
+# double precision, large states take a third to a half of the time that they take with a permute before and after.
+_contracts_in_place(::CuArray) = true
 
 const _EXPECTATION_THREADS = 256      # threads per block: a power of two, for the tree reduction
 

@@ -537,7 +537,8 @@ Keywords
 - `basis` is `:dressed` for the kept states of `node`, or `:bare` for the product states of its children (see below).
 - `on` is `Array`, or `CuArray` (with `using CUDA, cuTENSOR`) to run both solves and the integrals on a GPU, in either
   basis. `loss` gets its amplitudes on the host in any case, and all results are on the host. A GPU is faster from a few
-  hundred states on, and earlier with `noise=:master`. The manual has timings under [Running on a GPU](@ref).
+  hundred kept states on, and earlier with `noise=:master`. In the bare basis it can take a few thousand product states.
+  The manual has timings under [Running on a GPU](@ref).
 - `shortest_feature` is the length in ns of the shortest pulse, gap or ramp in the drives. Give it when the drives have
   parts that are short compared with `T`. Without it a pulse that a solver steps over throws an error, unless the pulse
   is shorter than about `T / 10000` (see [`skipped_pulse_check`](@ref)).

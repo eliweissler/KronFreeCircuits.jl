@@ -4,7 +4,8 @@
 # Dispatch is on operator structure only, never on device.  BandedOp and ShiftOp run as
 # KernelAbstractions kernels on `get_backend(Y)`; DiagonalOp uses broadcasting.  A DenseOp
 # uses `mul!` in the public `apply_axis!` (the reference) and an ITensor contraction inside
-# `KronFreeOperator` (`_apply_dense!`).
+# `KronFreeOperator`, in place where the storage allows it (`_contract_axis!`) and with permutes
+# elsewhere (`_apply_dense!`).
 
 function _check_axis(Y::AbstractArray, op::LocalOp, X::AbstractArray, k::Int)
     size(Y) == size(X) || throw(DimensionMismatch("apply_axis!: size(Y) = $(size(Y)) differs from size(X) = $(size(X))"))
@@ -205,7 +206,7 @@ _factor_data(on, op::BandedOp, ::Type) = adapt(on, _banded_data(op))
 _factor_data(on, ::ShiftOp, ::Type) = nothing
 
 # apply_axis! reading the factor's data from `data` (see `_factor_data`) instead of from `op`.
-# DenseOp factors inside an operator go through `_apply_dense!` instead.
+# DenseOp factors inside an operator go through `_contract_axis!` or `_apply_dense!` instead.
 function _apply_factor!(Y::AbstractArray, op::DiagonalOp, data, X::AbstractArray, k::Int)
     _check_axis(Y, op, X, k)
     return _diagonal_axis!(Y, data, X, k)
@@ -248,9 +249,10 @@ end
 # state-shaped vector H.diag, which is all the application reads of them. H.diagterms keeps the terms themselves (the
 # constant as a term with no factors) for the adjoint, the per-axis eigenbases and the extensions. Every other term is
 # in H.terms, with the array the application reads beside each factor. DenseOp factors are applied as ITensor
-# contractions over H.inds (one index per axis) and H.blockinds (one block index per width), the other factors by
-# kernels and broadcasts. An operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf,
-# typically) is also stored as those bands, and mul! then applies them in one kernel.
+# contractions, on the host over H.inds (one index per axis) and H.blockinds (one block index per width) and on a
+# device over indices made for each contraction (`_contract_axis!`), the other factors by kernels and broadcasts. An
+# operator with no DenseOp factor and at most 64 distinct offsets in the flat index (a leaf, typically) is also stored as
+# those bands, and mul! then applies them in one kernel.
 """
     KronFreeOperator(dims, terms; constant=0.0, block_capacity=1, on=Array, hermitian=true)
 
@@ -260,8 +262,9 @@ end
 See [Extending](../extending.md).
 
 `mul!(y, H, x)` writes into caller-owned output, and `H * x` allocates its output on `on`, for vectors and blocks.
-Two work buffers reserve `block_capacity` columns at construction and grow when a larger block comes, so reserve the
-solver's largest block width to avoid reallocations.
+Work buffers reserve `block_capacity` columns at construction and grow when a larger block comes, so reserve the solver's
+largest block width to avoid reallocations. There are two of them on the host. On a CUDA device the second one is made when an
+application first needs it.
 The scratch belongs to `H`, so simultaneous applications require separate operators.
 Derived quantities (`sparse(H)`, `gershgorin_bound`, `separable_eigenbases`, `product_seed`) are computed on request
 and memoized.
@@ -331,7 +334,7 @@ function KronFreeOperator(dims::AbstractVector{<:Integer}, terms::AbstractVector
     diag = adapt(on, vec(D))
     bands = _fused_bands(on, dims, vec(D), kept)
     # Scratch allocated like the stored diagonal, so directly on `on` (no host staging).
-    return KronFreeOperator(dims, diag, kept, similar(diag, T, shape), similar(diag, T, shape), on,
+    return KronFreeOperator(dims, diag, kept, _scratch(diag, shape)..., on,
                             ITensors.Index[ITensors.Index(d, "axis$k") for (k, d) in enumerate(dims)],
                             Dict{Int,ITensors.Index}(), fused, hermitian, bands, _empty_memos()...)
 end
@@ -352,7 +355,7 @@ function _on_storage(H::KronFreeOperator, on; capacity::Integer=_block_capacity(
                           for t in H.terms]
     shape = (H.dims..., Int(capacity))
     bands = H.bands === nothing ? nothing : (offsets=H.bands.offsets, W=adapt(on, H.bands.W))
-    return _share(H, similar(diag, T, shape), similar(diag, T, shape); diag, terms, on, bands)
+    return _share(H, _scratch(diag, shape)...; diag, terms, on, bands)
 end
 
 Base.size(H::KronFreeOperator) = (n = prod(H.dims); (n, n))
@@ -360,12 +363,20 @@ Base.size(H::KronFreeOperator, i::Integer) = size(H)[i]
 Base.eltype(H::KronFreeOperator) = eltype(H.diag)
 LinearAlgebra.ishermitian(H::KronFreeOperator) = H.hermitian
 
-function _ensure_buffers!(H::KronFreeOperator, shape::Tuple)
-    if length(H.buf1) < prod(shape)
-        H.buf1 = similar(H.buf1, shape)
-        H.buf2 = similar(H.buf2, shape)
+# The two scratch arrays of an operator with the diagonal `diag`. Where contractions go into the output (`_add_term!`), a
+# term needs the second one only for two or more factors besides its last dense one, so it starts with no columns.
+# `_accumulate_term!` always takes both.
+_scratch(diag::AbstractVector, shape::Tuple) =
+    (similar(diag, shape), similar(diag, _contracts_in_place(diag) ? (shape[1:end-1]..., 0) : shape))
+
+# Scratch array 1 or 2 of `H` as an array of `shape`, replaced by a larger one when it is too small.
+function _buffer!(H::KronFreeOperator, i::Int, shape::Tuple)
+    buf = i == 1 ? H.buf1 : H.buf2
+    if length(buf) < prod(shape)
+        buf = similar(buf, shape)
+        i == 1 ? (H.buf1 = buf) : (H.buf2 = buf)
     end
-    return nothing
+    return _active_buffer(buf, shape)
 end
 
 # A contiguous prefix preserves physical-axis layout as the active block shrinks.
@@ -376,19 +387,18 @@ _active_buffer(buf::AbstractArray, shape::Tuple) =
 _block_index(H::KronFreeOperator, w::Int) = get!(() -> ITensors.Index(w, "block"), H.blockinds, w)
 
 # dst = M applied along axis k of src, M = data (the factor matrix, stored like dst), as an
-# ITensor contraction into wrappers of the arrays themselves (no copies, no result ITensor).
+# ITensor contraction into wrappers of the arrays themselves (no copies, no result ITensor). It is
+# for `_accumulate_term!`, where the backend of the output does not take a middle axis where it is
+# (`_contracts_in_place`) or the output has another element type than the operator.
 # Every wrapper lists its indices in storage order, and the operator is A = M[k', k], so
 # NDTensors runs one gemm without hidden permutations or temporaries:
 #   left == 1 (axis k leads in memory):   dst(k', rest) = A(k', k) src(k, rest)
 #   right == 1 (axis k trails in memory): dst(rest, k') = src(rest, k) A(k', k)  (gemm, A transposed)
-#   otherwise, where the backend contracts a middle axis in place (`_contracts_middle_axis`):
-#     dst(left, k', right) = A(k', k) src(left, k, right)
-#   and elsewhere axis k is moved to the front through scratch:
+#   otherwise axis k is moved to the front through scratch:
 #     dst <- permutedims(src), work(k', rest) = A(k', k) dst(k, rest), dst <- permutedims(work).
 # `rest` is every other axis in order, then the block axis; size-1 axes may sit anywhere.
 # `work` is state-shaped scratch distinct from dst that may be overwritten; it may be src
-# itself when src is chain scratch (src is fully read before work is written). In all but the last
-# case an operand the contraction backend would copy is staged in `work` (`_contraction_operand`).
+# itself when src is chain scratch (src is fully read before work is written). Only the last case uses it.
 function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractArray, k::Int,
                        H::KronFreeOperator, work::AbstractArray)
     size(dst) == size(src) == size(work) || throw(DimensionMismatch("_apply_dense!: state shapes differ"))
@@ -403,15 +413,9 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
     ik′ = ITensors.prime(ik)
     rest = (H.inds[1:k-1]..., H.inds[k+1:end]..., _block_index(H, size(src, ndims(src))))
     if left == 1
-        s = _contraction_operand(src, work)
-        _contract!(dst, (ik′, rest...), data, (ik′, ik), s, (ik, rest...))
+        _contract!(dst, (ik′, rest...), data, (ik′, ik), src, (ik, rest...))
     elseif right == 1
-        s = _contraction_operand(src, work)
-        _contract!(dst, (rest..., ik′), s, (rest..., ik), data, (ik′, ik))
-    elseif _contracts_middle_axis(dst, d)
-        s = _contraction_operand(src, work)
-        at(i) = (rest[1:k-1]..., i, rest[k:end]...)
-        _contract!(dst, at(ik′), data, (ik′, ik), s, at(ik))
+        _contract!(dst, (rest..., ik′), src, (rest..., ik), data, (ik′, ik))
     else
         # (left, d, right) -> (d, left, right), contract, and back
         GC.@preserve dst src work begin
@@ -432,13 +436,26 @@ function _apply_dense!(dst::AbstractArray, data::AbstractMatrix, src::AbstractAr
     return dst
 end
 
-# C = A * B as an ITensor contraction, each array with its indices in storage order. The shape of a tensor is that of its
-# indices, and the array may have another shape of the same length. Extensions add methods for storage on which the
-# ITensors `mul!` does work that another call can save.
-function _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds)
+# C = α A B + β C as an ITensor contraction, each array with its indices in storage order. β = 0 overwrites C whatever it
+# held. The shape of a tensor is that of its indices, and the array may have another shape of the same length. Extensions add
+# methods for storage on which the ITensors `mul!` does work that another call can save.
+function _contract!(C::AbstractArray, Cinds, A::AbstractArray, Ainds, B::AbstractArray, Binds, α::Number=true, β::Number=false)
     T = eltype(C)
-    mul!(ITensors.itensor(C, Cinds), ITensors.itensor(A, Ainds), ITensors.itensor(B, Binds), one(T), zero(T))
+    mul!(ITensors.itensor(C, Cinds), ITensors.itensor(A, Ainds), ITensors.itensor(B, Binds), T(α), T(β))
     return C
+end
+
+# Y[p, r′, q] = α Σ_r M[r′, r] X[p, r, q] + β Y[p, r′, q], the product on one axis where it is. `p` is the length of all axes
+# before it, and all axes after it make up q. M need not be square. The axis r may lie in two parts, the first of length `lead`,
+# with an axis of length `gap` between them that M leaves alone. That one comes before r′ in the output, so X[p, lead, gap, rest, q]
+# gives Y[p, gap, r′, q]. All indices are given, also those of length 1, so that their number is known when this is compiled.
+function _contract_axis!(Y::AbstractArray, M::AbstractMatrix, X::AbstractArray, p::Int, α::Number=true, β::Number=false;
+                         lead::Int=1, gap::Int=1)
+    r′, r = size(M)
+    Base.mightalias(Y, X) && throw(ArgumentError("_contract_axis!: Y must not alias X"))
+    isempty(Y) && return Y
+    i, l, g, j, j′, k = ITensors.Index.((p, lead, gap, r ÷ lead, r′, length(X) ÷ (p * gap * r)))      # `_contract!` throws where the lengths do not fit
+    return _contract!(Y, (i, g, j′, k), M, (j′, l, j), X, (i, l, g, j, k), α, β)
 end
 
 # Below this many entries the permutes and the accumulation run as serial Base `permutedims!` and broadcasts (which
@@ -462,14 +479,32 @@ function _host_alias(A::AbstractArray)
     return unsafe_wrap(Array, p, size(A))
 end
 
-# The array a contraction in `_apply_dense!` reads in place of `src`: `src` itself, or a copy of it
-# staged in the free scratch `work` (same shape) for storage whose contraction backend would
-# otherwise copy `src` into a fresh temporary. Extensions add methods for such storage.
-_contraction_operand(src::AbstractArray, work::AbstractArray) = src
+# Whether the contraction backend of this storage takes an axis in the middle of the state where it is, without a permute.
+# For an output with the element type of the operator, `mul!` then runs `_add_term!` in place of `_accumulate_term!`.
+# Extensions add methods for such storage.
+_contracts_in_place(::AbstractArray) = false
 
-# Whether the contraction backend of this storage contracts an axis of length d in the middle of the state in place,
-# without a permute or a temporary. Extensions add methods for such storage.
-_contracts_middle_axis(::AbstractArray, d::Int) = false
+# Y .+= coeff * (⊗ factors) X where every axis is contracted in place. A contraction can add to its output, so the last dense
+# factor goes into Y with the coefficient, and the factors before it take turns in the scratch arrays. Factors on different
+# axes commute, so the others may all come first. A term without a dense factor is added from scratch.
+function _add_term!(Y::AbstractArray, term::_OperatorTerm, X::AbstractArray, H::KronFreeOperator)
+    into = findlast(f -> f[2] isa DenseOp, term.factors)
+    src, n = X, 0
+    for (i, (a, op, data)) in enumerate(term.factors)
+        i == into && continue
+        n += 1
+        dst = _buffer!(H, isodd(n) ? 1 : 2, size(X))
+        op isa DenseOp ? _contract_axis!(dst, data, src, _axis_layout(src, a)[1]) : _apply_factor!(dst, op, data, src, a)
+        src = dst
+    end
+    if into === nothing
+        _flat(Y) .+= term.coeff .* _flat(src)
+    else
+        a, _, data = term.factors[into]
+        _contract_axis!(Y, data, src, _axis_layout(src, a)[1], term.coeff, true)
+    end
+    return Y
+end
 
 # Y .+= coeff * (⊗ factors) X, chaining factor applications through the two buffers.
 # `other` is free scratch for a dense factor: b2 for the first factor, then the consumed src.
@@ -713,15 +748,17 @@ function LinearAlgebra.mul!(y::AbstractVecOrMat, H::KronFreeOperator, x::Abstrac
     eltype(H) <: Real && eltype(x) <: Complex && return _mul_real_operator!(y, H, x)
     _check_mul_args(y, H, x)
     H.bands === nothing || return _apply_bands!(y, H.bands, x)
-    n = prod(H.dims)
     shape = (H.dims..., size(x, 2))
-    _ensure_buffers!(H, shape)
     X = reshape(x, shape)
     Y = reshape(y, shape)
-    b1, b2 = _active_buffer(H.buf1, shape), _active_buffer(H.buf2, shape)
     # Initialize with the fused diagonal on the concretely typed caller array. Writing
     # the dynamically ranked reshape can box every element for active-column views.
     y .= H.diag .* x
+    if _contracts_in_place(y) && eltype(y) === eltype(H)
+        foreach(term -> _add_term!(Y, term, X, H), H.terms)
+        return y
+    end
+    b1, b2 = _buffer!(H, 1, shape), _buffer!(H, 2, shape)
     for term in H.terms
         _accumulate_term!(Y, term, X, b1, b2, H)
     end
@@ -779,7 +816,7 @@ never shared with `H`).
 function with_block_capacity(H::KronFreeOperator, m::Integer)
     m >= 1 || throw(ArgumentError("with_block_capacity: m must be positive, got $m"))
     shape = (H.dims..., Int(m))
-    return _share(H, similar(H.buf1, shape), similar(H.buf2, shape))
+    return _share(H, _scratch(H.diag, shape)...)
 end
 
 """
@@ -787,7 +824,8 @@ end
 
 The same operator as `H`, sharing its factor data, `diag`, terms, indices and memoized derived quantities, that applies
 with the scratch buffers of `S`. `S` must have the dimensions, the element type and the storage of `H`. The two
-operators must then never be applied at the same time.
+operators must then never be applied at the same time. On a CUDA device the second buffer is shared only if `S` has made
+it before, and otherwise each operator makes its own when an application needs it.
 """
 function with_shared_scratch(H::KronFreeOperator, S::KronFreeOperator)
     S.dims == H.dims && typeof(S.buf1) == typeof(H.buf1) ||

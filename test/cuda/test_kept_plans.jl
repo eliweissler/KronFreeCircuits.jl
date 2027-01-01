@@ -1,5 +1,5 @@
 using Test, LinearAlgebra, Random, CUDA, cuTENSOR, KronFreeCircuits
-using KronFreeCircuits: AxisTerm, DenseOp, DiagonalOp, KronFreeOperator, ITensors, _OperatorTerm, _contract!, _share, solve
+using KronFreeCircuits: AxisTerm, DenseOp, DiagonalOp, KronFreeOperator, ITensors, _OperatorTerm, _contract!, _contract_axis!, _share, solve
 
 const CUDAExt = Base.get_extension(KronFreeCircuits, :KronFreeCircuitsCUDAExt)
 kept() = CUDAExt._kept_plans(cuTENSOR.handle())                 # the plans of this task
@@ -33,7 +33,7 @@ end
 @testset "kept plans" begin
 
 @testset "same bits as the ITensors mul! ($T)" for T in (Float32, Float64, ComplexF32, ComplexF64)
-    dims = [6, 7, 18, 5]                # the first axis, a middle one in place, a middle one with permutes, and the last
+    dims = [6, 7, 18, 5]                # the first axis, a short and a long one in the middle, and the last
     for axes in (1, 2, 3, 4, 1:4), w in (1, 4)
         H, X = dense_operator(T, dims, axes...; w=w + 2)
         x = view(X, :, 2:w+1); y = view(similar(X), :, 3:w+2)   # both start inside a larger block
@@ -93,7 +93,7 @@ cuTENSOR.CuTensorDescriptor(A::Padded{T}) where {T} =
         return isequal(result, bits(C))
     end
     cases = ((;), (; c=(3, 1)), (; a=(2, 1)), (; b=(3, 2)), (; C=padded()), (; A=padded()), (; B=padded()),
-             (; jit=cuTENSOR.JIT_MODE_NONE), (; workspace=cuTENSOR.WORKSPACE_MIN))
+             (; jit=cuTENSOR.JIT_MODE_NONE), (; workspace=cuTENSOR.WORKSPACE_DEFAULT))
     empty!(kept())
     for _ in 1:2                        # the plans are made the first time and found the second time
         @test all(case -> same(; case...), cases)
@@ -103,26 +103,81 @@ cuTENSOR.CuTensorDescriptor(A::Padded{T}) where {T} =
     @test length(kept()) == length(cases) + 1
 end
 
-@testset "arrays that do not start at a multiple of 128 bytes go through ITensors" begin
+@testset "one plan serves arrays that start at any element ($T)" for T in (Float64, ComplexF32)
     i, j, k = ITensors.Index.((8, 6, 4))
-    at(shift, inds...) = reshape(view(CuArray(rand(200)), shift .+ (1:prod(ITensors.dim.(inds)))), ITensors.dim.(inds))
-    for (c, a, b) in ((0, 0, 0), (16, 0, 0), (0, 32, 0), (0, 0, 48), (1, 0, 0), (0, 3, 0), (0, 0, 8))
-        empty!(kept())
+    at(shift, inds...) = reshape(view(CuArray(rand(T, 200)), shift .+ (1:prod(ITensors.dim.(inds)))), ITensors.dim.(inds))
+    empty!(kept())
+    for (c, a, b) in ((1, 0, 0), (0, 0, 0), (16, 0, 0), (0, 32, 0), (0, 3, 0), (0, 0, 8), (5, 7, 11))
         C, A, B = at(c, i, k), at(a, i, j), at(b, j, k)
-        D = CuArray(zeros(8, 4))
+        D = CuArray(zeros(T, 8, 4))
         _contract!(D, (i, k), Unplanned(A), (i, j), B, (j, k))
-        _contract!(C, (i, k), A, (i, j), B, (j, k))
+        contract() = _contract!(C, (i, k), A, (i, j), B, (j, k))
+        contract(); CUDA.synchronize()
+        @test (CUDA.@allocated contract()) == 0                 # no array is copied to another place
         @test isequal(Array(C), Array(D)) && Array(C) ≈ Array(A) * Array(B)
-        @test length(kept()) == all(iszero, (c, a, b) .% 16)
     end
+    @test length(kept()) == 1
+end
+
+# C = α A B + β C on labels in an order that no single matrix product has.
+@testset "one plan serves every α and β ($T)" for T in (Float32, Float64, ComplexF32, ComplexF64)
+    i, j, k, l = ITensors.Index.((8, 6, 4, 5))
+    A, B, C0 = rand(T, 8, 6), rand(T, 5, 6, 4), rand(T, 5, 8, 4)
+    AB = stack(B[:, :, c] * transpose(A) for c in 1:4)
+    dA, dB = CuArray(A), CuArray(B)
+    contract(C, αβ...) = Array(_contract!(CuArray(C), (l, i, k), dA, (i, j), dB, (l, j, k), αβ...))
+    numbers = T <: Complex ? (1, 0, -0.5, 0.3 - 2im) : (1, 0, -0.5, 3)
+    empty!(kept())
+    for α in numbers, β in numbers
+        @test contract(C0, α, β) ≈ T(α) * AB + T(β) * C0
+    end
+    @test contract(C0) ≈ AB                                     # overwrites when no numbers are given
+    # β = 0 overwrites whatever the output held.
+    for junk in (NaN, Inf), α in (1, -0.5)
+        @test contract(fill(T(junk), size(C0)), α, 0) ≈ T(α) * AB
+    end
+    @test length(kept()) == 1
+    T <: Real && @test_throws InexactError contract(C0, 1im, 0)
+end
+
+@testset "a product on one axis with a matrix that is not square ($T)" for T in (Float64, ComplexF32), (p, r, r′, q) in ((4, 6, 9, 5), (1, 6, 2, 5), (4, 6, 9, 1), (1, 6, 2, 1))
+    M, X, Y0 = rand(T, r′, r), rand(T, p, r, q), rand(T, p, r′, q)
+    MX = stack(X[:, :, c] * transpose(M) for c in 1:q)
+    @test Array(_contract_axis!(CuArray(Y0), CuArray(M), CuArray(X), p, 0.7, -2)) ≈ T(0.7) * MX - 2Y0
+    @test Array(_contract_axis!(CuArray(fill(T(NaN), p, r′, q)), CuArray(M), CuArray(X), p)) ≈ MX
+    @test _contract_axis!(copy(Y0), M, X, p, 0.7, -2) ≈ T(0.7) * MX - 2Y0          # the host takes the same form
+    for on in (Array, CuArray)
+        @test_throws DimensionMismatch _contract_axis!(on(Y0), on(M), on(X), 7)                     # X is no multiple of 7
+        @test_throws DimensionMismatch _contract_axis!(on(zeros(T, p, r′, q + 1)), on(M), on(X), p)
+    end
+    x = CuArray(X); @test_throws ArgumentError _contract_axis!(x, CuArray(M[1:min(r, r′), 1:min(r, r′)]), x, length(X) ÷ min(r, r′))
 end
 
 @testset "ITensors takes a contraction that cuTENSOR refuses" begin
     empty!(kept())
     H, x = dense_operator(ComplexF64, [6, 5], 1)
     @test apply(H, x) == (true, 1)
-    CUDA.unsafe_free!(only(plans()))    # a destroyed plan stands for every contraction that the library refuses
-    @test apply(H, x) == (true, 0)
+    CUDA.unsafe_free!(only(plans()))    # a destroyed plan stands for a contraction that the library does not do
+    A, X, Y = CuArray(rand(ComplexF64, 6, 6)), reshape(x, 1, 6, 5), CuArray(rand(ComplexF64, 1, 6, 5)); Y0 = Array(Y)
+    @test Array(_contract_axis!(Y, A, X, 1)) ≈ reshape(Array(A) * reshape(Array(X), 6, 5), 1, 6, 5)
+    # The library does not say what it left in the output, so a sum is not started again.
+    copyto!(Y, Y0)
+    @test_throws cuTENSOR.CUTENSORError _contract_axis!(Y, A, X, 1, 1, 1)
+end
+
+# The planner refuses a tensor of seven axes here, with the status of a contraction that the library does not support. No
+# other test plans one.
+cuTENSOR.CuTensorDescriptor(::CUDAExt._AnyStart{T,7}) where {T} = throw(cuTENSOR.CUTENSORError(cuTENSOR.CUTENSOR_STATUS_NOT_SUPPORTED))
+
+@testset "a refused contraction keeps its α and β on the way through ITensors ($T)" for T in (Float64, ComplexF64)
+    i, i′, rest... = ITensors.Index.((5, 4, 2, 3, 2, 1, 2, 3))
+    A, B, C0 = rand(T, 4, 5), rand(T, 5, 2, 3, 2, 1, 2, 3), rand(T, 4, 2, 3, 2, 1, 2, 3)
+    AB = reshape(A * reshape(B, 5, :), size(C0))
+    empty!(kept())
+    for (α, β) in ((1, 0), (0.7, 1), (-2, 0.3))
+        @test Array(_contract!(CuArray(C0), (i′, rest...), CuArray(A), (i′, i), CuArray(B), (i, rest...), α, β)) ≈ α * AB + β * C0
+    end
+    @test isempty(kept())               # all of them were refused
 end
 
 @testset "tasks at the same time" begin
@@ -185,6 +240,15 @@ end
     @test (CUDA.@allocated contract()) == sizeof(only(plans()).workspace)   # in each call, 32 MiB on an A4500
     CUDA.synchronize()
     @test length(kept()) == 1 && CUDA.used_memory() <= used
+end
+
+# The library permutes a large block inside. In its default setting it takes room for the whole of both blocks, 137 MiB here.
+@testset "the workspace of a large contraction is bounded" begin
+    A, X = CuArray(rand(ComplexF64, 23, 23)), CuArray(rand(ComplexF64, 23, 23, 8464)); Y = similar(X)     # 68 MiB each
+    contract() = _contract_axis!(Y, A, X, 23)
+    contract(); CUDA.synchronize()
+    @test (CUDA.@allocated contract()) <= 64 * 2^20
+    foreach(CUDA.unsafe_free!, (X, Y))
 end
 
 @testset "a solver on the device takes the same steps" begin

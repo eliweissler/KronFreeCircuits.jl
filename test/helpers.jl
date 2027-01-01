@@ -774,3 +774,91 @@ function check_adjoint_fuzz(on)
     E = KronFreeCircuits.KronFreeOperator([3, 2], KronFreeCircuits.AxisTerm[]; constant=0.3 - 0.2im, on, hermitian=false)
     @test norm(dnse(E') - (0.3 + 0.2im) * I) == 0
 end
+
+# ---- operators as a chain of sites, against their matrices (test/test_site_product.jl on the host, test/cuda on the device).
+# e^{iΩt} (D + Σ_t coeff_t c_k(t) ⊗ F_t) e^{−iΩt} as a matrix, with Ω the sum of the frequencies ω of the children
+function _site_matrix(dims, terms, ω, D, t, c)
+    H = Diagonal(D) + kron_reference(dims, Tuple{Number,AbstractVector}[(k == 0 ? a : a * c[k], Fs) for (a, k, Fs) in terms])
+    Ω = [sum(getindex.(ω, Tuple(i))) for i in vec(CartesianIndices(Tuple(dims)))]
+    return cis.(Ω .* t) .* H .* cis.(-transpose(Ω) .* t)
+end
+
+# Terms without a drive on the children in `static`, and one term for each drive on those in `ports`. A child mostly has the
+# same matrix in all of them, real on some children, so that terms share their left parts. None is Hermitian.
+function _site_terms(rng, dims, static, ports)
+    new(d) = rand(rng, Bool) ? randn(rng, d, d) : randn(rng, ComplexF64, d, d)
+    F = new.(dims); factors(axes) = [(a, rand(rng) < 0.2 ? new(dims[a]) : F[a]) for a in axes]
+    return [[(randn(rng, ComplexF64), 0, factors(axes)) for axes in static]; [(randn(rng, ComplexF64), k, factors(axes)) for (k, axes) in enumerate(ports)]]
+end
+
+# The children, those of each term, and those of the port of each drive
+const _SITE_CASES = [("one child", [5], [(1,)], [(1,)]), ("one child of three", [2, 4, 3], [], [(2,), (2,)]), ("no term", [3, 4], [], []),
+    ("no drive", [3, 4, 2], [(1, 2), (2, 3)], []), ("two children", [3, 4], [(1, 2)], [(1,), (2,)]), ("a joint port", [3, 4, 2], [(1, 2)], [(1, 3), (2,)]),
+    ("a chain", [3, 5, 2], [(1, 2), (2, 3)], [(1,), (3,)]), ("idle children at both ends", [2, 3, 4, 2], [(2, 3)], [(2,), (3,)]),
+    ("a gap", [3, 4, 2], [(1, 3)], [(1,), (3,)]), ("a gap of two children", [3, 2, 2, 4], [(1, 4), (1,)], [(4,), (1,)]),
+    ("a gap of one state", [2, 1, 3], [(1, 3)], [(1,), (3,)]), ("two gaps", [3, 2, 3, 2, 3], [(1, 3), (3, 5), (1, 5), (1, 3, 5)], [(3,), (5,)]),
+    ("a star", [3, 5, 2, 4], [(1, 2), (1, 3), (1, 4), (2, 3), (2, 4), (3, 4)], [(1,), (4,)]),
+    ("three and four children in a term", [3, 4, 3, 2], [(1, 2, 4), (1, 2, 3, 4), (1, 3), (2,)], [(1, 4), (3,)]),
+    ("five children", [2, 3, 2, 3, 2], [(1, 2), (2, 3), (3, 4), (4, 5), (1, 5), (1, 3, 5)], [(1,), (3,)]), ("a child of one state", [3, 1, 4], [(1, 2), (2, 3)], [(2,), (3,)])]
+
+# Every case with each grouping that a limit gives, at several times one after another and one of them twice. One grouping also
+# comes with a complex diagonal.
+function check_site_products(on)
+    @testset "$name" for (name, dims, static, ports) in _SITE_CASES
+        rng = MersenneTwister(11); N = prod(dims); terms = _site_terms(rng, dims, static, ports); ω = [40 .* rand(rng, d) for d in dims]
+        c = [0.3 - 0.4im, 1.1 + 0.2im][1:length(ports)]; α, β = 0.5 - 0.2im, 0.3
+        for (limit, T) in ((1, Float64), (10, Float64), (100, Float64), (10^6, Float64), (10, ComplexF64))
+            D = randn(rng, T, N); S = KronFreeCircuits._SiteProduct(on, dims, terms, ω, D; limit)
+            for t in (0.37, 0.0, 2.9, 0.37), shape in ((N,), (N, 3), (dims..., 2, 2))
+                H = _site_matrix(dims, terms, ω, D, t, c); X, Y = randn(rng, ComplexF64, shape), randn(rng, ComplexF64, shape)
+                HX = reshape(H * reshape(X, N, :), shape); apply(Y, αβ...) = Array(KronFreeCircuits._apply_sites!(on(Y), S, on(X), t, c, αβ...))
+                @test apply(Y, α, β) ≈ α * HX + β * Y rtol = 1e-13
+                @test apply(fill(ComplexF64(NaN), shape), α, 0.0) ≈ α * HX rtol = 1e-13        # `false` would hide a NaN, 0.0 does not
+            end
+        end
+    end
+end
+
+# States of several widths and kinds, a copy, and what must be an error
+function check_site_product_states(on)
+    rng = MersenneTwister(5); dims = [3, 4, 2, 3]; N = 72; terms = _site_terms(rng, dims, [(1, 2), (2, 4), (1, 3, 4)], [(1,), (4,)]); ω = [40 .* rand(rng, d) for d in dims]
+    D = randn(rng, N); sites(D) = KronFreeCircuits._SiteProduct(on, dims, terms, ω, D; limit=1); S = sites(D); c = [0.7, -0.2im]
+    H(t, c=c) = _site_matrix(dims, terms, ω, D, t, c); X = randn(rng, ComplexF64, N, 6); dX = on(X)
+    apply(Y, S, X, t, numbers...) = KronFreeCircuits._apply_sites!(Y, S, X, t, numbers...)
+    for m in (3, 6, 3, 6, 1)
+        @test Array(apply(on(zeros(ComplexF64, N, m)), S, dX[:, 1:m], 0.4, c, true, false)) ≈ H(0.4) * X[:, 1:m] rtol = 1e-13
+    end
+    @test Array(apply(similar(dX), S, dX, 0.4, [-1.1, 0.3im], true, false)) ≈ H(0.4, [-1.1, 0.3im]) * X rtol = 1e-13      # other drives at the same time
+    # From 32 entries on Julia has another `map` for tuples, which a device cannot run. The tuples here have one entry more than
+    # there are drives, so 31 drives are the first case.
+    many = [(1.0 / k, k, [(mod1(k, 4), rand(rng, ComplexF64, dims[mod1(k, 4)], dims[mod1(k, 4)]))]) for k in 1:40]; cs = randn(rng, ComplexF64, 40)
+    for n in (31, 40)
+        @test Array(apply(similar(dX), KronFreeCircuits._SiteProduct(on, dims, many[1:n], ω, D), dX, 0.4, cs[1:n], true, false)) ≈ _site_matrix(dims, many[1:n], ω, D, 0.4, cs) * X rtol = 1e-13
+    end
+    # Views, real states and an output in single precision are taken too.
+    dY = on(zeros(ComplexF64, N, 6)); apply(view(dY, :, 1:2:5), S, view(dX, :, 2:2:6), 0.4, c, true, false)
+    @test Array(dY)[:, 1:2:5] ≈ H(0.4) * X[:, 2:2:6] rtol = 1e-13
+    @test iszero(Array(dY)[:, 2:2:6])
+    @test Array(apply(similar(dX), S, on(real(X)), 0.4, c, true, false)) ≈ H(0.4) * real(X) rtol = 1e-13
+    @test Array(apply(on(ComplexF32.(X)), S, dX, 0.4, c, 1, 2)) ≈ H(0.4) * X + 2X rtol = 1e-6
+    single = sites(Float32.(D))
+    @test eltype(single.tables) == ComplexF32
+    @test Array(apply(on(ComplexF32.(X)), single, on(ComplexF32.(X)), 0.4, c, true, false)) ≈ H(0.4) * X rtol = 1e-5
+    # A copy has tables and scratch of its own, and its matrices are cut from those.
+    copied = deepcopy(S); @test !any(Base.mightalias.((copied.tables, copied.scratch...), (S.tables, S.scratch...)))
+    apply(dY, S, dX, 1.3, c, true, false)
+    @test Array(apply(similar(dX), copied, dX, 0.4, c, true, false)) ≈ H(0.4) * X rtol = 1e-13
+    @test Array(dY) ≈ H(1.3) * X rtol = 1e-13
+    @test size(apply(on(zeros(ComplexF64, N, 0)), S, dX[:, 1:0], 0.4, c, true, false)) == (N, 0)
+    @test vec(Array(apply(on(zeros(ComplexF64, N)), S, dX[:, 1:1], 0.4, c, true, false))) ≈ H(0.4) * X[:, 1] rtol = 1e-13          # a vector and one column
+    # What cannot be right is an error.
+    @test_throws ArgumentError apply(dX, S, dX, 0.4, c, true, false)
+    @test_throws DimensionMismatch apply(on(zeros(ComplexF64, N, 5)), S, dX, 0.4, c, true, false)
+    @test_throws DimensionMismatch apply(on(zeros(ComplexF64, N + 1)), S, on(zeros(ComplexF64, N + 1)), 0.4, c, true, false)
+    @test_throws DimensionMismatch apply(dY, KronFreeCircuits._SiteProduct(on, dims, terms[1:0], ω, D), dX[:, 1:1], 0.4, (), true, false)       # one column would spread over six
+    @test_throws DimensionMismatch apply(dY, S, dX, 0.4, c[1:1], true, false)
+    @test_throws ArgumentError KronFreeCircuits._SiteProduct(on, dims, [(1.0, 1, Tuple{Int,Matrix{Float64}}[])], ω, D)
+    @test_throws DimensionMismatch KronFreeCircuits._SiteProduct(on, dims, [(1.0, 0, [(1, rand(4, 4))])], ω, D)
+    @test_throws ArgumentError KronFreeCircuits._SiteProduct(on, dims, [(1.0, 0, [(1, rand(3, 3)), (1, rand(3, 3))])], ω, D)          # two factors on one child
+    for wrong in (ω[[2, 1, 3, 4]], ω[1:3], [ω; [zeros(1)]]); @test_throws DimensionMismatch KronFreeCircuits._SiteProduct(on, dims, terms, wrong, D); end
+end
