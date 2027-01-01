@@ -365,9 +365,9 @@ Keywords
   together. An entry of rounding size counts as nonzero. `:fast` refuses at build, with an `ArgumentError`, a term of
   `H₀` or of a drive port whose coefficient times 2π is not finite and a child's local operators whose damping, rates or
   sum of `M†M` is not finite, which `:reference` can still apply. The dressed basis refuses `:fast`. On the device
-  `:reference` gets a part of the answer far smaller than the rest that passes through a complex factor of about 48
-  levels or more right only to the rounding of the whole. `:fast` does so only for a `KronFreeOperator` in `c_ops` with
-  too many bands for the one pass.
+  `:reference` gets a part of the answer far smaller than the rest that passes through a complex factor of more than 16
+  levels right only to the rounding of the whole, at some shapes. `:fast` does so only for a `KronFreeOperator` in
+  `c_ops` with too many bands for the one pass.
 
 Each coefficient `f_k(p, t)` must return a real value, and a complex value with a nonzero imaginary part throws an
 `ArgumentError` during the solve, naming the drive. Each drive port must be Hermitian on the basis of the solve.

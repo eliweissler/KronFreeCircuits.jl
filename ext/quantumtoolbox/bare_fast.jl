@@ -26,9 +26,10 @@
 # An operator stored as global bands (raw axes, every drive port with a diagonal among them), and a KronFreeOperator in
 # `c_ops` with more bands than the one pass takes, are applied as in the reference, into the same Z.
 #
-# A part of the answer far smaller than the rest that passes through a complex factor of about 48 levels or more is
-# right to rounding of its own size on the host and in the products made here. On the device the reference path gets it
-# right only to rounding of the size of all terms, since cuTENSOR forms the product in the Gauss form at some shapes.
+# A part of the answer far smaller than the rest that passes through a complex factor is right to rounding of its own
+# size on the host and in the products made here. On the device the reference path gets it right only to rounding of the
+# size of all terms at some shapes with more than 16 levels, where cuTENSOR forms the product in the Gauss form (measured
+# on an A4500 with cuTENSOR.jl 6).
 # `:fast` takes that path too, for a KronFreeOperator in `c_ops` with too many bands for the one pass. Operators stored
 # as global bands have a kernel of their own and do not reach cuTENSOR.
 
